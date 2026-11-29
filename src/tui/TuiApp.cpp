@@ -311,6 +311,25 @@ void TuiApp::DrawUsageBarRow(WINDOW* win, int y, int x0, int maxW,
     if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
 }
 
+// Pointer position from the last motion report (screen cells, -1 = none yet).
+// Only filled when hover is enabled (TCMT_HOVER=1, see Run) and only touched
+// by the TUI thread, like the rest of the draw state. It drives the hover cue
+// on panel titles, process rows and the Connections row.
+namespace {
+int g_hoverX = -1;
+int g_hoverY = -1;
+bool HoverIn(int y, int x0, int w) {
+    return g_hoverY == y && g_hoverX >= x0 && g_hoverX < x0 + w;
+}
+// Terminals do not report the pointer leaving the window, so the last motion
+// position would keep a row bold indefinitely. Keyboard input and page
+// switches drop it; the next motion report brings it back.
+void ClearHover() {
+    g_hoverX = -1;
+    g_hoverY = -1;
+}
+} // namespace
+
 // Panel title strip — B (powerline) segmented form: a reverse "chip" with
 // the title, followed by a dim textured remainder to the panel edge. The
 // seam between chip and remainder is the segment edge — no border needed.
@@ -337,9 +356,12 @@ void TuiApp::DrawPanelTitle(WINDOW* win, int y, int x0, int maxW,
         return;
     }
     {
-        wattron(win, A_REVERSE);
+        // Hovered title: same reverse chip, bold. No color, so it stays
+        // legible under NO_COLOR and does not compete with the green focus bar.
+        const chtype hov = HoverIn(y, x0, maxW) ? A_BOLD : 0;
+        wattron(win, A_REVERSE | hov);
         mvwprintw(win, y, x0, " %-*s ", tw, title);
-        wattroff(win, A_REVERSE);
+        wattroff(win, A_REVERSE | hov);
     }
 
     // Remainder: dim shade texture up to the panel edge.
@@ -1033,8 +1055,10 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
                 off += snprintf(buf + off, sizeof(buf) - off, " WL%.0f%%", pd.wearLeveling * 100.0);
             line += buf;
         }
-        line = TrimRight(line, maxW - 2);
-        mvwprintw(win, y + lines++, x0, "%.*s", maxW, line.c_str());
+        // Same two-column indent as the Disks rows above; drawing from x0
+        // put this line flush against the column divider.
+        line = TrimRight(line, maxW - 4);
+        mvwprintw(win, y + lines++, x0 + 2, "%s", line.c_str());
     }
     return lines;
 }
@@ -1066,10 +1090,16 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
         displayTemps.push_back({name, temp});
 
     // Two columns normally. When the list overflows the rows the panel has,
-    // a third column keeps every sensor on one page; rotating pages made the
-    // extra sensors look like they flashed and vanished every three seconds.
+    // add columns (up to four, each at least 20 wide) so every sensor stays
+    // on one page; rotating pages made the extra sensors look like they
+    // flashed and vanished every three seconds. The grid keeps a two-column
+    // indent on the left and a two-column gap before the border.
+    const int nTemps = static_cast<int>(displayTemps.size());
+    const int usableW = (std::max)(8, maxW - 4);
+    const int maxCols = (std::max)(2, (std::min)(4, usableW / 20));
     int cols = 2;
-    const int colW = maxW / cols;
+    while (cols < maxCols && nTemps > contentRows * cols) ++cols;
+    const int colW = usableW / cols;
 
     int perPage = contentRows * cols;
     int totalPages = (std::max)(1, (static_cast<int>(displayTemps.size()) + perPage - 1) / perPage);
@@ -1099,8 +1129,9 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
     const int startIdx = currentPage * perPage;
     const int total = static_cast<int>(displayTemps.size());
     // Clamp the label field: colW shrinks with the panel and a negative
-    // width would wrap to size_t and blank the name out entirely.
-    const int labelW = (std::max)(1, colW - 8);
+    // width would wrap to size_t and blank the name out entirely. 9 = the
+    // space, up to "100.0 C" (7), and one column between neighbours.
+    const int labelW = (std::max)(1, colW - 9);
     for (int r = 0; r < contentRows; ++r) {
         bool drew = false;
         for (int c = 0; c < cols; ++c) {
@@ -1498,6 +1529,12 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     }
 
     for (const auto& p : data.topProcesses) {
+        // Clip to the dashboard: content may run down to row LINES-5 (the
+        // three rows below are the status band, which wipes anything under
+        // it). Rows past that line were drawn and then erased, yet still
+        // counted as part of the list for selection and mouse hits.
+        if (y + lines >= LINES - 4) break;
+
         // Pad/truncate name to exact display width (CJK-safe)
         std::string name = p.name;
         int dw = utf8_display_width(name);
@@ -1511,17 +1548,29 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         std::string pidStr = std::to_string(p.pid);
 
         // Format memory
+        // The cell is 4 wide. Switch to G at 1000M so "1023M" never spills
+        // into the gap column, and keep one decimal below 10G (1.9G, not 1G).
         std::string memStr;
-        if (p.memoryBytes >= (uint64_t)1024 * 1024 * 1024)
-            memStr = std::to_string(p.memoryBytes / (1024 * 1024 * 1024)) + "G";
-        else
+        if (p.memoryBytes >= (uint64_t)1000 * 1024 * 1024) {
+            const double gib = static_cast<double>(p.memoryBytes) / (1024.0 * 1024.0 * 1024.0);
+            char gbuf[16];
+            // 9.95, not 10: %.1f rounds 9.955 up to "10.0", five characters
+            // in a four-wide cell (the gap fill would then eat the G).
+            if (gib < 9.95) snprintf(gbuf, sizeof(gbuf), "%.1fG", gib);
+            else            snprintf(gbuf, sizeof(gbuf), "%.0fG", gib);
+            memStr = gbuf;
+        } else {
             memStr = std::to_string(p.memoryBytes / (1024 * 1024)) + "M";
+        }
 
         // Name / pid / memory stay in the default foreground; only the CPU
         // cell carries the severity color — coloring the whole row turns
         // every row into a colored field and the signal disappears.
         const bool selected = (p.pid == selPid_);
         if (selected) wattron(win, A_REVERSE);
+        // Hovered row (not the selected one, which already stands out): bold.
+        const bool hovered = !selected && HoverIn(y + lines, x0, maxW);
+        if (hovered) wattron(win, A_BOLD);
 
         // The wincon backend re-positions the cursor absolutely at every
         // attribute run, but a single run that carries UTF-8 bytes drifts from
@@ -1545,6 +1594,13 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         mvwprintw(win, y + lines, cpuCol, "%5.1f%%", p.cpuPercent);
         if (cpuColor >= 0 && !selected) wattroff(win, COLOR_PAIR(cpuColor));
 
+        // Fill the one-column gaps between PID, Mem, CPU% and the context
+        // columns. Unwritten cells sit outside the reverse run, which cut
+        // three holes into the selected row's highlight.
+        mvwaddch(win, y + lines, x0 + 2 + nameW + 7, ' ');
+        mvwaddch(win, y + lines, x0 + 2 + nameW + 12, ' ');
+        if (optW > 0) mvwaddch(win, y + lines, cpuCol + 6, ' ');
+
         // Context columns — dim, because they describe the process rather than
         // signal anything. They are drawn inside the row's reverse highlight
         // (A_DIM is skipped there) so a selected row stays one block.
@@ -1560,12 +1616,25 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
                 tail += " ";
                 tail += thr;
             }
-            if (showCpuT)  { tail += " "; tail += PadCell(p.cpuTimeMs > 0 ? CpuTimeShort(p.cpuTimeMs) : "N/A", 8); }
+            if (showCpuT) {
+                // Right-aligned like Threads, so "0:58" and "1:02:01" line up
+                // on the last digit instead of ragging on the left.
+                std::string ct = p.cpuTimeMs > 0 ? CpuTimeShort(p.cpuTimeMs) : std::string("N/A");
+                // Past 100 hours "100:00:00" is one column wider than the
+                // cell; drop the seconds instead of cutting off their last
+                // digit, which would read as a wrong number.
+                if (ct.size() > 8) ct = ct.substr(0, ct.size() - 3);
+                char ctb[32];
+                snprintf(ctb, sizeof(ctb), "%8s", ct.c_str());
+                tail += " ";
+                tail += ctb;
+            }
             if (!selected) wattron(win, A_DIM);
             mvwprintw(win, y + lines, cpuCol + 7, "%s", tail.c_str());
             if (!selected) wattroff(win, A_DIM);
         }
 
+        if (hovered) wattroff(win, A_BOLD);
         if (selected) wattroff(win, A_REVERSE);
         lines++;
     }
@@ -3347,6 +3416,37 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
     if (getmouse(&mev) != OK) return ERR;
     (void)cols;
 
+#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+    // Pointer-motion report (only requested when TCMT_HOVER=1): remember where
+    // the pointer is and fold any further queued motion reports into it. A fast
+    // sweep sends hundreds, and the main loop reads one event per frame, so
+    // keys would otherwise queue up behind them. A report that carries a button,
+    // or a real key, is put back for the next frame.
+    if (!(mev.bstate & ALL_MOUSE_EVENTS)) {
+        g_hoverX = mev.x;
+        g_hoverY = mev.y;
+        for (;;) {
+            const int nx = getch();
+            if (nx == ERR) break;
+            if (nx == KEY_MOUSE) {
+                MEVENT m2;
+                if (getmouse(&m2) == OK) {
+                    if (!(m2.bstate & ALL_MOUSE_EVENTS)) {
+                        g_hoverX = m2.x;
+                        g_hoverY = m2.y;
+                        continue;
+                    }
+                    ungetmouse(&m2);   // queues KEY_MOUSE itself
+                    break;
+                }
+            }
+            ungetch(nx);
+            break;
+        }
+        return ERR;
+    }
+#endif
+
     const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ && !connListPage_;
     if (dashboardActive &&
         (mev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
@@ -3495,7 +3595,15 @@ void TuiApp::Run() {
     // PDCurses console) get clicks and wheel; Apple Terminal sends nothing
     // and simply stays keyboard-only. Enable always — no downside where the
     // terminal does not report.
-    mousemask(ALL_MOUSE_EVENTS, nullptr);
+    // Pointer-position reports (hover cue on panel titles, process rows and the
+    // Connections row) are opt-in with TCMT_HOVER=1 until they have been tried
+    // on the terminals people actually use; ncurses-only (PDCurses excluded).
+    mmask_t mouseMask = ALL_MOUSE_EVENTS;
+#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+    if (const char* hoverEnv = std::getenv("TCMT_HOVER"); hoverEnv && hoverEnv[0] == '1')
+        mouseMask |= REPORT_MOUSE_POSITION;
+#endif
+    mousemask(mouseMask, nullptr);
 
     InitColors();
 
@@ -3525,11 +3633,22 @@ void TuiApp::Run() {
         if (ch == KEY_MOUSE) ch = MapMouseEvent(rows, cols);
 #endif
 
+#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+        // Any key means the keyboard has the floor: drop the hover cue rather
+        // than leave a row bold at a position the pointer may have left.
+        if (ch != ERR) ClearHover();
+#endif
+
         // While a page owns the screen the dashboard is not drawn, so its
         // cached list geometry is stale: drop it, and no mouse event can
         // address a rectangle that is not on screen.
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
-            gpuPage_ || diskPage_ || batteryPage_ || networkPage_) procListY_ = -1;
+            gpuPage_ || diskPage_ || batteryPage_ || networkPage_) {
+            procListY_ = -1;
+#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+            ClearHover();   // no dashboard under a page, so no cue to keep
+#endif
+        }
 
         // Settings page is modal: Esc cancels, Enter saves — never quits.
         // 30 ms ≈ 33 fps is plenty for a form; the old 10 ms burned CPU
@@ -3766,7 +3885,11 @@ void TuiApp::Run() {
             if (selIdx < 0) selPid_ = -1;   // selected process left the top list
         }
         if (focusedPanel_ == PanelId::Process && !data.topProcesses.empty()) {
-            const int last = static_cast<int>(data.topProcesses.size()) - 1;
+            // Only rows that were actually drawn are reachable: the list is
+            // clipped to the screen (see DrawProcessPanel), and a selection
+            // below the last visible row would vanish with no way to scroll.
+            int last = static_cast<int>(data.topProcesses.size()) - 1;
+            if (procListCount_ > 0 && procListCount_ - 1 < last) last = procListCount_ - 1;
             int nextIdx = selIdx;
             if (ch == KEY_UP) {
                 if (selIdx > 0) nextIdx = selIdx - 1;
@@ -3988,6 +4111,10 @@ void TuiApp::Run() {
         if (contentEnd >= rows - 4) contentEnd = rows - 5;
         for (int r = rows - 4; r <= rows - 2; ++r) {
             mvhline(r, 0, ' ', cols);
+            // The wipe also erased the side borders on these rows; put them
+            // back so the frame stays closed down to the bottom rule.
+            mvwprintw(stdscr, r, 0, "|");
+            mvwprintw(stdscr, r, cols - 1, "|");
         }
 
         // Row rows-4: uptime | load | processes | login user (was System line 2).
@@ -4070,9 +4197,12 @@ void TuiApp::Run() {
             }
             if (!pushStr.empty()) line += "   " + pushStr;
             line += "   [c=list]";   // 'c' expands this chip into the client list
-            wattron(stdscr, A_REVERSE);
+            // The whole row is clickable (opens the client list), so any
+            // pointer position on it bolds the chip.
+            const chtype connHov = (g_hoverY == rows - 3) ? A_BOLD : 0;
+            wattron(stdscr, A_REVERSE | connHov);
             mvwprintw(stdscr, rows - 3, 1, " Connections ");
-            wattroff(stdscr, A_REVERSE);
+            wattroff(stdscr, A_REVERSE | connHov);
             const int availW = (cols > 17) ? (cols - 17) : 1;
             if (color >= 0) wattron(stdscr, COLOR_PAIR(color));
             mvwprintw(stdscr, rows - 3, 16, "%s",
