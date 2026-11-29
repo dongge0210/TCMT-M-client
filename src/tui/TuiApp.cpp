@@ -312,9 +312,8 @@ void TuiApp::DrawUsageBarRow(WINDOW* win, int y, int x0, int maxW,
 }
 
 // Pointer position from the last motion report (screen cells, -1 = none yet).
-// Only filled when hover is enabled (TCMT_HOVER=1, see Run) and only touched
-// by the TUI thread, like the rest of the draw state. It drives the hover cue
-// on panel titles, process rows and the Connections row.
+// Only touched by the TUI thread, like the rest of the draw state. It drives
+// the hover cue on panel titles, process rows and the Connections row.
 namespace {
 int g_hoverX = -1;
 int g_hoverY = -1;
@@ -3417,8 +3416,8 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
     (void)cols;
 
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
-    // Pointer-motion report (only requested when TCMT_HOVER=1): remember where
-    // the pointer is and fold any further queued motion reports into it. A fast
+    // Pointer-motion report: remember where the pointer is and fold any
+    // further queued motion reports into it. A fast
     // sweep sends hundreds, and the main loop reads one event per frame, so
     // keys would otherwise queue up behind them. A report that carries a button,
     // or a real key, is put back for the next frame.
@@ -3595,13 +3594,12 @@ void TuiApp::Run() {
     // PDCurses console) get clicks and wheel; Apple Terminal sends nothing
     // and simply stays keyboard-only. Enable always — no downside where the
     // terminal does not report.
-    // Pointer-position reports (hover cue on panel titles, process rows and the
-    // Connections row) are opt-in with TCMT_HOVER=1 until they have been tried
-    // on the terminals people actually use; ncurses-only (PDCurses excluded).
+    // Pointer-position reports drive the hover cue on panel titles, process
+    // rows and the Connections row. Terminals that do not send them simply
+    // never show the cue; PDCurses has no such mode, so Windows is excluded.
     mmask_t mouseMask = ALL_MOUSE_EVENTS;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
-    if (const char* hoverEnv = std::getenv("TCMT_HOVER"); hoverEnv && hoverEnv[0] == '1')
-        mouseMask |= REPORT_MOUSE_POSITION;
+    mouseMask |= REPORT_MOUSE_POSITION;
 #endif
     mousemask(mouseMask, nullptr);
 
