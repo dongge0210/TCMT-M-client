@@ -4069,6 +4069,12 @@ void TuiApp::Run() {
             || ch == KEY_BREAK
 #endif
         ) {
+            if (ch == 3
+#ifdef KEY_BREAK
+                || ch == KEY_BREAK
+#endif
+            )
+                ctrlCQuit_ = true;
             running_ = false;
             break;
         }

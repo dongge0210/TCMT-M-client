@@ -457,6 +457,9 @@ public:
     // Ask the TUI thread to leave its loop and restore the terminal. Called
     // from the IPC thread when a build process requests a clean shutdown.
     void RequestQuit() { running_ = false; }
+    // True when the loop left because the user pressed Ctrl+C rather than q.
+    // The main thread reads it after Stop() to record the exit reason.
+    bool QuitWasInterrupt() const { return ctrlCQuit_; }
     bool IsRunning() const;
 
     // Update data from main thread (thread-safe)
@@ -606,6 +609,7 @@ private:
 
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> ctrlCQuit_{false};
 
     // Capabilities of this platform/build (see DetectPlatformCaps).
     PlatformCaps caps_;

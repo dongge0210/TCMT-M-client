@@ -28,6 +28,7 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 #include <eh.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -316,6 +317,167 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
     return FALSE;
 }
 
+// ── Exit watchdog (Windows) ────────────────────────────────────────────────
+// A child process of this exe waits on the parent. A named manual-reset event
+// is set on every orderly exit; if the parent disappears without it, the child
+// shows a message box and appends a line to system_monitor.log, because the
+// parent's own log window is gone by then.
+static HANDLE g_watchdogEvent = nullptr;
+
+static std::wstring Utf8ToWideText(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+static std::string WideToUtf8Text(const std::wstring& s) {
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+static std::wstring WatchdogEventName(DWORD pid) {
+    wchar_t name[64];
+    swprintf_s(name, L"Local\\TCMT-M-watchdog-%lu", static_cast<unsigned long>(pid));
+    return name;
+}
+
+static std::wstring LastLogLine(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER size{};
+    std::string buf;
+    if (GetFileSizeEx(f, &size) && size.QuadPart > 0) {
+        const LONGLONG keep = 16384;
+        LARGE_INTEGER pos{};
+        pos.QuadPart = size.QuadPart > keep ? size.QuadPart - keep : 0;
+        SetFilePointerEx(f, pos, nullptr, FILE_BEGIN);
+        buf.resize(static_cast<size_t>(size.QuadPart - pos.QuadPart), '\0');
+        DWORD read = 0;
+        if (ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &read, nullptr))
+            buf.resize(read);
+        else
+            buf.clear();
+    }
+    CloseHandle(f);
+    const size_t end = buf.find_last_not_of("\r\n");
+    if (end == std::string::npos) return {};
+    size_t start = buf.rfind('\n', end);
+    start = (start == std::string::npos) ? 0 : start + 1;
+    return Utf8ToWideText(buf.substr(start, end - start + 1));
+}
+
+static void AppendWatchdogLog(const std::wstring& path, const std::wstring& line) {
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    const std::string utf8 = WideToUtf8Text(line);
+    DWORD written = 0;
+    WriteFile(f, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    CloseHandle(f);
+}
+
+static std::wstring DescribeExitCode(DWORD code) {
+    wchar_t buf[128];
+    switch (code) {
+        case 0xC000013AUL: return L"Ctrl+C, Ctrl+Break, or the console was closed";
+        case 0UL:          return L"the process vanished without reporting a reason (Task Manager or an external kill)";
+        case 1UL:          return L"terminated by another process (Task Manager, taskkill, or a debugger)";
+        case 0xC0000005UL: return L"access violation (0xC0000005)";
+        case 0xC0000409UL: return L"stack buffer overrun / fast fail (0xC0000409)";
+        case 0xC0000374UL: return L"heap corruption (0xC0000374)";
+        default:
+            swprintf_s(buf, L"exit code 0x%08lX", static_cast<unsigned long>(code));
+            return buf;
+    }
+}
+
+static int RunExitWatchdog(DWORD ppid, const std::wstring& logPath) {
+    // Ctrl+C in a shared console must not take the watchdog down with the app.
+    SetConsoleCtrlHandler(nullptr, TRUE);
+    HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ppid);
+    if (!proc) return 0;
+    HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, WatchdogEventName(ppid).c_str());
+    if (!ev) { CloseHandle(proc); return 0; }   // cannot tell, stay quiet
+    HANDLE waits[2] = {proc, ev};
+    const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (w == WAIT_OBJECT_0 + 1) { CloseHandle(ev); CloseHandle(proc); return 0; }
+    if (w != WAIT_OBJECT_0) { CloseHandle(ev); CloseHandle(proc); return 0; }
+    // The process handle can win the race with the parent setting the event.
+    if (WaitForSingleObject(ev, 500) == WAIT_OBJECT_0) {
+        CloseHandle(ev);
+        CloseHandle(proc);
+        return 0;
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(proc, &code);
+    CloseHandle(ev);
+    CloseHandle(proc);
+
+    const std::wstring reason = DescribeExitCode(code);
+    const std::wstring last = LastLogLine(logPath);
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t line[2048];
+    swprintf_s(line,
+               L"[%04d-%02d-%02d %02d:%02d:%02d][WARN] watchdog: TCMT-M (PID %lu) ended "
+               L"without a clean shutdown: %s\n",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+               static_cast<unsigned long>(ppid), reason.c_str());
+    if (!logPath.empty()) AppendWatchdogLog(logPath, line);
+
+    wchar_t body[4096];
+    if (last.empty())
+        swprintf_s(body,
+                   L"TCMT-M (PID %lu) ended without a clean shutdown.\n\n"
+                   L"Reason: %s\n\nLog file: %s",
+                   static_cast<unsigned long>(ppid), reason.c_str(), logPath.c_str());
+    else
+        swprintf_s(body,
+                   L"TCMT-M (PID %lu) ended without a clean shutdown.\n\n"
+                   L"Reason: %s\n\nLast log line:\n%s\n\nLog file: %s",
+                   static_cast<unsigned long>(ppid), reason.c_str(), last.c_str(), logPath.c_str());
+    MessageBoxW(nullptr, body, L"TCMT-M exit watchdog",
+                MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    return 0;
+}
+
+static void StartExitWatchdog(const std::wstring& logPath) {
+    const DWORD pid = GetCurrentProcessId();
+    g_watchdogEvent = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
+    if (!g_watchdogEvent) return;
+    wchar_t exe[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return;
+    wchar_t cmd[1024];
+    swprintf_s(cmd, L"\"%s\" --watchdog %lu \"%s\"", exe,
+               static_cast<unsigned long>(pid), logPath.c_str());
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+static void StopExitWatchdogCleanly() {
+    if (!g_watchdogEvent) return;
+    SetEvent(g_watchdogEvent);
+    CloseHandle(g_watchdogEvent);
+    g_watchdogEvent = nullptr;
+}
+
 // Thread-safe console output function implementation
 void SafeConsoleOutput(const std::string& message) {
     std::lock_guard<std::mutex> lock(g_consoleMutex);
@@ -490,7 +652,8 @@ void SafeExit(int exitCode) {
     catch (...) {
         // Last exception handling to avoid crashing during cleanup
     }
-    
+
+    StopExitWatchdogCleanly();
     exit(exitCode);
 }
 
@@ -2705,6 +2868,15 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
 }
 
 int main(int argc, char* argv[]) {
+    // Watchdog child: no logger, no TUI, no shared memory — just wait for the
+    // parent and report if it vanishes without a clean exit.
+    if (argc >= 3 && std::string(argv[1]) == "--watchdog") {
+        const DWORD ppid = static_cast<DWORD>(std::strtoul(argv[2], nullptr, 10));
+        std::wstring logPath;
+        if (argc >= 4) logPath = Utf8ToWideText(argv[3]);
+        return RunExitWatchdog(ppid, logPath);
+    }
+
     _set_se_translator(SEHTranslator);
     
     std::set_new_handler([]() {
@@ -2910,7 +3082,16 @@ int main(int argc, char* argv[]) {
         HistoryLogger historyLogger;
         InitHistoryLogger(historyLogger);
 
+        StartExitWatchdog(Utf8ToWideText(WinUtils::GetExecutableDirectory() +
+                                         "\\system_monitor.log"));
         RunMonitoringLoop(wmiManager, ipcServer, tuiApp, historyLogger);
+        // Ctrl+C is read as a key by PDCurses instead of raising CTRL_C_EVENT;
+        // record it as the exit cause so the shutdown line and the notice say
+        // so rather than "normal exit".
+        if (tuiApp.QuitWasInterrupt()) {
+            int expected = 0;
+            g_exitCause.compare_exchange_strong(expected, 1);
+        }
         Logger::Info("Program received exit signal, starting cleanup");
 
         // Close the log window before tearing down the TUI/logger.
@@ -2923,6 +3104,17 @@ int main(int argc, char* argv[]) {
             Logger::Info("TUI stopped");
             std::fprintf(stderr, "\nTCMT-M exiting: %s\n", ExitCauseText(g_exitCause.load()));
             std::fflush(stderr);
+            // Interrupts are deliberate, not crashes, but the log window is
+            // already gone by now; leave a notice behind.
+            const int cause = g_exitCause.load();
+            if (cause == 1 || cause == 2 || cause == 3) {
+                const wchar_t* text =
+                    cause == 1 ? L"TCMT-M exited: interrupted by Ctrl+C."
+                  : cause == 2 ? L"TCMT-M exited: interrupted by Ctrl+Break."
+                               : L"TCMT-M exited: the console window was closed.";
+                MessageBoxW(nullptr, text, L"TCMT-M",
+                            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+            }
         }
         catch (const std::exception& e) {
             Logger::Error("Error stopping TUI: " + std::string(e.what()));
