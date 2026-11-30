@@ -699,16 +699,20 @@ target_compile_definitions(TCMTCore PUBLIC TCMT_VERSION_STR="${TCMT_VERSION_DISP
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 
-# Before the link replaces the binary, ask an instance running from this build
-# tree to quit over IPC. It lists the matching PID and path first; instances
+# Ask an instance running from this build tree to quit before anything is
+# rebuilt. PRE_BUILD on Makefiles only runs just before the link, which leaves
+# the old binary running through the whole compile; a custom target wired in as
+# a prerequisite runs first. It lists the matching PID and path, and instances
 # from other build trees are never touched. See cmake/QuitRunningInstance.cmake.
 if(NOT TCMT_WINDOWS)
-    add_custom_command(TARGET TCMT-M PRE_BUILD
+    add_custom_target(tcmt_quit_running
         COMMAND ${CMAKE_COMMAND}
             -DTCMT_BIN_DIR=${CMAKE_BINARY_DIR}
             -DTCMT_EXE=TCMT-M
             -P ${CMAKE_SOURCE_DIR}/cmake/QuitRunningInstance.cmake
+        COMMENT "Checking for a running TCMT-M from this build tree"
         VERBATIM)
+    add_dependencies(TCMT-M tcmt_quit_running)
 endif()
 
 # TUI sources belong to the executable, not to TCMTCore. Nothing in core calls
