@@ -679,6 +679,23 @@ macOS `cmake --build build -j8` 0 error；`dotnet build AvaloniaUI/TCMT.Avalonia
   是既有的）；独立探针确认中英查表、未知 id 回显、
   `TCMT_I18N` 覆盖生效、文件缺失时回退嵌入表。Windows 的 RCDATA 路径本机编不了，未验证。
 
+## 2026-11-30 — HTTP 栈换成 libcurl，设备侧 WebSocket，TUI 高优先级修补
+
+- `src/core/ServerProbe.cpp` 不再手写 `POST ... HTTP/1.1`：注册、批量上报、补发都走
+  `src/core/net/HttpClient`（libcurl 静态库，`src/third_party/curl` 子模块）。macOS/Linux 链
+  子模块里的 OpenSSL，Windows 在 `TCMT.vcxproj` 的 PreBuildEvent 里用 Schannel 编
+  `libcurl_static`，链 `libcurl.lib` 加 `crypt32/secur32/bcrypt/normaliz/wldap32`。
+  `HttpClient` 不发 `Accept-Encoding`，所以 curl 不要开 zlib/brotli/zstd。
+- 新增 `src/core/net/DeviceWebSocket` 与 `/api/device/ws`：注册仍走 HTTP，连上后用
+  `Authorization: Bearer <token>` 握手；服务端下发 `config` 与 `revoke`，采集端回报队列深度和
+  上次确认时间。吊销时只清 token 并置重注册标志，不在通道线程里 `Stop()` 自己。
+- TUI（`tui-ux` 分支合并）：80x24 下 Top Processes 固定留 3 行，右栏在短屏改成 Temps、Power
+  领头并跳过 ANE；状态行最左新增整机结论（`verdict.*`，全部读数缺失时显示「数据不足」）；
+  Space 与 Enter 统一为「打开详情」，进程行打开只读详情浮层；Power 页改成「电源与功耗」，
+  无电池的机器也显示功耗拆分。H6 中英混排未动。
+- 验证：macOS Release 构建 0 error；80x24 实跑确认 Temps/Power/进程行都在屏内。
+  Windows 的 curl 预构建与 PDCurses 分支本机编不了，未验证。
+
 ## Known Issues
 - （2026-10-15 更正）原先写「openssl submodule not yet built into CMake (uses Homebrew openssl@3 on macOS)」，
   这条**已不成立**：`src/CMakeLists.txt` 现在**自建子模块** —— 自定义目标 `tcmt_openssl` 编出
