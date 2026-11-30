@@ -141,6 +141,10 @@ private:
     // Opens the live device channel for `token`; revokes and config pushes
     // arrive on it. Called after every successful registration.
     void StartDeviceChannel(const std::string& token);
+    // A revoke frame only asks for a check: the HTTP API is the authority.
+    // Returns the ingest status (200 keeps the token, 401/403 drops it).
+    int CheckTokenStillValid(const std::string& token);
+    void DropRevokedIdentity();
 
     std::string serverUrl_;
     std::string serverHost_ = "127.0.0.1";
@@ -165,6 +169,7 @@ private:
     // Answered by registering again, once per process.
     bool sectionsReported_ = false;       // guarded by mutex_
     std::atomic<bool> reRegister_{false};
+    std::atomic<bool> revokePending_{false};
     // Bumped by ClearIdentity(). A registration response that comes back for
     // an older generation is discarded, so a detached thread cannot restore a
     // token that was just revoked.

@@ -25,6 +25,11 @@ struct HttpOptions {
 // Idempotent; safe to call from any thread.
 bool GlobalInit();
 
+// Bearer tokens are pasted into an HTTP header verbatim. Reject anything that
+// could terminate the header line or smuggle a second one: only the unreserved
+// URL characters plus the three base64 variants are accepted.
+bool IsSafeToken(const std::string& token);
+
 HttpResponse Post(const std::string& url, const std::string& body,
                   const HttpOptions& options = {});
 

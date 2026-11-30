@@ -30,6 +30,18 @@ bool GlobalInit() {
     return g_curlReady;
 }
 
+bool IsSafeToken(const std::string& token) {
+    if (token.empty() || token.size() > 512) return false;
+    for (const unsigned char c : token) {
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')
+                           || (c >= 'a' && c <= 'z');
+        const bool punct = c == '-' || c == '.' || c == '_' || c == '~'
+                           || c == '+' || c == '/' || c == '=';
+        if (!alnum && !punct) return false;
+    }
+    return true;
+}
+
 HttpResponse Post(const std::string& url, const std::string& body,
                   const HttpOptions& options) {
     HttpResponse result;

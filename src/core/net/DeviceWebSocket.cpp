@@ -55,8 +55,8 @@ void DeviceWebSocket::Start(const std::string& url, const std::string& token,
 void DeviceWebSocket::Stop() {
     running_ = false;
     if (thread_.joinable()) {
-        // The worker never blocks longer than one connect timeout (5 s) or one
-        // idle tick, so joining here cannot stall the caller for long.
+        // The worker never blocks longer than the handshake timeout below or
+        // one idle tick, so joining here cannot stall the caller for long.
         if (thread_.get_id() != std::this_thread::get_id()) thread_.join();
         else thread_.detach();
     }
@@ -86,7 +86,7 @@ void DeviceWebSocket::Worker() {
         onMessage = onMessage_;
         onRevoke = onRevoke_;
     }
-    if (url.empty() || token.empty()) return;
+    if (url.empty() || !tcmt::net::IsSafeToken(token)) return;
 
     auto backoff = 2s;
     while (running_) {
@@ -103,7 +103,10 @@ void DeviceWebSocket::Worker() {
         // WebSocket API instead of parsing a body.
         curl_easy_setopt(handle, CURLOPT_CONNECT_ONLY, 2L);
         curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers);
-        curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 5L);
+        // CONNECTTIMEOUT only bounds the TCP connect; the TLS/Upgrade
+        // handshake after it needs its own cap so Stop() cannot wait forever.
+        curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 3L);
+        curl_easy_setopt(handle, CURLOPT_TIMEOUT, 8L);
         curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
         if (insecure) {
             curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);

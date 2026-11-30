@@ -171,29 +171,48 @@ void ServerProbe::StartDeviceChannel(const std::string& token) {
                   ApplyServerSettings(message);
               },
               [this](const std::string& reason) {
-                  // The operator disabled, retired, or rotated this device.
-                  // Drop the credential; the registration loop picks up the
-                  // empty token and enrolls again (which the server will
-                  // refuse until the operator re-enables us). The socket is
-                  // already closing itself, so this must not call
+                  // A frame on the socket is not proof of revocation: on a
+                  // plaintext ws:// deployment anyone on the path can inject
+                  // one. Treat it as a hint and let the next probe cycle ask
+                  // the authenticated HTTP API, which is the authority. The
+                  // socket is closing itself, so this must not call
                   // ClearIdentity()/Stop() from the channel's own thread.
-                  Logger::Warn("ServerProbe: device channel revoked"
-                               + (reason.empty() ? std::string() : " (" + reason + ")"));
-                  std::string url, key;
-                  {
-                      std::lock_guard<std::mutex> lk(mutex_);
-                      ++identityGen_;
-                      token_.clear();
-                      deviceId_.clear();
-                      url = serverUrl_;
-                      key = clientKey_;
-                  }
-                  if (!url.empty()) {
-                      std::lock_guard<std::mutex> fileLock(g_identityFileMutex);
-                      SaveClientIdentity(url, key, "", "", 0);
-                  }
-                  reRegister_.store(true);
+                  Logger::Warn("ServerProbe: device channel reported a revoke"
+                               + (reason.empty() ? std::string() : " (" + reason + ")")
+                               + ", confirming over HTTP");
+                  revokePending_.store(true);
+                  RequestFlush();   // wake the probe loop now, not in 2 s
               });
+}
+
+int ServerProbe::CheckTokenStillValid(const std::string& token) {
+    // An empty batch still authenticates: the server rejects a token that was
+    // disabled, retired, or rotated before it looks at `samples`.
+    const std::string body =
+        "{\"token\":\"" + token + "\",\"samples\":[]}";
+    tcmt::net::HttpOptions opts;
+    opts.insecure = insecure_;
+    opts.timeoutSec = 10;
+    const tcmt::net::HttpResponse reply =
+        tcmt::net::Post(UrlFor("/api/ingest"), body, opts);
+    return static_cast<int>(reply.status);
+}
+
+void ServerProbe::DropRevokedIdentity() {
+    std::string url, key;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        ++identityGen_;
+        token_.clear();
+        deviceId_.clear();
+        url = serverUrl_;
+        key = clientKey_;
+    }
+    if (!url.empty()) {
+        std::lock_guard<std::mutex> fileLock(g_identityFileMutex);
+        SaveClientIdentity(url, key, "", "", 0);
+    }
+    reRegister_.store(true);
 }
 
 bool ServerProbe::Start(const std::string& serverUrl) {
@@ -217,6 +236,12 @@ bool ServerProbe::Start(const std::string& serverUrl) {
     int registeredIntervalSec = 0;
     LoadClientIdentity(serverUrl_, clientKey_, deviceId_, token_, registeredIntervalSec);
     if (clientKey_.empty()) clientKey_ = GenClientKey();
+    // The token goes into an Authorization header verbatim. A hand-edited
+    // client.json must not be able to append headers or split the request.
+    if (!token_.empty() && !tcmt::net::IsSafeToken(token_)) {
+        Logger::Warn("ServerProbe: cached token has invalid characters, re-registering");
+        token_.clear();
+    }
 
     // The server sizes its offline threshold from the `intervalSec` reported
     // at registration. A cached token was issued for the old cadence, so drop
@@ -545,8 +570,35 @@ void ServerProbe::ProbeThread() {
         }
         if (!running_) break;
 
-        // A revoke arrives on the device channel's own thread and clears the
-        // token; notice it here so this loop goes back to registration.
+        // A revoke frame only *asks* for a check. Confirm it against the
+        // authenticated API before throwing away the credential, so an
+        // injected frame on a plaintext ws:// path cannot log the device out.
+        if (revokePending_.exchange(false)) {
+            std::string token;
+            {
+                std::lock_guard<std::mutex> lk(mutex_);
+                token = token_;
+            }
+            if (!token.empty()) {
+                const int status = CheckTokenStillValid(token);
+                if (status == 401 || status == 403) {
+                    Logger::Warn("ServerProbe: API confirmed the revoke"
+                                 + std::string(" (HTTP ") + std::to_string(status) + ")");
+                    DropRevokedIdentity();
+                    registered = false;
+                    wasOnline = false;
+                } else if (status == 0) {
+                    // Cannot tell right now; ask again on the next cycle.
+                    revokePending_.store(true);
+                } else {
+                    Logger::Warn("ServerProbe: ignoring a revoke frame the API "
+                                 "did not confirm");
+                }
+            }
+        }
+
+        // A revoke confirmed above clears the token; notice it here so this
+        // loop goes back to registration.
         if (registered && Token().empty()) {
             registered = false;
             wasOnline = false;
@@ -620,6 +672,11 @@ void ServerProbe::ProbeThread() {
                     const auto end = response.find('"', idPos);
                     id = response.substr(idPos, end - idPos);
                 }
+                if (!token.empty() && !tcmt::net::IsSafeToken(token)) {
+                    Logger::Warn("ServerProbe: registration returned a token with "
+                                 "invalid characters, ignoring it");
+                    token.clear();
+                }
                 int reportedIntervalSec = 2;
                 bool stale = false;
                 if (!token.empty()) {
@@ -668,7 +725,7 @@ void ServerProbe::ProbeThread() {
                         replay = backfillEnabled_;
                     }
                     if (replay) {
-                        SendBatch(basePath_ + "/api/backfill", token);
+                        SendBatch("/api/backfill", token);
                     }
                 }
             } else if (status == 403) {
@@ -705,7 +762,7 @@ void ServerProbe::ProbeThread() {
             token = token_;
         }
 
-        const int status = SendBatch(basePath_ + "/api/ingest", token);
+        const int status = SendBatch("/api/ingest", token);
         if (status == 200) {
             if (!wasOnline) Logger::Info("ServerProbe: upload resumed");
             wasOnline = true;
