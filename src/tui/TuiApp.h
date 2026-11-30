@@ -557,7 +557,7 @@ private:
     // Whole-machine verdict on the status row; returns the display columns it
     // used so the row's other occupants (stale chip, update banner) can be
     // placed after it.
-    int DrawVerdict(WINDOW* win, const TuiData& data);
+    int DrawVerdict(WINDOW* win, const TuiData& data, int y, int x);
     int DrawCpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawMemoryPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawGpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
@@ -654,6 +654,7 @@ private:
     // the double-click-to-details gesture.
     int procListY_ = -1;        // row of the panel title (or -1 when hidden)
     int procListCount_ = 0;     // visible process rows below the title
+    int procScroll_ = 0;        // first process index drawn this frame
     int procListX0_ = 0;
     int procListW_ = 0;
 

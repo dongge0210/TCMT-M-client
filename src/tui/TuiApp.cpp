@@ -592,19 +592,18 @@ static TuiVerdict ComputeVerdict(const TuiData& data) {
     return {buf, worst >= 2 ? 4 : 3};
 }
 
-// Draws the verdict at the top-left of the status row and returns the display
-// columns it occupies, so the caller can reserve that space before placing the
-// stale chip and the update banner on the same row.
-int TuiApp::DrawVerdict(WINDOW* win, const TuiData& data) {
+// Draws the verdict at (y, x) and returns the display columns it occupies, so
+// the caller can place the rest of the line after it.
+int TuiApp::DrawVerdict(WINDOW* win, const TuiData& data, int y, int x) {
     const TuiVerdict v = ComputeVerdict(data);
     if (v.text.empty()) return 0;
     int rows, cols;
     getmaxyx(win, rows, cols);
     (void)rows;
-    const std::string text = utf8_truncate(v.text, (std::max)(0, cols - 4));
+    const std::string text = utf8_truncate(v.text, (std::max)(0, cols - x - 2));
     if (text.empty()) return 0;
     wattron(win, COLOR_PAIR(v.pair) | A_BOLD);
-    mvwprintw(win, 1, 1, "%s", text.c_str());
+    mvwprintw(win, y, x, "%s", text.c_str());
     wattroff(win, COLOR_PAIR(v.pair) | A_BOLD);
     return utf8_display_width(text);
 }
@@ -1597,7 +1596,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
 
     // Focused strip (bold) while a process selection exists — the panel is
     // then the active surface; reverse keeps it theme- and NO_COLOR-proof.
-    DrawPanelTitle(win, y, x0, maxW, "Top Processes", IsPanelFocused(PanelId::Process));
+    DrawPanelTitle(win, y, x0, maxW, "Processes", IsPanelFocused(PanelId::Process));
     int lines = 1;
 
     // Cache the list geometry for the mouse shim (MapMouseEvent). The header
@@ -1652,12 +1651,36 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         lines++;
     }
 
-    for (const auto& p : data.topProcesses) {
-        // Clip to the dashboard: content may run down to row LINES-5 (the
-        // three rows below are the status band, which wipes anything under
-        // it). Rows past that line were drawn and then erased, yet still
-        // counted as part of the list for selection and mouse hits.
-        if (y + lines >= LINES - 4) break;
+    // Keep the selected row on screen: the list scrolls instead of pinning
+    // the selection to the few rows that fit. The last usable row is LINES-6
+    // (LINES-5 is the separator rule above the status band).
+    const int listTop = y + 2;
+    const int visibleRows = (LINES - 6) - listTop + 1;
+    if (visibleRows <= 0) {
+        procListCount_ = 0;
+        return lines + 1;
+    }
+    int selIdx = -1;
+    for (size_t i = 0; i < data.topProcesses.size(); ++i) {
+        if (data.topProcesses[i].pid == selPid_) {
+            selIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (selIdx >= 0) {
+        if (selIdx < procScroll_) procScroll_ = selIdx;
+        else if (selIdx >= procScroll_ + visibleRows)
+            procScroll_ = selIdx - visibleRows + 1;
+    }
+    const int maxScroll = (std::max)(0, static_cast<int>(data.topProcesses.size()) - visibleRows);
+    if (procScroll_ > maxScroll) procScroll_ = maxScroll;
+    if (procScroll_ < 0) procScroll_ = 0;
+
+    for (int i = procScroll_; i < static_cast<int>(data.topProcesses.size()); ++i) {
+        const auto& p = data.topProcesses[i];
+        // Clip to the dashboard: LINES-5 is the separator rule, so the last
+        // row this panel may paint is LINES-6.
+        if (y + lines >= LINES - 5) break;
 
         // Pad/truncate name to exact display width (CJK-safe)
         std::string name = p.name;
@@ -3694,11 +3717,12 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             if (nx == KEY_MOUSE) {
                 MEVENT m2;
                 if (getmouse(&m2) == OK) {
-                    if (!(m2.bstate & ALL_MOUSE_EVENTS)) {
-                        g_hoverX = m2.x;
-                        g_hoverY = m2.y;
-                        continue;
-                    }
+                    // Any report carries a position; accept it even when a
+                    // button is held, so a drag keeps the cue under the
+                    // pointer instead of freezing it at the press point.
+                    g_hoverX = m2.x;
+                    g_hoverY = m2.y;
+                    if (!(m2.bstate & ALL_MOUSE_EVENTS)) continue;
                     ungetmouse(&m2);   // queues KEY_MOUSE itself
                     break;
                 }
@@ -3736,7 +3760,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         if (procListY_ >= 0 && mev.y > procListY_ &&
             mev.y <= procListY_ + procListCount_ &&
             mev.x >= procListX0_ && mev.x < procListX0_ + procListW_) {
-            const int idx = mev.y - procListY_ - 1;
+            const int idx = procScroll_ + (mev.y - procListY_ - 1);
             {
                 std::lock_guard<std::mutex> lock(dataMutex_);
                 if (idx >= 0 && idx < static_cast<int>(data_.topProcesses.size())) {
@@ -4189,11 +4213,9 @@ void TuiApp::Run() {
             if (selIdx < 0) selPid_ = -1;   // selected process left the top list
         }
         if (focusedPanel_ == PanelId::Process && !data.topProcesses.empty()) {
-            // Only rows that were actually drawn are reachable: the list is
-            // clipped to the screen (see DrawProcessPanel), and a selection
-            // below the last visible row would vanish with no way to scroll.
+            // Every row is reachable now: DrawProcessPanel scrolls the list
+            // to keep the selection visible.
             int last = static_cast<int>(data.topProcesses.size()) - 1;
-            if (procListCount_ > 0 && procListCount_ - 1 < last) last = procListCount_ - 1;
             int nextIdx = selIdx;
             if (ch == KEY_UP) {
                 if (selIdx > 0) nextIdx = selIdx - 1;
@@ -4275,8 +4297,7 @@ void TuiApp::Run() {
         // chip when the monitor loop is silent (yellow = warning class).
         // The verdict goes first because it is the one thing on the status
         // row a user reads without being told to.
-        const int verdictW = DrawVerdict(stdscr, data);
-        int row1Left = (verdictW > 0) ? (1 + verdictW + 1) : 1;   // first column still free after left occupants
+        int row1Left = 1;   // first column still free for the stale chip
         const int64_t lastUs = lastUpdateUs_.load();
         const int64_t staleUs = (lastUs == 0) ? 0
             : std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4313,22 +4334,20 @@ void TuiApp::Run() {
         }
 
         // === Left panels (CPU + GPU + Memory + processes) ===
-        // Panels may start one row deeper than before: the bottom status
-        // rows (rows-4..rows-2) are the only reserved band now, and content
-        // reaching rows-5 is safe — anything below rows-4 gets wiped and
-        // repainted by the status rows.
+        // The bottom band is rows-4..rows-2, with a separator rule on rows-5;
+        // content may reach rows-6 and anything below is wiped.
         //
         // Layout rule (compact mode). Below kCompactRows rows the full stack
         // does not fit: on an 80x24 terminal the process list lost every
         // row and the right column lost its Temps and Power panels. Compact
         // mode keeps the same panels but changes the anchoring:
-        //   - Top Processes is pinned so that its title, column header and
+        //   - Processes is pinned so that its title, column header and
         //     kCompactProcRows rows always end above the status band. The
         //     panels above it are drawn only while they still fit in what is
         //     left, and the pinned region is wiped first so a panel that
         //     overran cannot leave fragments under the list.
         //   - The two blank spacer rows before the list are dropped.
-        int maxY = rows - 4;
+        int maxY = rows - 5;
         const bool compact = (rows < kCompactRows);
         panelHits_.clear();   // rebuilt below: only panels drawn this frame are focusable
         int ly = 2;
@@ -4450,20 +4469,26 @@ void TuiApp::Run() {
         // The old framed Connections + System bands (6 rows incl. two
         // separators) collapse into three compact rows, giving the panels
         // two extra rows while keeping every piece of information:
-        //   rows-4  uptime | load | procs        (plain)
+        //   rows-5  separator rule
+        //   rows-4  verdict | uptime | load | procs (plain)
         //   rows-3  [Connections] clients · push (single severity color)
         //   rows-2  [System] OS ······ battery   (battery keeps its color)
-        // Content may run down to rows-5; anything below is wiped and
+        // Content may run down to rows-6; anything below is wiped and
         // these rows repaint on top, so panel overrun can never corrupt them.
         int contentEnd = ly > ry ? ly : ry;
-        if (contentEnd >= rows - 4) contentEnd = rows - 5;
-        for (int r = rows - 4; r <= rows - 2; ++r) {
+        if (contentEnd >= rows - 5) contentEnd = rows - 6;
+        for (int r = rows - 5; r <= rows - 2; ++r) {
             mvhline(r, 0, ' ', cols);
             // The wipe also erased the side borders on these rows; put them
             // back so the frame stays closed down to the bottom rule.
             mvwprintw(stdscr, r, 0, "|");
             mvwprintw(stdscr, r, cols - 1, "|");
         }
+        // Rule between the panels and the status band, drawn after the wipe
+        // so a panel that overran cannot leave fragments on it.
+        mvhline(rows - 5, 1, '-', cols - 2);
+        mvwaddch(stdscr, rows - 5, 0, '+');
+        mvwaddch(stdscr, rows - 5, cols - 1, '+');
 
         // Row rows-4: uptime | load | processes | login user (was System line 2).
         // The user is last so a narrow terminal truncates it before the
@@ -4496,8 +4521,14 @@ void TuiApp::Run() {
             if (!consoleMode_.empty()) {
                 sysStr += "   Mode: " + consoleMode_;
             }
-            mvwprintw(stdscr, rows - 4, 2, "%s",
-                      TrimRight(sysStr, cols - 4).c_str());
+            const int verdictW = DrawVerdict(stdscr, data, rows - 4, 2);
+            const int statusX = (verdictW > 0) ? (2 + verdictW + 3) : 2;
+            if (verdictW > 0) {
+                // Keep the verdict visually separate from the system line.
+                mvwaddch(stdscr, rows - 4, 2 + verdictW + 1, '|');
+            }
+            mvwprintw(stdscr, rows - 4, statusX, "%s",
+                      TrimRight(sysStr, cols - statusX - 2).c_str());
         }
 
         // Row rows-3: Connections + server push on one line. One severity
