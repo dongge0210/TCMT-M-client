@@ -11,6 +11,8 @@
 #include <mutex>
 #include <vector>
 
+#include "net/DeviceWebSocket.h"
+
 // Sends TCMT sensor data to a remote tcmt-server via HTTP(S) POST.
 // Registers on a background thread (retries until reachable), then POSTs
 // data snapshots. Identity is a persisted random clientKey so devices work
@@ -104,6 +106,11 @@ public:
     // Seconds since the last acknowledged batch, or -1 if none yet.
     int64_t LastAckAgeSec() const;
 
+    // True while the live device socket is up. The HTTP upload path can be
+    // healthy with this down (the server may not offer /api/device/ws), so it
+    // is a separate indicator, not a gate.
+    bool DeviceChannelConnected() const { return ws_.Connected(); }
+
     // Queue a JSON snapshot for upload. Non-blocking.
     void PostSnapshot(const std::string& jsonData);
 
@@ -128,14 +135,19 @@ private:
     // and applies the one-time-per-rev parts. Safe with older servers that
     // send no envelope at all.
     void ApplyServerSettings(const std::string& response);
-    bool HttpPost(const std::string& path, const std::string& body, std::string& response);
-    bool HttpPostSync(const std::string& path, const std::string& body, std::string& response);
+    // Absolute URL for a server-relative path, built once at Start().
+    std::string UrlFor(const std::string& path) const;
+    std::string WebSocketUrl() const;
+    // Opens the live device channel for `token`; revokes and config pushes
+    // arrive on it. Called after every successful registration.
+    void StartDeviceChannel(const std::string& token);
 
     std::string serverUrl_;
     std::string serverHost_ = "127.0.0.1";
     int serverPort_ = 8080;
     std::string basePath_; // optional URL prefix, e.g. "/tcmt"
     bool useTls_ = false;
+    DeviceWebSocket ws_;  // live control/status channel; owned by this probe
     bool insecure_ = false;
     std::string clientKey_;  // stable per-machine identity (persisted)
     std::string deviceName_;

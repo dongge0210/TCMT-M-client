@@ -1357,6 +1357,7 @@ int main(int argc, char* argv[]) {
                         probeStatus += " | confirmed "
                                      + std::to_string(s_probe.LastAckCount())
                                      + " " + std::to_string(ackAge) + "s ago";
+                    if (s_probe.DeviceChannelConnected()) probeStatus += " | live";
                 }
             }
             data.sampleIntervalMs = g_sampleIntervalMs.load();  // dashboard header

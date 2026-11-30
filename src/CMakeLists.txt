@@ -53,6 +53,8 @@ if(TCMT_MACOS)
         ${CMAKE_CURRENT_SOURCE_DIR}/core/accel/SpsManager.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/core/HTTPServer/MotionHTTPServer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/ServerProbe.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/net/HttpClient.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/core/net/DeviceWebSocket.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/Updater.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/core/disk/SmartReader_mac.mm
         ${CMAKE_CURRENT_SOURCE_DIR}/core/power/PowerMonitor_mac.mm
@@ -380,6 +382,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
             "${_ossl_src}/Configure" "${_ossl_src}/VERSION.dat")
     endif()
 
+    set(TCMT_OPENSSL_BUNDLED FALSE)
     if(EXISTS "${_ossl_src}/Configure")
         if(NOT EXISTS "${_ossl_build}/Makefile")
             if(TCMT_MACOS)
@@ -451,6 +454,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
 
         target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
         target_link_libraries(TCMTCore PRIVATE TCMT::OpenSSL_SSL TCMT::OpenSSL_Crypto)
+        set(TCMT_OPENSSL_BUNDLED TRUE)
         message(STATUS "OpenSSL: using bundled src/third_party/openssl")
     else()
         # 子模块没拉下来（clone 时没带 --recursive）—— 退回系统包，
@@ -467,6 +471,77 @@ if(TCMT_MACOS OR TCMT_LINUX)
                 "OpenSSL 不可用（子模块没拉、系统里也没有）—— ServerProbe https 关闭")
         endif()
     endif()
+endif()
+
+# ── libcurl (static) ──────────────────────────────────────────
+#
+# ServerProbe 的 HTTP 与设备 WebSocket 都走这里。静态编进 TCMTCore，
+# 不依赖系统 curl —— macOS 自带的那份头文件随 SDK 版本漂移，Windows
+# 更没有可以直接链的 libcurl。
+#
+# curl 是标准 CMake 工程，直接 add_subdirectory。OpenSSL 用的就是上面
+# 那份 bundled 子模块：把 OPENSSL_SSL_LIBRARY / OPENSSL_CRYPTO_LIBRARY
+# 提前写成绝对路径，FindOpenSSL 就不会自己去找 Homebrew 或系统包。
+if(TCMT_MACOS OR TCMT_LINUX)
+    set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+    set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(BUILD_LIBCURL_DOCS OFF CACHE BOOL "" FORCE)
+    set(BUILD_MISC_DOCS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_CURL_MANUAL OFF CACHE BOOL "" FORCE)
+    set(CURL_ENABLE_EXPORT_TARGET OFF CACHE BOOL "" FORCE)
+    set(CURL_ZLIB OFF CACHE BOOL "" FORCE)
+    set(CURL_BROTLI OFF CACHE BOOL "" FORCE)
+    set(CURL_ZSTD OFF CACHE BOOL "" FORCE)
+    set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
+    set(CURL_USE_LIBSSH2 OFF CACHE BOOL "" FORCE)
+    set(CURL_USE_GSSAPI OFF CACHE BOOL "" FORCE)
+    set(CURL_DISABLE_LDAP ON CACHE BOOL "" FORCE)
+    set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
+    set(USE_NGTCP2 OFF CACHE BOOL "" FORCE)
+    set(PICKY_COMPILER OFF CACHE BOOL "" FORCE)
+    set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+
+    if(TCMT_OPENSSL_BUNDLED)
+        set(CURL_USE_OPENSSL ON CACHE BOOL "" FORCE)
+        set(CURL_ENABLE_SSL ON CACHE BOOL "" FORCE)
+        # FindOpenSSL takes one include directory, but OpenSSL keeps its
+        # hand-written headers in the source tree and the generated ones
+        # (configuration.h, opensslv.h) in the build tree. Merge both into a
+        # staging directory instead of teaching curl about two paths.
+        set(_curl_ossl_inc "${CMAKE_BINARY_DIR}/third_party/curl-openssl-include")
+        file(MAKE_DIRECTORY "${_curl_ossl_inc}/openssl")
+        file(GLOB _ossl_src_headers "${_ossl_src}/include/openssl/*.h")
+        file(GLOB _ossl_gen_headers "${_ossl_build}/include/openssl/*.h")
+        if(_ossl_src_headers)
+            file(COPY ${_ossl_src_headers} DESTINATION "${_curl_ossl_inc}/openssl")
+        endif()
+        if(_ossl_gen_headers)
+            file(COPY ${_ossl_gen_headers} DESTINATION "${_curl_ossl_inc}/openssl")
+        endif()
+        set(OPENSSL_INCLUDE_DIR "${_curl_ossl_inc}" CACHE PATH "" FORCE)
+        set(OPENSSL_SSL_LIBRARY "${_ossl_build}/libssl.a" CACHE FILEPATH "" FORCE)
+        set(OPENSSL_CRYPTO_LIBRARY "${_ossl_build}/libcrypto.a" CACHE FILEPATH "" FORCE)
+        set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+    elseif(OPENSSL_FOUND)
+        set(CURL_USE_OPENSSL ON CACHE BOOL "" FORCE)
+        set(CURL_ENABLE_SSL ON CACHE BOOL "" FORCE)
+    else()
+        set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
+        set(CURL_ENABLE_SSL OFF CACHE BOOL "" FORCE)
+        message(WARNING "没有 OpenSSL，libcurl 只编出 ws://（wss:// 不可用）")
+    endif()
+
+    # Tests and examples are irrelevant here and pull extra dependencies.
+    set(BUILD_TESTING OFF)
+    add_subdirectory(third_party/curl "${CMAKE_BINARY_DIR}/third_party/curl" EXCLUDE_FROM_ALL)
+
+    if(TCMT_OPENSSL_BUNDLED)
+        add_dependencies(libcurl_static tcmt_openssl)
+    endif()
+    target_link_libraries(TCMTCore PRIVATE libcurl_static)
+    message(STATUS "libcurl: bundled static build (WebSocket enabled)")
 endif()
 
 # SQLite3 — pre-generated amalgamation from the sqlite submodule.

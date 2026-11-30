@@ -2365,6 +2365,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             g_push.status += " | confirmed "
                                            + std::to_string(g_push.probe.LastAckCount())
                                            + " " + std::to_string(ackAge) + "s ago";
+                        if (g_push.probe.DeviceChannelConnected()) g_push.status += " | live";
                     }
                 }
 

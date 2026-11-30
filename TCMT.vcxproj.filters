@@ -75,6 +75,12 @@
     <ClInclude Include="src\core\ServerProbe.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\core\net\HttpClient.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\net\DeviceWebSocket.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\core\temperature\TemperatureWrapper.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -201,6 +207,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\core\ServerProbe.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\net\HttpClient.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\net\DeviceWebSocket.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\core\temperature\TemperatureWrapper.cpp">
