@@ -2921,6 +2921,8 @@ int main(int argc, char* argv[]) {
         try {
             tuiApp.Stop();
             Logger::Info("TUI stopped");
+            std::fprintf(stderr, "\nTCMT-M exiting: %s\n", ExitCauseText(g_exitCause.load()));
+            std::fflush(stderr);
         }
         catch (const std::exception& e) {
             Logger::Error("Error stopping TUI: " + std::string(e.what()));

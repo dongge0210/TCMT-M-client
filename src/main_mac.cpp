@@ -18,6 +18,9 @@
 #include <vector>
 #include <unistd.h>
 #include <fcntl.h>
+#include <ctime>
+#include <cerrno>
+#include <cstring>
 #include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -110,6 +113,80 @@ static void SignalHandler(int sig) {
         WriteExitLine("[exit] exiting immediately: a second signal arrived\n");
         _exit(1);
     }
+}
+
+// ── Exit watchdog ───────────────────────────────────────────────────────────
+// A forked child that survives SIGKILL and crashes. It waits on a pipe; a
+// clean shutdown writes 'Q' before the parent exits. EOF without that byte
+// means the process vanished, so the child leaves one line on the terminal it
+// inherited and appends the same line to the log file.
+static int g_watchdogFd = -1;
+
+static void StartExitWatchdog() {
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    const pid_t parent = getpid();
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return;
+    }
+    if (pid == 0) {
+        close(fds[1]);
+        const int tty = open("/dev/tty", O_WRONLY);
+        // Own process group so Ctrl+C cannot reach us, but stay in the session:
+        // a process that has left its session cannot write to the pane's pty.
+        setpgid(0, 0);
+        std::signal(SIGINT, SIG_IGN);
+        std::signal(SIGTERM, SIG_IGN);
+        std::signal(SIGHUP, SIG_IGN);
+        std::signal(SIGQUIT, SIG_IGN);
+        std::signal(SIGTTOU, SIG_IGN);
+        std::signal(SIGPIPE, SIG_IGN);
+        char buf[8];
+        ssize_t n;
+        do {
+            n = read(fds[0], buf, sizeof(buf));
+        } while (n < 0 && errno == EINTR);
+        const bool clean = n > 0 && buf[0] == 'Q';
+        if (!clean) {
+            char line[320];
+            const std::time_t now = std::time(nullptr);
+            std::tm tm {};
+            localtime_r(&now, &tm);
+            char stamp[32] = {};
+            std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+            std::snprintf(line, sizeof(line),
+                          "[exit] watchdog: TCMT-M (PID %d) disappeared without a clean "
+                          "shutdown (SIGKILL, crash, or forced quit)\n",
+                          static_cast<int>(parent));
+            const std::string ttyLine = std::string("\r\n") + line + "\r\n";
+            if (tty >= 0) (void)!write(tty, ttyLine.data(), ttyLine.size());
+            const int logFd =
+                open("system_monitor.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+            if (logFd >= 0) {
+                char logged[448];
+                std::snprintf(logged, sizeof(logged), "[%s][%s] %s", stamp,
+                              "WARN", line + std::strlen("[exit] "));
+                (void)!write(logFd, logged, std::strlen(logged));
+                close(logFd);
+            }
+        }
+        if (tty >= 0) close(tty);
+        _exit(0);
+    }
+    close(fds[0]);
+    g_watchdogFd = fds[1];
+    fcntl(g_watchdogFd, F_SETFD, FD_CLOEXEC);
+}
+
+static void StopExitWatchdogCleanly() {
+    if (g_watchdogFd < 0) return;
+    const char q = 'Q';
+    (void)!write(g_watchdogFd, &q, 1);
+    close(g_watchdogFd);
+    g_watchdogFd = -1;
 }
 
 static void FatalSignalHandler(int sig) {
@@ -1174,6 +1251,7 @@ int main(int argc, char* argv[]) {
         Logger::Info("Server settings saved: enabled=" +
                      std::string(s.enabled ? "true" : "false") + " url=" + s.url);
     });
+    StartExitWatchdog();
     tuiApp.Start();
 
     // In-process native log window (AppKit). The default is single-terminal:
@@ -2538,11 +2616,16 @@ int main(int argc, char* argv[]) {
     Logger::Info("Exiting, cleaning up...");
     logWindow.Stop();
     tuiApp.Stop();
+    // The TUI owns the screen until Stop() restores the terminal, so the one
+    // line a user actually sees has to be printed here, not earlier.
+    std::fprintf(stderr, "\nTCMT-M exiting: %s\n", ExitCauseText(g_exitCause.load()));
+    std::fflush(stderr);
     TemperatureWrapper::Cleanup();
     historyLogger.Shutdown();
     Logger::Info("HistoryLogger stopped");
     ipcServer.Stop();
     Logger::Info("IPC server stopped");
     Logger::Info("Done.");
+    StopExitWatchdogCleanly();
     return 0;
 }
