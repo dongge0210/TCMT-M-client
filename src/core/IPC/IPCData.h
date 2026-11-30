@@ -36,6 +36,9 @@ enum class PipeMsgType : uint8_t {
     ConfigUpdate = 0x09,  // C++ → C#: config file changed, client should reload
     ConfigSet      = 0x0A,  // C# → C++: 改配置，payload = JSON 对象，键必须在白名单里
     ConfigSnapshot = 0x0B,  // C++ → C#: 当前配置值，payload = JSON 对象（同一份白名单）
+    // 构建脚本 → C++: 编译前请求退出，无握手、无 payload。只认同 uid 的对端；
+    // 实例位于 CMake 构建树内时，还要求发起者是该树里的 cmake。
+    QuitRequest     = 0x0C,
 };
 
 // 配置消息的 payload 上限。它是几个键值对，不是数据面 —— 卡住上限是防止

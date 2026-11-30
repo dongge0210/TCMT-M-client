@@ -454,6 +454,9 @@ public:
     // Start/stop the TUI (runs in its own thread)
     void Start();
     void Stop();
+    // Ask the TUI thread to leave its loop and restore the terminal. Called
+    // from the IPC thread when a build process requests a clean shutdown.
+    void RequestQuit() { running_ = false; }
     bool IsRunning() const;
 
     // Update data from main thread (thread-safe)

@@ -4,6 +4,7 @@
 #ifdef _WIN32
 // ======================== Windows Implementation (Named Pipe) ========================
 #include <windows.h>
+#include <tlhelp32.h>
 #include <cstring>
 #include <algorithm>
 
@@ -67,6 +68,95 @@ void IPCServer::Stop() {
 }
 
 // ── Windows: Named Pipe server loop ──
+// ── Windows: describe the process that asked us to quit ─────────────────────
+#ifdef _WIN32
+namespace {
+
+std::string WinImagePath(DWORD pid) {
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return {};
+    char buf[2 * MAX_PATH] = {};
+    DWORD size = sizeof(buf);
+    const bool ok = QueryFullProcessImageNameA(p, 0, buf, &size) != 0;
+    CloseHandle(p);
+    return ok ? std::string(buf, size) : std::string();
+}
+
+std::string WinBaseName(const std::string& path) {
+    const size_t slash = path.find_last_of("\\/");
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string WinDirName(const std::string& path) {
+    const size_t slash = path.find_last_of("\\/");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+DWORD WinParentPid(DWORD pid) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    DWORD parent = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                parent = pe.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return parent;
+}
+
+bool WinSameUser(DWORD pid) {
+    if (pid == 0) return true;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    HANDLE remote = nullptr;
+    HANDLE self = nullptr;
+    bool same = false;
+    if (OpenProcessToken(proc, TOKEN_QUERY, &remote) &&
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &self)) {
+        alignas(TOKEN_USER) BYTE a[256] = {};
+        alignas(TOKEN_USER) BYTE b[256] = {};
+        DWORD la = 0, lb = 0;
+        if (GetTokenInformation(remote, TokenUser, a, sizeof(a), &la) &&
+            GetTokenInformation(self, TokenUser, b, sizeof(b), &lb)) {
+            same = EqualSid(reinterpret_cast<TOKEN_USER*>(a)->User.Sid,
+                            reinterpret_cast<TOKEN_USER*>(b)->User.Sid) != 0;
+        }
+    }
+    if (remote) CloseHandle(remote);
+    if (self) CloseHandle(self);
+    CloseHandle(proc);
+    return same;
+}
+
+std::string DescribePipeClient(HANDLE pipe) {
+    ULONG pid = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == 0)
+        return "unknown process";
+    const std::string exe = WinImagePath(static_cast<DWORD>(pid));
+    std::string s = WinBaseName(exe) + " (PID " + std::to_string(pid);
+    if (!exe.empty()) {
+        s += ", dir " + WinDirName(exe) + ", exe " + exe;
+    }
+    s += ")";
+    const DWORD ppid = WinParentPid(static_cast<DWORD>(pid));
+    if (ppid != 0) {
+        const std::string pexe = WinImagePath(ppid);
+        s += ", parent " + WinBaseName(pexe) + " (PID " + std::to_string(ppid);
+        if (!pexe.empty()) s += ", dir " + WinDirName(pexe);
+        s += ")";
+    }
+    return s;
+}
+
+} // namespace
+#endif
+
 // Accept loop → spawns detached thread per client for handshake + keep-alive.
 // PeekNamedPipe + Sleep prevents CPU spin; PIPE_UNLIMITED_INSTANCES allows concurrency.
 void IPCServer::ServerLoop() {
@@ -110,6 +200,35 @@ void IPCServer::ServerLoop() {
             continue;
         }
 
+        // Build-control message: peek without consuming, then act. A normal
+        // client's HELLO stays in the pipe for the schema exchange below.
+        {
+            BYTE head[PIPE_MSG_HEADER_SIZE] = {};
+            DWORD peeked = 0, avail = 0;
+            if (PeekNamedPipe(hPipe, head, sizeof(head), &peeked, &avail, nullptr) &&
+                peeked >= PIPE_MSG_HEADER_SIZE &&
+                head[0] == static_cast<BYTE>(PipeMsgType::QuitRequest)) {
+                PipeMessage msg{};
+                DWORD n = 0;
+                ReadFile(hPipe, &msg, PIPE_MSG_HEADER_SIZE, &n, nullptr);
+                ULONG cpid = 0;
+                GetNamedPipeClientProcessId(hPipe, &cpid);
+                if (!WinSameUser(cpid)) {
+                    Logger::Warn("IPC: quit request from another user, refused");
+                } else {
+                    Logger::Info("IPC: quit requested by " + DescribePipeClient(hPipe));
+                    QuitHandler handler;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        handler = quitHandler_;
+                    }
+                    if (handler) handler();
+                }
+                CloseHandle(hPipe);
+                continue;
+            }
+        }
+
         {
             std::lock_guard<std::mutex> lock(clientsMutex_);
             clients_.push_back({hPipe, ClientType::Avalonia});
@@ -132,8 +251,21 @@ void IPCServer::HandlePipeClient(void* hPipe) {
     DWORD n = 0;
 
     // --- Phase 1: Wait for HELLO (blocking ReadFile, PIPE_WAIT mode) ---
-    if (!ReadFile(h, &msg, PIPE_MSG_HEADER_SIZE, &n, nullptr) || n < PIPE_MSG_HEADER_SIZE ||
-        msg.type != static_cast<uint8_t>(PipeMsgType::Hello)) {
+    if (!ReadFile(h, &msg, PIPE_MSG_HEADER_SIZE, &n, nullptr) || n < PIPE_MSG_HEADER_SIZE) {
+        Logger::Debug("IPC: pipe HELLO failed, err=" + std::to_string(::GetLastError()));
+        goto cleanup;
+    }
+    if (msg.type == static_cast<uint8_t>(PipeMsgType::QuitRequest)) {
+        Logger::Info("IPC: quit requested by the build process");
+        QuitHandler handler;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            handler = quitHandler_;
+        }
+        if (handler) handler();
+        goto cleanup;
+    }
+    if (msg.type != static_cast<uint8_t>(PipeMsgType::Hello)) {
         Logger::Debug("IPC: pipe HELLO failed, err=" + std::to_string(::GetLastError()));
         goto cleanup;
     }
@@ -306,6 +438,11 @@ void IPCServer::SetConfigBridge(ConfigSnapshotProvider provider, ConfigSetHandle
     configSetHandler_ = std::move(handler);
 }
 
+void IPCServer::SetQuitHandler(QuitHandler handler) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    quitHandler_ = std::move(handler);
+}
+
 namespace {
 // 往管道写一整块。WriteFile 允许短写，短写没补上后面整条流都是错位的。
 bool WriteAll(HANDLE h, const void* data, size_t size) {
@@ -414,9 +551,15 @@ void IPCServer::BroadcastConfigSnapshot() {
 #include <sys/un.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/ucred.h>
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <cstring>
+#include <cstdio>
 #include <cerrno>
 #include <algorithm>
 #include <poll.h>
@@ -546,10 +689,206 @@ void IPCServer::AcceptLoop() {
     }
 }
 
+namespace {
+
+struct ProcInfo {
+    int pid = -1;
+    int ppid = -1;
+    std::string name;
+    std::string exe;
+    std::string cwd;
+};
+
+bool DescribeProcess(int pid, ProcInfo& out) {
+    out.pid = pid;
+#ifdef __APPLE__
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {};
+    if (proc_pidpath(pid, path, sizeof(path)) > 0) out.exe = path;
+    struct proc_bsdinfo bi {};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) ==
+        static_cast<int>(sizeof(bi))) {
+        out.ppid = static_cast<int>(bi.pbi_ppid);
+        out.name = bi.pbi_name;
+    }
+    struct proc_vnodepathinfo vi {};
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vi, sizeof(vi)) ==
+        static_cast<int>(sizeof(vi))) {
+        out.cwd = vi.pvi_cdir.vip_path;
+    }
+#else
+    char buf[64] = {};
+    const std::string commPath = "/proc/" + std::to_string(pid) + "/comm";
+    FILE* f = fopen(commPath.c_str(), "r");
+    if (f) {
+        if (fgets(buf, sizeof(buf), f)) {
+            out.name = buf;
+            while (!out.name.empty() &&
+                   (out.name.back() == '\n' || out.name.back() == ' '))
+                out.name.pop_back();
+        }
+        fclose(f);
+    }
+    const std::string statPath = "/proc/" + std::to_string(pid) + "/stat";
+    f = fopen(statPath.c_str(), "r");
+    if (f) {
+        if (fgets(buf, sizeof(buf), f)) {
+            const char* rp = strrchr(buf, ')');
+            if (rp) {
+                char state = 0;
+                int ppid = 0;
+                if (sscanf(rp + 1, " %c %d", &state, &ppid) == 2) out.ppid = ppid;
+            }
+        }
+        fclose(f);
+    }
+    char link[4096] = {};
+    const std::string exePath = "/proc/" + std::to_string(pid) + "/exe";
+    ssize_t len = readlink(exePath.c_str(), link, sizeof(link) - 1);
+    if (len > 0) {
+        link[len] = '\0';
+        out.exe = link;
+    }
+    const std::string cwdPath = "/proc/" + std::to_string(pid) + "/cwd";
+    len = readlink(cwdPath.c_str(), link, sizeof(link) - 1);
+    if (len > 0) {
+        link[len] = '\0';
+        out.cwd = link;
+    }
+#endif
+    if (out.name.empty() && !out.exe.empty()) {
+        const size_t slash = out.exe.find_last_of('/');
+        out.name = (slash == std::string::npos) ? out.exe : out.exe.substr(slash + 1);
+    }
+    return !out.name.empty() || !out.exe.empty();
+}
+
+bool IsWrapper(const std::string& name) {
+    return name == "sh" || name == "bash" || name == "zsh" || name == "dash" ||
+           name == "cmd" || name == "powershell" || name == "pwsh" ||
+           name == "nc" || name == "printf" || name == "env";
+}
+
+// Walk up past the shell and the pipe helper the build system wraps the
+// request in, so the log names cmake rather than "/bin/sh -c".
+struct Requester {
+    ProcInfo target;
+    ProcInfo peer;
+};
+
+Requester ResolveRequester(int peerPid) {
+    Requester r;
+    if (peerPid <= 0 || !DescribeProcess(peerPid, r.peer)) return r;
+    r.target = r.peer;
+    for (int i = 0; i < 6 && IsWrapper(r.target.name) && r.target.ppid > 1; ++i) {
+        ProcInfo next;
+        if (!DescribeProcess(r.target.ppid, next)) break;
+        r.target = next;
+    }
+    return r;
+}
+
+std::string DescribeRequester(const Requester& r) {
+    if (r.target.pid <= 0) return "unknown process";
+    std::string s = r.target.name + " (PID " + std::to_string(r.target.pid);
+    if (!r.target.cwd.empty()) s += ", cwd " + r.target.cwd;
+    if (!r.target.exe.empty()) s += ", exe " + r.target.exe;
+    s += ")";
+    if (r.target.pid != r.peer.pid)
+        s += ", requester " + r.peer.name + " (PID " + std::to_string(r.peer.pid) + ")";
+    return s;
+}
+
+// The CMake build tree this binary lives in, or empty when installed outside
+// one. Used so a quit request only counts when it really comes from the build.
+std::string BuildRootOfSelf() {
+    ProcInfo self;
+    if (!DescribeProcess(static_cast<int>(getpid()), self) || self.exe.empty())
+        return {};
+    std::string dir = self.exe;
+    for (int i = 0; i < 8; ++i) {
+        const size_t slash = dir.find_last_of('/');
+        if (slash == std::string::npos) break;
+        dir.resize(slash);
+        if (access((dir + "/CMakeCache.txt").c_str(), F_OK) == 0) return dir;
+    }
+    return {};
+}
+
+bool StartsWith(const std::string& s, const std::string& prefix) {
+    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
+}
+
+int PeerPid(int fd) {
+#ifdef __APPLE__
+    pid_t pid = -1;
+    socklen_t len = sizeof(pid);
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) != 0) return -1;
+    return static_cast<int>(pid);
+#else
+    struct ucred cred {};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return -1;
+    return static_cast<int>(cred.pid);
+#endif
+}
+
+} // namespace
+
 void IPCServer::HandleClient(int clientFd) {
     // Protocol: wait for HELLO → send HELLO_ACK + SCHEMA → wait for ACK → keep-alive loop
     PipeMessage msg;
     ssize_t n = read(clientFd, &msg, PIPE_MSG_HEADER_SIZE);
+
+    // Build-control message: no handshake, no payload. The socket is world
+    // writable so non-root frontends can connect, but only the same user (or
+    // root) may stop the collector — otherwise any local account could kill
+    // monitoring just by opening the socket.
+    if (n == static_cast<ssize_t>(PIPE_MSG_HEADER_SIZE) &&
+        msg.type == static_cast<uint8_t>(PipeMsgType::QuitRequest)) {
+#ifdef __APPLE__
+        struct xucred cred{};
+        socklen_t credLen = sizeof(cred);
+        const bool allowed = getsockopt(clientFd, SOL_LOCAL, LOCAL_PEERCRED, &cred, &credLen) == 0 &&
+                             (cred.cr_uid == getuid() || cred.cr_uid == 0);
+#else
+        struct ucred cred{};
+        socklen_t credLen = sizeof(cred);
+        const bool allowed = getsockopt(clientFd, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) == 0 &&
+                             (cred.uid == getuid() || cred.uid == 0);
+#endif
+        const Requester req = ResolveRequester(PeerPid(clientFd));
+        const std::string buildRoot = BuildRootOfSelf();
+        const bool fromBuild = buildRoot.empty() ||
+                               (StartsWith(req.target.cwd, buildRoot) &&
+                                req.target.name.find("cmake") != std::string::npos);
+        if (!allowed) {
+            Logger::Warn("IPC: quit request from another user, refused");
+        } else if (!fromBuild) {
+            Logger::Warn("IPC: quit request refused, not from this build tree: " +
+                         DescribeRequester(req));
+        } else {
+            Logger::Info("IPC: quit requested by " + DescribeRequester(req));
+            PipeMessage bye{};
+            bye.type = static_cast<uint8_t>(PipeMsgType::Bye);
+            bye.version = IPC_VERSION;
+            write(clientFd, &bye, PIPE_MSG_HEADER_SIZE);
+            QuitHandler handler;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                handler = quitHandler_;
+            }
+            if (handler) handler();
+        }
+        close(clientFd);
+        {
+            std::lock_guard<std::mutex> lock(clientsMutex_);
+            auto it = std::find_if(clients_.begin(), clients_.end(),
+                [clientFd](const ClientInfo& c) { return c.fd == clientFd; });
+            if (it != clients_.end()) clients_.erase(it);
+        }
+        return;
+    }
+
     if (n <= 0 || msg.type != static_cast<uint8_t>(PipeMsgType::Hello)) {
         Logger::Debug("IPC: client sent invalid HELLO, closing");
         close(clientFd);
@@ -712,6 +1051,11 @@ void IPCServer::SetConfigBridge(ConfigSnapshotProvider provider, ConfigSetHandle
     std::lock_guard<std::mutex> lock(mutex_);
     configProvider_ = std::move(provider);
     configSetHandler_ = std::move(handler);
+}
+
+void IPCServer::SetQuitHandler(QuitHandler handler) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    quitHandler_ = std::move(handler);
 }
 
 void IPCServer::SendConfigSnapshotToPeer(void* peerHandle) {

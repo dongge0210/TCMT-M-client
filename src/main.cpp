@@ -2746,6 +2746,9 @@ int main(int argc, char* argv[]) {
 
         // Start TUI (Windows version)
         tcmt::TuiApp tuiApp;
+        // A build started in this tree asks the running instance to leave
+        // before the link step replaces the binary.
+        if (ipcServer) ipcServer->SetQuitHandler([&tuiApp] { tuiApp.RequestQuit(); });
         tuiApp.Start();
 
         // Server push settings (TUI settings page, press S).

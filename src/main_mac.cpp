@@ -1024,6 +1024,9 @@ int main(int argc, char* argv[]) {
     // Start TUI
     tcmt::TuiApp tuiApp;
     tuiApp.SetLogBuffer(&Logger::GetTuiBuffer());
+    // A build started in this tree asks the running instance to leave before
+    // the link step replaces the binary; quitting here restores the terminal.
+    ipcServer.SetQuitHandler([&tuiApp] { tuiApp.RequestQuit(); });
     // Location Services request is user-triggered (press R in the TUI):
     // the judgment/guidance comes first, only then does the app ask.
     // Under sudo there is no granted identity to prompt for, so the key is

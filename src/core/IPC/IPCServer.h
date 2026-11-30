@@ -57,6 +57,12 @@ public:
     // 配置变了：把新快照推给所有已连接的客户端
     void BroadcastConfigSnapshot();
 
+    // 构建系统在编译前连上来发一条 QuitRequest，让 build 目录里的实例
+    // 恢复终端后自行退出，避免链接时覆盖正在运行的映像。只接受同 uid
+    // （或 root）的对端。
+    using QuitHandler = std::function<void()>;
+    void SetQuitHandler(QuitHandler handler);
+
     std::string GetLastError() const { return lastError_; }
 
 private:
@@ -107,6 +113,7 @@ private:
     // 配置通道的两端。见 SetConfigBridge 上面那段说明。
     ConfigSnapshotProvider configProvider_;
     ConfigSetHandler configSetHandler_;
+    QuitHandler quitHandler_;
 
     std::string lastError_;
 };

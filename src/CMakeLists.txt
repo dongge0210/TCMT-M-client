@@ -699,6 +699,18 @@ target_compile_definitions(TCMTCore PUBLIC TCMT_VERSION_STR="${TCMT_VERSION_DISP
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 
+# Before the link replaces the binary, ask an instance running from this build
+# tree to quit over IPC. It lists the matching PID and path first; instances
+# from other build trees are never touched. See cmake/QuitRunningInstance.cmake.
+if(NOT TCMT_WINDOWS)
+    add_custom_command(TARGET TCMT-M PRE_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DTCMT_BIN_DIR=${CMAKE_BINARY_DIR}
+            -DTCMT_EXE=TCMT-M
+            -P ${CMAKE_SOURCE_DIR}/cmake/QuitRunningInstance.cmake
+        VERBATIM)
+endif()
+
 # TUI sources belong to the executable, not to TCMTCore. Nothing in core calls
 # TuiApp — ModuleCoordinator only needs the TuiData struct, which is a header — so
 # the core library has no business carrying 2.3k lines of ncurses rendering. This
