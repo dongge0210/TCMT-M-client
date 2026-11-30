@@ -168,7 +168,7 @@ static std::string WatchdogLastExitLine() {
 
 // Newest crash report macOS wrote for this process, if any. A SIGKILL leaves
 // none, which is itself a useful hint.
-static std::string WatchdogCrashReport() {
+static std::string WatchdogCrashReport(std::time_t started) {
     const char* home = std::getenv("HOME");
     if (!home) return {};
     const std::string dir = std::string(home) + "/Library/Logs/DiagnosticReports";
@@ -184,7 +184,7 @@ static std::string WatchdogCrashReport() {
         struct stat st {};
         const std::string path = dir + "/" + name;
         if (stat(path.c_str(), &st) != 0) continue;
-        if (now - st.st_mtime > 300) continue;
+        if (st.st_mtime < started || now - st.st_mtime > 300) continue;
         if (st.st_mtime > bestTime) {
             bestTime = st.st_mtime;
             best = name;
@@ -210,6 +210,11 @@ static void WatchdogRestoreTerminal(int tty) {
         "\x1b[?1l\x1b>"                                    // keypad mode
         "\x1b[?1049l";                                     // alternate screen
     (void)!write(tty, kReset, sizeof(kReset) - 1);
+    // Give the terminal a moment to apply the disable sequences, then throw
+    // away mouse reports and keystrokes that were already queued for the dead
+    // process. Without the flush the shell reads the tail of an SGR mouse
+    // report as a command line.
+    (void)usleep(50000);
     struct termios t {};
     if (tcgetattr(tty, &t) == 0) {
         t.c_iflag = BRKINT | ICRNL | IXON | IMAXBEL;
@@ -223,6 +228,7 @@ static void WatchdogRestoreTerminal(int tty) {
         t.c_cc[VTIME] = 0;
         (void)tcsetattr(tty, TCSANOW, &t);
     }
+    (void)tcflush(tty, TCIFLUSH);
 }
 
 static std::string WatchdogDescribeStatus(bool have, int status) {
@@ -265,6 +271,7 @@ static void StartExitWatchdog() {
         // Ask the kernel for the parent's wait status. NOTE_EXITSTATUS hands
         // back the terminating signal even though the parent is not our child,
         // which lets the message name SIGKILL and report 128+signal.
+        const std::time_t started = std::time(nullptr);
         const int kq = kqueue();
         bool watching = false;
         if (kq >= 0) {
@@ -292,7 +299,7 @@ static void StartExitWatchdog() {
             }
             std::string detail = WatchdogDescribeStatus(haveStatus, status);
             const std::string lastLog = WatchdogLastExitLine();
-            const std::string report = WatchdogCrashReport();
+            const std::string report = WatchdogCrashReport(started);
             if (!lastLog.empty()) detail += "; last log: " + lastLog;
             if (!report.empty()) detail += "; crash report: " + report;
             char line[1024];
