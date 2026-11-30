@@ -514,6 +514,7 @@ private:
     void RenderGpuDetails(int rows, int cols, int ch);
     void RenderDiskDetails(int rows, int cols, int ch);
     void RenderBatteryDetails(int rows, int cols, int ch);
+    void RenderProcessDetails(int rows, int cols, int ch);
     void RenderNetworkDetails(int rows, int cols, int ch);
     // Shared rate chart (network adapter traffic, disk read/write): header,
     // value axis, block columns, time axis. Returns the row after the axis.
@@ -553,6 +554,10 @@ private:
     void SafeEndwin();
     void InitColors();
     void DrawHeader(WINDOW* win, const TuiData& data);
+    // Whole-machine verdict on the status row; returns the display columns it
+    // used so the row's other occupants (stale chip, update banner) can be
+    // placed after it.
+    int DrawVerdict(WINDOW* win, const TuiData& data);
     int DrawCpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawMemoryPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawGpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
@@ -674,6 +679,11 @@ private:
     bool diskPage_ = false;                // disk detail overlay (same gestures on the Disks panel)
     bool batteryPage_ = false;             // battery/charger overlay (same gestures on the Power panel)
     bool networkPage_ = false;             // network/WiFi/BT overlay (same gestures on the Network panel)
+    bool procPage_ = false;                // read-only process detail overlay (Enter on the process list)
+    // Snapshot of the row the overlay was opened on: the top list re-sorts
+    // every refresh, so the overlay keeps the numbers it was opened with
+    // instead of following a pid that may drop out of the list.
+    TuiData::ProcessTopEntry procPageEntry_{};
     int selPid_ = -1;                      // selected process pid on the dashboard (-1 = none)
     int gpuIndex_ = 0;                     // GPU shown by the panel/details (Left/Right switches)
     int settingsFocus_ = 0;                // 0=enable, 1=url, 2=insecure, 3=upload interval,

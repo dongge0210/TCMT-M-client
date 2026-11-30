@@ -99,6 +99,20 @@ static constexpr double kProcCpuWarn = 20.0, kProcCpuCrit = 50.0; // per-process
 static constexpr double kUsageWarn = 70.0, kUsageCrit = 90.0;    // cpu/ram/gpu usage % (bar rows)
 static constexpr double kHealthWarn = 80.0, kHealthCrit = 60.0;  // battery health % (low is worse)
 static constexpr double kBattWarn = 50.0, kBattCrit = 20.0;      // battery charge % (low is worse)
+static constexpr double kDiskFullWarn = 85.0, kDiskFullCrit = 95.0;  // volume used %
+
+// ── Layout: full vs compact ───────────────────────────────────────────────
+// Below kCompactRows the two columns are too short for the full stack: on an
+// 80x24 terminal the right column's Temps and Power panels used to fall off
+// the bottom, and Top Processes got one row or none. Compact mode keeps every
+// panel but anchors the two that carry the thermal/power verdict and reserves
+// kCompactProcRows rows for the process list (see Run()).
+static constexpr int kCompactRows = 30;
+static constexpr int kCompactProcRows = 3;    // process rows guaranteed at 80x24
+static constexpr int kCompactTempRows = 3;    // temp grid rows; paging still rotates
+// title + column header + the guaranteed rows; the panel is anchored so that
+// exactly these fit above the status band.
+static constexpr int kCompactProcReserve = 1 + 1 + kCompactProcRows;
 
 // Declared ahead of their first use: panel rows truncate by display columns,
 // not bytes, and the definitions sit with the other string helpers below.
@@ -491,6 +505,108 @@ void TuiApp::DrawHeader(WINDOW* win, const TuiData& data) {
     wattron(win, COLOR_PAIR(5));
     mvwprintw(win, 0, 1, "%s", sample);
     wattroff(win, COLOR_PAIR(5));
+}
+
+// Whole-machine verdict shown on the status row. It answers "is anything
+// wrong with this machine?" in one phrase, computed from the snapshot the
+// dashboard is already displaying — no extra sampling, no new thresholds:
+// firmware thermal state, sensor temperatures, battery health/charge and
+// volume fill, all judged against the severity table above. A machine where
+// none of those reads exist says 数据不足 instead of claiming "all good".
+struct TuiVerdict {
+    std::string text;
+    int pair = 5;   // 5 = unknown (dim), 2 = ok, 3 = warn, 4 = crit
+};
+
+static TuiVerdict ComputeVerdict(const TuiData& data) {
+    int worst = 0;         // 0 = ok, 1 = warning, 2 = critical
+    int issues = 0;
+    const char* worstId = "verdict.ok";
+    bool haveReading = false;
+
+    // HighIsWorsePair/LowIsWorsePair return a curses pair (4/3/-1); these
+    // fold it to the local severity scale (2/1/0) noteSev() records.
+    auto hi = [](double v, double warnAt, double critAt) {
+        const int p = HighIsWorsePair(v, warnAt, critAt);
+        return p < 0 ? 0 : (p >= 4 ? 2 : 1);
+    };
+    auto lo = [](double v, double warnBelow, double critBelow) {
+        const int p = LowIsWorsePair(v, warnBelow, critBelow);
+        return p < 0 ? 0 : (p >= 4 ? 2 : 1);
+    };
+    auto noteSev = [&](int sev, const char* id) {
+        haveReading = true;
+        if (sev <= 0) return;
+        ++issues;
+        if (sev > worst) {
+            worst = sev;
+            worstId = id;
+        }
+    };
+
+    // Firmware thermal state is the platform's own verdict; per-sensor
+    // temperatures are the fallback (and the only source on non-Apple hosts).
+    if (data.thermalState > 0)
+        noteSev(data.thermalState >= 2 ? 2 : 1, "verdict.issue_thermal");
+    if (data.cpuTemp > 0)
+        noteSev(hi(data.cpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
+    if (data.gpuTemp > 0)
+        noteSev(hi(data.gpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
+    for (const auto& reading : data.temperatures) {
+        // A sensor reporting 0 is a missing sensor, not a cold one: counting
+        // it as a reading would let a dead sensor vouch for the machine.
+        if (reading.second <= 0) continue;
+        noteSev(hi(reading.second, kTempWarn, kTempCrit), "verdict.issue_temp");
+    }
+
+    // Battery: health is always meaningful; charge only while running on it
+    // (a machine charging at 30% is not in trouble).
+    const bool hasBattery = (data.batteryPercent >= 0 ||
+                             data.batteryCycleCount > 0 ||
+                             data.batteryHealthPercent > 0);
+    if (hasBattery) {
+        if (data.batteryHealthPercent > 0)
+            noteSev(lo(data.batteryHealthPercent, kHealthWarn, kHealthCrit),
+                    "verdict.issue_battery");
+        if (!data.batteryIsCharging && !data.acOnline &&
+            data.batteryPercent >= 0)
+            noteSev(lo(data.batteryPercent, kBattWarn, kBattCrit),
+                    "verdict.issue_charge");
+    }
+
+    // Volume fill: a full disk is the one storage fault that is still
+    // actionable from here.
+    for (const auto& d : data.disks) {
+        if (d.totalSize == 0) continue;
+        const double pct = 100.0 * static_cast<double>(d.usedSpace) /
+                           static_cast<double>(d.totalSize);
+        noteSev(hi(pct, kDiskFullWarn, kDiskFullCrit), "verdict.issue_disk");
+    }
+
+    if (!haveReading) return {Tr("verdict.unknown"), 5};
+    if (issues == 0) return {Tr("verdict.ok"), 2};
+    if (issues == 1) return {Tr(worstId), worst >= 2 ? 4 : 3};
+
+    char buf[64];
+    snprintf(buf, sizeof(buf), Tr("verdict.count"), issues);
+    return {buf, worst >= 2 ? 4 : 3};
+}
+
+// Draws the verdict at the top-left of the status row and returns the display
+// columns it occupies, so the caller can reserve that space before placing the
+// stale chip and the update banner on the same row.
+int TuiApp::DrawVerdict(WINDOW* win, const TuiData& data) {
+    const TuiVerdict v = ComputeVerdict(data);
+    if (v.text.empty()) return 0;
+    int rows, cols;
+    getmaxyx(win, rows, cols);
+    (void)rows;
+    const std::string text = utf8_truncate(v.text, (std::max)(0, cols - 4));
+    if (text.empty()) return 0;
+    wattron(win, COLOR_PAIR(v.pair) | A_BOLD);
+    mvwprintw(win, 1, 1, "%s", text.c_str());
+    wattroff(win, COLOR_PAIR(v.pair) | A_BOLD);
+    return utf8_display_width(text);
 }
 
 int TuiApp::DrawCpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
@@ -1081,7 +1197,11 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
     // the right column above this panel varies in height, so a fixed base let
     // the grid run past the panel's slot and paint over the rows below.
     const int maxContentRows = (std::max)(1, (LINES - 5) - y - 1);
-    int contentRows = (std::max)(1, (std::min)(maxContentRows, 8));
+    // Compact terminals get a short summary instead of a grid that grows to
+    // fill the column: the panel is anchored at the top of the right column
+    // there (see Run) and must leave room for Power and Disks below it.
+    const int rowCap = (LINES < kCompactRows) ? kCompactTempRows : 8;
+    int contentRows = (std::max)(1, (std::min)(maxContentRows, rowCap));
 
     // All sensors are pre-filtered upstream; display everything
     std::vector<std::pair<std::string, double>> displayTemps;
@@ -1164,6 +1284,18 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
     } else {
         return 1 + actualRows; // header + actual sensor rows only
     }
+}
+
+// Why the energy readings are missing, per platform. Shared by the Power
+// panel and the power detail page so the two never disagree.
+static const char* PowerUnavailableHint() {
+#ifdef TCMT_WINDOWS
+    return "Power unavailable — CPU needs PawnIO, GPU needs NVML";
+#elif defined(TCMT_LINUX)
+    return "Power unavailable — needs power_supply or RAPL (root-only)";
+#else
+    return "Power unavailable — run tools/install-powerd.sh (sudo)";
+#endif
 }
 
 int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
@@ -1278,14 +1410,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
         lines++;
         DrawLabeledValue(win, y + lines, x0, maxW, "Total:", "N/A");
         lines++;
-#ifdef TCMT_WINDOWS
-        const std::string hint = "Power unavailable — CPU needs PawnIO, GPU needs NVML";
-#elif defined(TCMT_LINUX)
-        const std::string hint =
-            "Power unavailable — needs power_supply or RAPL (root-only)";
-#else
-        const std::string hint = "Power unavailable — run tools/install-powerd.sh (sudo)";
-#endif
+        const std::string hint = PowerUnavailableHint();
         wattron(win, A_DIM);
         mvwprintw(win, y + lines, x0 + 2, "%.*s", maxW - 4,
                   TrimRight(hint, (maxW - 4) > 0 ? maxW - 4 : 0).c_str());
@@ -2027,7 +2152,7 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
     common.push_back({"q", Tr("help.quit")});
 
     dash.push_back({"Tab / Shift+Tab", Tr("help.panel_focus")});
-    dash.push_back({"Space", Tr("help.cpu_details")});
+    dash.push_back({"Space / Enter", Tr("help.cpu_details")});
     dash.push_back({upArrow_ + " / " + downArrow_, Tr("help.select_row")});
     dash.push_back({"c", Tr("help.conn_list")});
 
@@ -2835,7 +2960,7 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " Battery Details ");
+    mvwprintw(stdscr, y0, x0 + 3, " %s ", Tr("power.details_title"));
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -2845,23 +2970,71 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
     };
     char buf[160];
 
-    if (data.batteryPercent < 0) {
-        emit(Tr("battery.none"));
+    // This is the power/energy detail page (Space on the Power panel), not a
+    // battery-only page: a desktop with no battery still gets the power split,
+    // the thermal state and the reason a reading is missing.
+    const bool hasBattery = (data.batteryPercent >= 0 ||
+                             data.batteryCycleCount > 0 ||
+                             data.batteryHealthPercent > 0);
+
+    if (data.thermalState > 0) {
+        static const char* thLabels[] = {"", "Fairly Serious", "Critical"};
+        const char* thLabel = (data.thermalState < 3) ? thLabels[data.thermalState]
+                                                      : "Unknown";
+        const int thPair = (data.thermalState >= 2) ? 4 : 3;
+        wattron(stdscr, COLOR_PAIR(thPair));
+        emit(std::string("Thermal: ") + thLabel);
+        wattroff(stdscr, COLOR_PAIR(thPair));
+    }
+
+#if defined(TCMT_LINUX)
+    // Linux has no IOReport flag: RAPL is readable exactly when it reports.
+    const bool powerKnown = (data.cpuPower > 0 || data.gpuPower > 0);
+#else
+    const bool powerKnown = data.powerAvailable;
+#endif
+    if (!powerKnown) {
+        emit("Power: N/A");
+        wattron(stdscr, A_DIM);
+        emit(PowerUnavailableHint());
+        wattroff(stdscr, A_DIM);
     } else {
+#ifdef TCMT_WINDOWS
+        snprintf(buf, sizeof(buf), "CPU %.2f W   GPU %.2f W   Total %.2f W",
+                 data.cpuPower / 1000.0, data.gpuPower / 1000.0,
+                 (data.cpuPower + data.gpuPower) / 1000.0);
+#else
+        snprintf(buf, sizeof(buf),
+                 "CPU %.2f W   GPU %.2f W   ANE %.2f W   Total %.2f W",
+                 data.cpuPower / 1000.0, data.gpuPower / 1000.0,
+                 data.anePower / 1000.0,
+                 (data.cpuPower + data.gpuPower + data.anePower) / 1000.0);
+#endif
+        emit(buf);
+    }
+
+    if (!hasBattery) {
+        if (y < bottom) y++;
+        wattron(stdscr, A_DIM);
+        emit(Tr("battery.none"));
+        wattroff(stdscr, A_DIM);
+    } else {
+        if (y < bottom) y++;
         std::string state = data.batteryIsCharging ? "Charging"
                           : (data.batteryAmperage < 0 ? "Discharging" : "Idle");
         if (data.batteryFullyCharged) state = "Fully charged";
         emit("State: " + state + (data.acOnline ? "   (AC connected)" : "   (on battery)"));
 
         // Charge bar: unlike the usage bars, a low charge is the bad end, so
-        // the severity colors come from kBattWarn / kBattCrit.
+        // the severity colors come from kBattWarn / kBattCrit. Drawn only when
+        // the platform reports a percentage — "0%" for an unknown charge read
+        // as an empty battery.
         {
-            if (y < bottom) {
+            if (data.batteryPercent >= 0 && y < bottom) {
                 mvwprintw(stdscr, y, x0 + 3, "%s", "Charge:");
                 const int barX = x0 + 12;
                 const int barW = (std::max)(8, (std::min)(30, W - 26));
                 int pct = data.batteryPercent;
-                if (pct < 0) pct = 0;
                 if (pct > 100) pct = 100;
                 const int nFill = pct * barW / 100;
                 const int col = LowIsWorsePair(pct, kBattWarn, kBattCrit);
@@ -2944,6 +3117,97 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
             if (!data.chargerSerial.empty()) emit("Serial: " + data.chargerSerial);
         }
     }
+
+    mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
+              utf8_truncate(Tr("details.close"), W - 6).c_str());
+}
+
+// Read-only process detail: Space or Enter on a Top Processes row. Every field
+// here arrived with the row that opened the overlay — it does not sample, does
+// not re-sort, and offers no action on the process (the top list carries no
+// handles to act with, and killing a process from a monitor is not a monitor's
+// job). Values the platform did not report print as N/A, never as zero.
+void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
+    const bool isEnter = (ch == '\n' || ch == '\r'
+#ifdef KEY_ENTER
+        || ch == KEY_ENTER
+#endif
+    );
+    if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
+        procPage_ = false;
+        clear();
+        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        return;
+    }
+
+    const int W = cols;
+    const int H = rows;
+    const int x0 = 0;
+    const int y0 = 0;
+
+    erase();
+    DrawOverlayFrame(y0, x0, W, H);
+    mvwprintw(stdscr, y0, x0 + 3, " %s ", Tr("process.details_title"));
+
+    int y = y0 + 2;
+    const int bottom = y0 + H - 3;   // last usable content row (hint below it)
+    auto emit = [&](const std::string& s) {
+        if (y >= bottom) return;
+        mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(s, W - 6).c_str());
+    };
+    auto valueOrNA = [](const std::string& s) {
+        return s.empty() ? std::string("N/A") : s;
+    };
+
+    const TuiData::ProcessTopEntry& p = procPageEntry_;
+    char buf[192];
+
+    // The name gets its own row and is not truncated to a column width: it is
+    // the field that identifies which row was opened.
+    emit(p.name.empty() ? std::string("N/A") : p.name);
+
+    snprintf(buf, sizeof(buf), "%s: %d", Tr("process.pid"),
+             static_cast<int>(p.pid));
+    emit(buf);
+
+    {
+        snprintf(buf, sizeof(buf), "%s: %.1f%%", Tr("process.cpu"), p.cpuPercent);
+        const int pair = HighIsWorsePair(p.cpuPercent, kProcCpuWarn, kProcCpuCrit);
+        if (pair >= 0) wattron(stdscr, COLOR_PAIR(pair));
+        emit(buf);
+        if (pair >= 0) wattroff(stdscr, COLOR_PAIR(pair));
+    }
+
+    {
+        // Full precision here, unlike the 4-column dashboard cell: this page
+        // exists to show what the row had to round away.
+        const double mib = static_cast<double>(p.memoryBytes) / (1024.0 * 1024.0);
+        if (mib >= 1024.0)
+            snprintf(buf, sizeof(buf), "%s: %.2f GB", Tr("process.memory"), mib / 1024.0);
+        else
+            snprintf(buf, sizeof(buf), "%s: %.1f MB", Tr("process.memory"), mib);
+        emit(buf);
+    }
+
+    if (p.threads >= 0) {
+        snprintf(buf, sizeof(buf), "%s: %d", Tr("process.threads"), p.threads);
+        emit(buf);
+    } else {
+        emit(std::string(Tr("process.threads")) + ": N/A");
+    }
+
+    if (p.cpuTimeMs > 0)
+        emit(std::string(Tr("process.cpu_time")) + ": " + CpuTimeShort(p.cpuTimeMs));
+    else
+        emit(std::string(Tr("process.cpu_time")) + ": N/A");
+
+    emit(std::string(Tr("process.state")) + ": " + valueOrNA(p.state));
+    emit(std::string(Tr("process.user")) + ": " + valueOrNA(p.user));
+
+    if (y < bottom) y++;
+    wattron(stdscr, A_DIM);
+    emit(Tr("process.read_only"));
+    wattroff(stdscr, A_DIM);
 
     mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
               utf8_truncate(Tr("details.close"), W - 6).c_str());
@@ -3641,7 +3905,7 @@ void TuiApp::Run() {
         // cached list geometry is stale: drop it, and no mouse event can
         // address a rectangle that is not on screen.
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
-            gpuPage_ || diskPage_ || batteryPage_ || networkPage_) {
+            gpuPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
             procListY_ = -1;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
             ClearHover();   // no dashboard under a page, so no cue to keep
@@ -3701,6 +3965,16 @@ void TuiApp::Run() {
 
         if (batteryPage_) {
             RenderBatteryDetails(rows, cols, ch);
+            refresh();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+
+        // Process detail overlay — Space or Enter on a Top Processes row.
+        // Read-only: it shows what the row already carried and offers no
+        // action on the process itself.
+        if (procPage_) {
+            RenderProcessDetails(rows, cols, ch);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -3837,11 +4111,43 @@ void TuiApp::Run() {
         }
 #endif
 
-        // Space expands the focused panel. CPU and GPU have detail views; a
-        // double-click on either arrives here as a synthetic space.
-        if (ch == ' ') {
+        // Space and Enter both "activate" the focused panel. The panels with
+        // a detail view open it; the process list opens the selected row's
+        // read-only detail. Memory / Temp / Display / Accel / TPM have no
+        // detail view, so the key is a deliberate no-op there — the help page
+        // lists exactly the panels that have one, which is how "Space does
+        // nothing" stays visible instead of looking like a swallowed key.
+        // A double-click on a panel with a detail view arrives here as a
+        // synthetic space (MapMouseEvent).
+        const bool isEnterKey = (ch == '\n' || ch == '\r'
+#ifdef KEY_ENTER
+            || ch == KEY_ENTER
+#endif
+        );
+        if (ch == ' ' || isEnterKey) {
             bool pageOpened = false;
-            if (focusedPanel_ == PanelId::Cpu) {
+            if (focusedPanel_ == PanelId::Process) {
+                // Enter acts on the selection. With nothing selected it opens
+                // the top row — the row ↓ would land on next — so the key
+                // never fails silently on a list that is on screen.
+                int idx = -1;
+                for (size_t i = 0; i < data.topProcesses.size(); ++i) {
+                    if (data.topProcesses[i].pid == selPid_) {
+                        idx = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (idx < 0 && !data.topProcesses.empty()) idx = 0;
+                if (idx >= 0) {
+                    selPid_ = data.topProcesses[idx].pid;
+                    // Copy the row: the list re-sorts every refresh, and the
+                    // overlay must keep the numbers it was opened with.
+                    procPageEntry_ = data.topProcesses[idx];
+                    procPage_ = true;
+                    clear();
+                    pageOpened = true;
+                }
+            } else if (focusedPanel_ == PanelId::Cpu) {
                 cpuPage_ = true;
                 clear();
                 pageOpened = true;
@@ -3965,9 +4271,12 @@ void TuiApp::Run() {
         mvwprintw(stdscr, hintRow1 ? 1 : 0, cols - hintW - 1, "%s", hint.c_str());
         wattroff(stdscr, COLOR_PAIR(5));
 
-        // Row-1 left reservation: the stale chip when the monitor loop is
-        // silent (yellow = warning class); nothing otherwise.
-        int row1Left = 1;   // first column still free after left occupants
+        // Row-1 left reservation: the whole-machine verdict, then the stale
+        // chip when the monitor loop is silent (yellow = warning class).
+        // The verdict goes first because it is the one thing on the status
+        // row a user reads without being told to.
+        const int verdictW = DrawVerdict(stdscr, data);
+        int row1Left = (verdictW > 0) ? (1 + verdictW + 1) : 1;   // first column still free after left occupants
         const int64_t lastUs = lastUpdateUs_.load();
         const int64_t staleUs = (lastUs == 0) ? 0
             : std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4003,52 +4312,94 @@ void TuiApp::Run() {
             wattroff(stdscr, COLOR_PAIR(color) | A_BOLD);
         }
 
-        // === Left panels (CPU + GPU + Memory) ===
+        // === Left panels (CPU + GPU + Memory + processes) ===
         // Panels may start one row deeper than before: the bottom status
         // rows (rows-4..rows-2) are the only reserved band now, and content
         // reaching rows-5 is safe — anything below rows-4 gets wiped and
         // repainted by the status rows.
+        //
+        // Layout rule (compact mode). Below kCompactRows rows the full stack
+        // does not fit: on an 80x24 terminal the process list lost every
+        // row and the right column lost its Temps and Power panels. Compact
+        // mode keeps the same panels but changes the anchoring:
+        //   - Top Processes is pinned so that its title, column header and
+        //     kCompactProcRows rows always end above the status band. The
+        //     panels above it are drawn only while they still fit in what is
+        //     left, and the pinned region is wiped first so a panel that
+        //     overran cannot leave fragments under the list.
+        //   - The two blank spacer rows before the list are dropped.
         int maxY = rows - 4;
+        const bool compact = (rows < kCompactRows);
         panelHits_.clear();   // rebuilt below: only panels drawn this frame are focusable
         int ly = 2;
-        if (ly < maxY) {
+        const int procTop = (std::max)(ly, maxY - kCompactProcReserve);
+        // Last row the panels above the list may start on in compact mode.
+        const int stackEnd = compact ? procTop : maxY;
+        if (ly < stackEnd) {
             int cpuLines = DrawCpuPanel(stdscr, data, ly, lx, leftW);
             RegisterPanel(PanelId::Cpu, ly, lx, leftW, cpuLines);
             ly += cpuLines + 1;
-            if (ly < maxY) {
+            if (ly < stackEnd) {
                 int h = DrawGpuPanel(stdscr, data, ly, lx, leftW);
                 RegisterPanel(PanelId::Gpu, ly, lx, leftW, h);
                 ly += h + 1;
             }
-            if (ly < maxY) {
+            if (ly < stackEnd) {
                 int h = DrawMemoryPanel(stdscr, data, ly, lx, leftW);
                 RegisterPanel(PanelId::Memory, ly, lx, leftW, h);
                 ly += h;
             }
-            if (ly < maxY) {
+            if (!compact && ly < maxY) {
                 ly += 2;  // blank rows before processes
             }
-            if (ly < maxY) {
-                int h = DrawProcessPanel(stdscr, data, ly, lx, leftW);
-                RegisterPanel(PanelId::Process, ly, lx, leftW, h);
-                ly += h;
-            }
-            // Per-core temps/frequencies are a detail-view thing (Space on the
-            // CPU panel), not a dashboard panel: a row of C00..C15 numbers on
-            // the main screen says nothing a user can act on.
         }
+        if (compact) {
+            // Clear the pinned region: a panel above may have overrun it by a
+            // row or two (its height is only known after it draws), and those
+            // leftovers would show through the process rows, which do not
+            // repaint the whole panel width.
+            for (int r = procTop; r < maxY; ++r) {
+                mvwhline(stdscr, r, lx, ' ', leftW);
+            }
+            ly = procTop;
+        }
+        if (ly < maxY) {
+            int h = DrawProcessPanel(stdscr, data, ly, lx, leftW);
+            RegisterPanel(PanelId::Process, ly, lx, leftW, h);
+            ly += h;
+        }
+        // Per-core temps/frequencies are a detail-view thing (Space on the
+        // CPU panel), not a dashboard panel: a row of C00..C15 numbers on
+        // the main screen says nothing a user can act on.
         if (ly > maxY) ly = maxY;
 
-        // === Right panels (storage / network / thermal first) ===
+        // === Right panels (storage / network / thermal) ===
         int ry = 2;
 #if defined(TCMT_MACOS) && defined(__aarch64__)
-        // ANE sits at the top of the right column, mirroring the CPU/GPU
-        // usage bars on the left. No detail view, so it is not focusable.
-        if (ry < maxY) {
+        // ANE sits at the top of the right column in full mode, mirroring the
+        // CPU/GPU usage bars on the left. No detail view, so it is not
+        // focusable. Compact mode drops it: it is a usage duplicate, and the
+        // two rows it takes are the rows Temps and Power need.
+        if (!compact && ry < maxY) {
             const int h = DrawAnePanel(stdscr, data, ry, rx, rightW);
             if (h > 0) ry += h + 1;
         }
 #endif
+        // Compact mode leads with Temps and Power. They carry the thermal and
+        // power verdict and used to be the first panels to fall off an 80x24
+        // screen, because they came after Disks/Network/WiFi.
+        if (compact) {
+            if (ry < maxY) {
+                int h = DrawTempPanel(stdscr, data, ry, rx, rightW);
+                RegisterPanel(PanelId::Temp, ry, rx, rightW, h);
+                ry += h;
+            }
+            if (ry < maxY) {
+                int h = DrawPowerPanel(stdscr, data, ry, rx, rightW);
+                RegisterPanel(PanelId::Power, ry, rx, rightW, h);
+                ry += h;
+            }
+        }
         if (ry < maxY) {
             int h = DrawDiskPanel(stdscr, data, ry, rx, rightW);
             RegisterPanel(PanelId::Disk, ry, rx, rightW, h);
@@ -4065,15 +4416,14 @@ void TuiApp::Run() {
             if (ry < maxY) {
                 ry += DrawWifiBluetoothPanel(stdscr, data, ry, rx, rightW);
             }
-            // Temps and Power rank above the informational extras: on a short
-            // terminal it is Displays/Accel/TPM that silently drop, not the
-            // thermal state.
-            if (ry < maxY) {
+            // Full mode: Temps and Power rank above the informational extras,
+            // so on a short terminal it is Displays/Accel/TPM that drop.
+            if (!compact && ry < maxY) {
                 h = DrawTempPanel(stdscr, data, ry, rx, rightW);
                 RegisterPanel(PanelId::Temp, ry, rx, rightW, h);
                 ry += h;
             }
-            if (ry < maxY) {
+            if (!compact && ry < maxY) {
                 h = DrawPowerPanel(stdscr, data, ry, rx, rightW);
                 RegisterPanel(PanelId::Power, ry, rx, rightW, h);
                 ry += h;
