@@ -1,5 +1,7 @@
 #include "DeviceWebSocket.h"
 
+#include "HttpClient.h"
+
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
@@ -69,6 +71,9 @@ void DeviceWebSocket::PostStatus(int queueDepth, int64_t lastAckMs) {
 }
 
 void DeviceWebSocket::Worker() {
+    // A cached token lets Start() open this channel before ProbeThread has
+    // made its first HTTP call, so curl may not be initialised yet.
+    if (!tcmt::net::GlobalInit()) return;
     std::string url, token;
     bool insecure = false;
     MessageHandler onMessage;
