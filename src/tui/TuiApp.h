@@ -660,6 +660,14 @@ private:
     int procScroll_ = 0;        // first process index drawn this frame
     int procListX0_ = 0;
     int procListW_ = 0;
+    // Scrollbar geometry for the same list (-1 when the list is not scrollable).
+    int procBarX_ = -1;
+    int procBarTop_ = 0;
+    int procBarH_ = 0;          // track height in rows
+    int procBarThumbTop_ = 0;   // thumb offset inside the track
+    int procBarThumbH_ = 1;
+    int procBarMaxScroll_ = 0;
+    int procBarPage_ = 1;       // rows per track click
 
     // Panel focus state. Only the TUI thread touches it (input + draw are
     // the same loop), so no lock is needed. Default = Top Processes: that

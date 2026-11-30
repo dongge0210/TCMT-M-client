@@ -1591,6 +1591,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     if (maxW < 27 || data.topProcesses.empty()) {
         procListY_ = -1;   // no list this frame — mouse hits nothing
         procListCount_ = 0;
+        procBarX_ = -1;
         return 0;
     }
 
@@ -1672,9 +1673,39 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         else if (selIdx >= procScroll_ + visibleRows)
             procScroll_ = selIdx - visibleRows + 1;
     }
-    const int maxScroll = (std::max)(0, static_cast<int>(data.topProcesses.size()) - visibleRows);
+    const int total = static_cast<int>(data.topProcesses.size());
+    const int maxScroll = (std::max)(0, total - visibleRows);
     if (procScroll_ > maxScroll) procScroll_ = maxScroll;
     if (procScroll_ < 0) procScroll_ = 0;
+
+    // Vertical scrollbar in the blank column left of the Name header. The
+    // track is dim, the thumb is a reversed block whose size and position
+    // follow the visible fraction. Only drawn when the list overflows.
+    procBarX_ = -1;
+    if (total > visibleRows) {
+        const int trackH = visibleRows;
+        int thumbH = trackH * visibleRows / total;
+        if (thumbH < 1) thumbH = 1;
+        if (thumbH > trackH) thumbH = trackH;
+        const int maxThumbTop = trackH - thumbH;
+        const int thumbTop = maxScroll > 0 ? (procScroll_ * maxThumbTop) / maxScroll : 0;
+        for (int r = 0; r < trackH; ++r) {
+            if (r >= thumbTop && r < thumbTop + thumbH) {
+                mvwaddch(win, listTop + r, x0 + 1, ' ' | A_REVERSE);
+            } else {
+                wattron(win, A_DIM);
+                mvwaddch(win, listTop + r, x0 + 1, ACS_VLINE);
+                wattroff(win, A_DIM);
+            }
+        }
+        procBarX_ = x0 + 1;
+        procBarTop_ = listTop;
+        procBarH_ = trackH;
+        procBarThumbTop_ = thumbTop;
+        procBarThumbH_ = thumbH;
+        procBarMaxScroll_ = maxScroll;
+        procBarPage_ = visibleRows;
+    }
 
     for (int i = procScroll_; i < static_cast<int>(data.topProcesses.size()); ++i) {
         const auto& p = data.topProcesses[i];
@@ -3755,6 +3786,23 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
              focusedPanel_ == PanelId::Network)) {
             return ' ';
         }
+        // Scrollbar clicks: clicking the track above/below the thumb pages the
+        // list. The selection is dropped so the next DrawProcessPanel does not
+        // pull the view straight back to the previously selected row.
+        if (procBarX_ >= 0 && mev.x == procBarX_ && mev.y >= procBarTop_ &&
+            mev.y < procBarTop_ + procBarH_) {
+            const int rel = mev.y - procBarTop_;
+            if (rel < procBarThumbTop_) {
+                procScroll_ -= procBarPage_;
+                selPid_ = 0;
+            } else if (rel >= procBarThumbTop_ + procBarThumbH_) {
+                procScroll_ += procBarPage_;
+                selPid_ = 0;
+            }
+            if (procScroll_ < 0) procScroll_ = 0;
+            if (procScroll_ > procBarMaxScroll_) procScroll_ = procBarMaxScroll_;
+            return ERR;
+        }
         // Click inside the Top Processes list region (geometry cached by
         // DrawProcessPanel every frame).
         if (procListY_ >= 0 && mev.y > procListY_ &&
@@ -3931,6 +3979,7 @@ void TuiApp::Run() {
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
             gpuPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
             procListY_ = -1;
+            procBarX_ = -1;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
             ClearHover();   // no dashboard under a page, so no cue to keep
 #endif
