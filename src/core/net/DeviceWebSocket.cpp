@@ -119,7 +119,11 @@ void DeviceWebSocket::Worker() {
                 {
                     std::lock_guard<std::mutex> lk(mutex_);
                     if (hasPendingStatus_) {
+                        // The server checks this token against the one the
+                        // socket was opened with, so a hijacked socket cannot
+                        // report status for another device.
                         status = {{"type", "status"},
+                                  {"token", token},
                                   {"queue", pendingQueue_},
                                   {"lastAckMs", pendingAckMs_}};
                         hasPendingStatus_ = false;
