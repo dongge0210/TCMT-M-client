@@ -806,21 +806,34 @@ int TuiApp::DrawDiskPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
 
     for (const auto& d : data.disks) {
         // Compact single-line format: [C:] Label  92% 210G/228G
-        char lineBuf[128];
-        int off = 0;
+        char headBuf[128] = {};
         if (d.letter >= 'A' && d.letter <= 'Z')
-            off = snprintf(lineBuf, sizeof(lineBuf), "[%c:] ", d.letter);
+            snprintf(headBuf, sizeof(headBuf), "[%c:] ", d.letter);
         auto label = d.label.empty() ? "?" : d.label;
         if (utf8_display_width(label) > 10) label = utf8_truncate(label, 10);
-        double upct = (d.totalSize > 0) ? 100.0 * d.usedSpace / d.totalSize : 0;
-        auto usedStr = FormatSize(d.usedSpace);
-        auto totalStr = FormatSize(d.totalSize);
-        off += snprintf(lineBuf + off, sizeof(lineBuf) - off,
-                       "%s  %d%% %s/%s",
-                       label.c_str(), static_cast<int>(upct),
-                       usedStr.c_str(), totalStr.c_str());
-        lineBuf[off] = '\0';
-        mvwprintw(win, y + lines, x0 + 2, "%s", utf8_truncate(lineBuf, maxW - 4).c_str());
+        const double upct = (d.totalSize > 0) ? 100.0 * d.usedSpace / d.totalSize : 0;
+        const std::string usedStr = FormatSize(d.usedSpace);
+        const std::string totalStr = FormatSize(d.totalSize);
+        const int budget = maxW - 4;
+        // The percentage gets the space first; only the label is clipped.
+        std::string head = std::string(headBuf) + label;
+        head = utf8_truncate(head, (std::max)(0, budget - 6));
+        const int headW = utf8_display_width(head);
+        mvwprintw(win, y + lines, x0 + 2, "%s", head.c_str());
+
+        char pctBuf[16];
+        snprintf(pctBuf, sizeof(pctBuf), "  %d%%", static_cast<int>(upct));
+        const int sev = HighIsWorsePair(upct, kDiskFullWarn, kDiskFullCrit);
+        if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+        mvwprintw(win, y + lines, x0 + 2 + headW, "%s", pctBuf);
+        if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+
+        const std::string tail = " " + usedStr + "/" + totalStr;
+        const int tailRoom = budget - headW - static_cast<int>(std::strlen(pctBuf));
+        if (tailRoom > 0) {
+            mvwprintw(win, y + lines, x0 + 2 + headW + static_cast<int>(std::strlen(pctBuf)),
+                      "%s", utf8_truncate(tail, tailRoom).c_str());
+        }
         lines++;
     }
     return lines;
@@ -1151,15 +1164,17 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
         // Show model + type, then whatever health data is available.
         // Pool disks may have health% from WMI but no direct SMART access,
         // so we display partial data instead of a blank line.
-        std::string line = pd.model;
-        if (!pd.diskType.empty()) line += " " + pd.diskType;
+        std::string prefix = pd.model;
+        if (!pd.diskType.empty()) prefix += " " + pd.diskType;
+        char healthBuf[32];
+        if (pd.smartSupported && pd.healthPct > 0)
+            snprintf(healthBuf, sizeof(healthBuf), " %d%%", pd.healthPct);
+        else
+            snprintf(healthBuf, sizeof(healthBuf), " N/A");
+        std::string rest;
         {
             char buf[128];
             int off = 0;
-            if (pd.smartSupported && pd.healthPct > 0)
-                off += snprintf(buf + off, sizeof(buf) - off, " %d%%", pd.healthPct);
-            else
-                off += snprintf(buf + off, sizeof(buf) - off, " N/A");
             if (pd.temperature > 0)
                 off += snprintf(buf + off, sizeof(buf) - off, " %.0fC", pd.temperature);
             if (pd.smartSupported && pd.powerOnHours > 0)
@@ -1167,12 +1182,29 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
                                 static_cast<unsigned long long>(pd.powerOnHours));
             if (pd.smartSupported && pd.wearLeveling > 0 && pd.wearLeveling <= 1.0)
                 off += snprintf(buf + off, sizeof(buf) - off, " WL%.0f%%", pd.wearLeveling * 100.0);
-            line += buf;
+            rest.assign(buf, off);
         }
         // Same two-column indent as the Disks rows above; drawing from x0
-        // put this line flush against the column divider.
-        line = TrimRight(line, maxW - 4);
-        mvwprintw(win, y + lines++, x0 + 2, "%s", line.c_str());
+        // put this line flush against the column divider. Health is colored
+        // on its own so a failing disk stands out without painting the row.
+        const int budget = maxW - 4;
+        prefix = TrimRight(prefix, budget);
+        int used = utf8_display_width(prefix);
+        mvwprintw(win, y + lines, x0 + 2, "%s", prefix.c_str());
+        if (used < budget) {
+            const std::string health = utf8_truncate(healthBuf, budget - used);
+            const int sev = (pd.smartSupported && pd.healthPct > 0)
+                ? LowIsWorsePair(pd.healthPct, kHealthWarn, kHealthCrit) : -1;
+            if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+            mvwprintw(win, y + lines, x0 + 2 + used, "%s", health.c_str());
+            if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+            used += utf8_display_width(health);
+        }
+        if (used < budget && !rest.empty()) {
+            mvwprintw(win, y + lines, x0 + 2 + used, "%s",
+                      utf8_truncate(rest, budget - used).c_str());
+        }
+        lines++;
     }
     return lines;
 }
@@ -4338,7 +4370,10 @@ void TuiApp::Run() {
         if (locationRequestHandler_) { hint += " "; hint += Tr("hint.location"); }
         hint += " "; hint += Tr("hint.help");
         hint += " "; hint += Tr("hint.quit");
-        const int hintW = static_cast<int>(hint.size());
+        // Columns, not bytes: the hint is translated, and a Chinese hint is
+        // three bytes per glyph but two columns (one on PDCurses), so the
+        // byte count pushed the right-aligned block far into the title.
+        const int hintW = utf8_display_width(hint);
 
         std::string title = "TCMT Monitor  " + data.timestamp;
         const int titleEnd = (cols - static_cast<int>(title.size())) / 2
