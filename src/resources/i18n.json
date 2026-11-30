@@ -128,8 +128,8 @@
     "zh-Hans": "切换面板焦点"
   },
   "help.cpu_details": {
-    "en": "open panel details (CPU / GPU / Disks / Power / Network)",
-    "zh-Hans": "打开面板详情（CPU / GPU / 磁盘 / 电源 / 网络面板聚焦时）"
+    "en": "open details (Process / CPU / GPU / Disks / Power / Network); other panels have none",
+    "zh-Hans": "打开详情（进程 / CPU / GPU / 磁盘 / 电源 / 网络）；其余面板没有详情页"
   },
   "help.select_row": {
     "en": "select a process row",
@@ -786,5 +786,77 @@
   "smart.nvme.error_log": {
     "en": "Error Log Entries",
     "zh-Hans": "错误日志条目数"
+  },
+  "verdict.ok": {
+    "en": "All normal",
+    "zh-Hans": "一切正常"
+  },
+  "verdict.unknown": {
+    "en": "No data yet",
+    "zh-Hans": "数据不足"
+  },
+  "verdict.count": {
+    "en": "%d items out of range",
+    "zh-Hans": "%d 项越界"
+  },
+  "verdict.issue_thermal": {
+    "en": "System thermal state elevated",
+    "zh-Hans": "系统热状态偏高"
+  },
+  "verdict.issue_temp": {
+    "en": "Temperature high",
+    "zh-Hans": "温度偏高"
+  },
+  "verdict.issue_battery": {
+    "en": "Battery health low",
+    "zh-Hans": "电池健康度偏低"
+  },
+  "verdict.issue_charge": {
+    "en": "Battery charge low",
+    "zh-Hans": "电量偏低"
+  },
+  "verdict.issue_disk": {
+    "en": "Disk nearly full",
+    "zh-Hans": "磁盘快满了"
+  },
+  "power.details_title": {
+    "en": "Power & Energy",
+    "zh-Hans": "电源与功耗"
+  },
+  "process.details_title": {
+    "en": "Process Details",
+    "zh-Hans": "进程详情"
+  },
+  "process.pid": {
+    "en": "PID",
+    "zh-Hans": "进程号"
+  },
+  "process.cpu": {
+    "en": "CPU",
+    "zh-Hans": "CPU 占用"
+  },
+  "process.memory": {
+    "en": "Memory",
+    "zh-Hans": "内存"
+  },
+  "process.cpu_time": {
+    "en": "CPU time",
+    "zh-Hans": "CPU 时间"
+  },
+  "process.threads": {
+    "en": "Threads",
+    "zh-Hans": "线程数"
+  },
+  "process.state": {
+    "en": "State",
+    "zh-Hans": "状态"
+  },
+  "process.user": {
+    "en": "User",
+    "zh-Hans": "用户"
+  },
+  "process.read_only": {
+    "en": "Read-only view: no action is offered on this process.",
+    "zh-Hans": "只读视图：此处不对该进程做任何操作。"
   }
 }
