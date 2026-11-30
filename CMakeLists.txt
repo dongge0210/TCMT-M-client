@@ -12,7 +12,6 @@ if(APPLE)
     # are arm64-only, so a fresh `cmake -B build -DCMAKE_BUILD_TYPE=Release` died with
     # "symbol(s) not found for architecture x86_64" (_wgetch, _wmove, ...). An existing
     # build/ directory hid it, because its cache already pinned arm64. CI pins arm64 too.
-    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "macOS architectures (arm64 only)")
 endif()
 
 project(TCMT-M
