@@ -29,6 +29,15 @@ first.
 - **CMake** — C++20 core library (`TCMTCore` static lib) + CLI entry point (`TCMT-M`). Runs on macOS ARM64, Windows x64 and Linux x86_64/aarch64. Linux shares the CMake path: `cmake/Platform.cmake` sets `TCMT_LINUX`, and `-DTCMT_ALLOW_UNSUPPORTED_LINUX=ON` is a deprecated no-op kept so older build scripts still configure.
 - **MSBuild** — Windows-only C++/CLI app (`TCMT.exe`, .NET Framework 4.7.2) with an AvaloniaUI .NET 10.0 frontend.
 
+**libcurl is the only HTTP client.** `src/third_party/curl` is a submodule pinned to a locally
+merged `master` (fork `dongge0210/curl`, upstream merged in). CMake builds it as
+`libcurl_static` with the bundled OpenSSL (`CURL_USE_OPENSSL`); MSBuild builds it via a
+`PreBuildEvent` in `TCMT.vcxproj` into `build\curl-$(Platform)-$(Configuration)` with Schannel
+(`CURL_USE_SCHANNEL`). Do not add a second HTTP stack, and do not enable zlib/brotli/zstd:
+`HttpClient.cpp` sends no `Accept-Encoding` on purpose. After updating the submodule pointer,
+the archive must be rebuilt (CMake tracks it; MSBuild only rebuilds when `libcurl.lib` is
+missing, so delete `build\curl-*` after a curl change).
+
 **CRITICAL: When adding new source files (.cpp/.h/.c/.mm), you MUST register them in ALL build systems:**
 1. **`TCMT.vcxproj`** — `<ClCompile Include="...">` for .cpp/.c/.mm, `<ClInclude Include="...">` for .h
 2. **`TCMT.vcxproj.filters`** — matching entries in both ItemGroups
