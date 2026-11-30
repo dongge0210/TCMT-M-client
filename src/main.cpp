@@ -84,6 +84,24 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 
 std::atomic<bool> g_shouldExit{false};
 
+// Why the process is going down. First cause wins.
+// 0 normal / TUI quit, 1 Ctrl+C, 2 Ctrl+Break, 3 console close, 4 logoff,
+// 5 system shutdown, 6 build request, 7 unhandled exception.
+std::atomic<int> g_exitCause{0};
+
+static const char* ExitCauseText(int cause) {
+    switch (cause) {
+    case 1: return "interrupted by Ctrl+C";
+    case 2: return "interrupted by Ctrl+Break";
+    case 3: return "console window closed";
+    case 4: return "user logged off";
+    case 5: return "system shutting down";
+    case 6: return "build requested by the build script, the binary is being relinked";
+    case 7: return "unhandled exception, see the FATAL line above";
+    default: return "normal shutdown (quit from the TUI)";
+    }
+}
+
 // ── Server push (tcmt-server) — settings edited in the TUI (press S), ──
 // ── persisted to <exe-dir>\system_monitor.json (server.*).              ──
 static ConfigManager& GetServerCfg() {
@@ -271,7 +289,15 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
         // exit path gets spammed with "Received shutdown signal" log lines.
         static std::atomic<bool> handled{false};
         if (handled.exchange(true)) return TRUE;
-        Logger::Info("Received shutdown signal, exiting safely...");
+        const int cause = dwCtrlType == CTRL_C_EVENT          ? 1
+                        : dwCtrlType == CTRL_BREAK_EVENT      ? 2
+                        : dwCtrlType == CTRL_CLOSE_EVENT      ? 3
+                        : dwCtrlType == CTRL_LOGOFF_EVENT     ? 4
+                                                              : 5;
+        int expected = 0;
+        g_exitCause.compare_exchange_strong(expected, cause);
+        Logger::Info(std::string("Received shutdown signal: ") +
+                     ExitCauseText(cause) + ", exiting safely...");
         g_shouldExit = true;
         SafeConsoleOutput("Exiting program...\n", 14);
         // The cooperative path can still block in a hardware ioctl or a thread
@@ -401,7 +427,10 @@ void SEHTranslator(unsigned int u, EXCEPTION_POINTERS* pExp) {
     // Try to safely log
     try {
         if (Logger::IsInitialized()) {
+            int expected = 0;
+            g_exitCause.compare_exchange_strong(expected, 7);
             Logger::Fatal(ss.str());
+            Logger::Flush();  // the process may not survive the rethrow
         } else {
             // If logging system not initialized, output directly to console
             SafeConsoleOutput("FATAL: " + ss.str() + "\n");
@@ -417,6 +446,7 @@ void SEHTranslator(unsigned int u, EXCEPTION_POINTERS* pExp) {
 // Safe exit function
 void SafeExit(int exitCode) {
     try {
+        Logger::Info(std::string("Exit reason: ") + ExitCauseText(g_exitCause.load()));
         Logger::Info("Starting cleanup process");
         
         // Set exit flag
@@ -2748,7 +2778,11 @@ int main(int argc, char* argv[]) {
         tcmt::TuiApp tuiApp;
         // A build started in this tree asks the running instance to leave
         // before the link step replaces the binary.
-        if (ipcServer) ipcServer->SetQuitHandler([&tuiApp] { tuiApp.RequestQuit(); });
+        if (ipcServer) ipcServer->SetQuitHandler([&tuiApp] {
+            int expected = 0;
+            g_exitCause.compare_exchange_strong(expected, 6);
+            tuiApp.RequestQuit();
+        });
         tuiApp.Start();
 
         // Server push settings (TUI settings page, press S).

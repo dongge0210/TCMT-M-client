@@ -17,6 +17,7 @@
 #include <map>
 #include <vector>
 #include <unistd.h>
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -70,14 +71,60 @@
 // ======================== Signal Handling ========================
 static std::atomic<bool> g_shouldExit{false};
 
+// Why the process is going down. 0 normal / TUI quit, 1 SIGINT, 2 SIGTERM,
+// 3 SIGHUP, 4 build request, 5 fatal signal. First cause wins.
+static std::atomic<int> g_exitCause{0};
+static int g_exitLogFd = -1;
+
+static void WriteExitLine(const char* line) {
+    if (g_exitLogFd >= 0) {
+        // Best effort: signal handlers may not touch the Logger queue.
+        (void)!write(g_exitLogFd, line, std::strlen(line));
+    }
+}
+
+static const char* ExitCauseText(int cause) {
+    switch (cause) {
+    case 1: return "interrupted by SIGINT (Ctrl+C)";
+    case 2: return "terminated by SIGTERM";
+    case 3: return "terminal closed (SIGHUP)";
+    case 4: return "build requested by cmake, the binary is being relinked";
+    case 5: return "fatal signal, see the line above";
+    default: return "normal shutdown (quit from the TUI)";
+    }
+}
+
 static void SignalHandler(int sig) {
-    (void)sig;
+    int expected = 0;
+    const int cause = sig == SIGINT ? 1 : (sig == SIGTERM ? 2 : 3);
+    g_exitCause.compare_exchange_strong(expected, cause);
     g_shouldExit = true;
+    const char* name = sig == SIGINT ? "SIGINT (Ctrl+C)"
+                     : sig == SIGTERM ? "SIGTERM" : "SIGHUP";
+    char line[96];
+    std::snprintf(line, sizeof(line), "[exit] %s received, shutting down\n", name);
+    WriteExitLine(line);
     // Force fast exit on second Ctrl+C
     static std::atomic<int> sigCount{0};
     if (++sigCount >= 2) {
+        WriteExitLine("[exit] exiting immediately: a second signal arrived\n");
         _exit(1);
     }
+}
+
+static void FatalSignalHandler(int sig) {
+    int expected = 0;
+    g_exitCause.compare_exchange_strong(expected, 5);
+    const char* name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT"
+                     : sig == SIGBUS  ? "SIGBUS"  : sig == SIGFPE  ? "SIGFPE"
+                     : sig == SIGILL  ? "SIGILL"  : "unknown signal";
+    char line[128];
+    std::snprintf(line, sizeof(line), "[exit] fatal signal %s (%d), crashing\n", name, sig);
+    WriteExitLine(line);
+    // Restore the default action so the crash still produces a core image and
+    // the exit status the shell expects.
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
 }
 
 // Build the IPCDataBlock field schema shared between TUI and MCP paths.
@@ -462,9 +509,14 @@ int main(int argc, char* argv[]) {
     std::signal(SIGINT, SignalHandler);
     std::signal(SIGTERM, SignalHandler);
     std::signal(SIGHUP, SignalHandler);
+    for (int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL})
+        std::signal(sig, FatalSignalHandler);
 
     try {
         Logger::Initialize("system_monitor.log");
+        // Direct descriptor for the signal and crash handlers: the Logger queue
+        // is not safe to touch there, but the final line still has to land.
+        g_exitLogFd = open("system_monitor.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
         Logger::EnableConsoleOutput(false);  // TUI takes over console
         // Start at INFO, not WARN: the in-app log page is a diagnostic surface,
         // and a WARN-only gate meant INFO never reached g_tuiLogBuffer at all —
@@ -1026,7 +1078,11 @@ int main(int argc, char* argv[]) {
     tuiApp.SetLogBuffer(&Logger::GetTuiBuffer());
     // A build started in this tree asks the running instance to leave before
     // the link step replaces the binary; quitting here restores the terminal.
-    ipcServer.SetQuitHandler([&tuiApp] { tuiApp.RequestQuit(); });
+    ipcServer.SetQuitHandler([&tuiApp] {
+        int expected = 0;
+        g_exitCause.compare_exchange_strong(expected, 4);
+        tuiApp.RequestQuit();
+    });
     // Location Services request is user-triggered (press R in the TUI):
     // the judgment/guidance comes first, only then does the app ask.
     // Under sudo there is no granted identity to prompt for, so the key is
@@ -2478,6 +2534,7 @@ int main(int argc, char* argv[]) {
     }
     monitorThread.join();
 
+    Logger::Info(std::string("Exit reason: ") + ExitCauseText(g_exitCause.load()));
     Logger::Info("Exiting, cleaning up...");
     logWindow.Stop();
     tuiApp.Stop();
