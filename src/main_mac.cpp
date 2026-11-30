@@ -31,6 +31,10 @@
 #include <libproc.h>
 #include <mach/vm_statistics.h>
 #include <sys/stat.h>
+#include <sys/event.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <dirent.h>
 
 #include "core/cpu/CpuInfo.h"
 #include "core/gpu/GpuInfo.h"
@@ -122,6 +126,120 @@ static void SignalHandler(int sig) {
 // inherited and appends the same line to the log file.
 static int g_watchdogFd = -1;
 
+static const char* WatchdogSignalName(int sig) {
+    switch (sig) {
+        case SIGKILL: return "SIGKILL";
+        case SIGTERM: return "SIGTERM";
+        case SIGINT:  return "SIGINT";
+        case SIGHUP:  return "SIGHUP";
+        case SIGSEGV: return "SIGSEGV";
+        case SIGABRT: return "SIGABRT";
+        case SIGBUS:  return "SIGBUS";
+        case SIGFPE:  return "SIGFPE";
+        case SIGILL:  return "SIGILL";
+        case SIGPIPE: return "SIGPIPE";
+        default:      return "signal";
+    }
+}
+
+// Last "[exit] ..." line the process managed to write before it vanished.
+static std::string WatchdogLastExitLine() {
+    const int fd = open("system_monitor.log", O_RDONLY);
+    if (fd < 0) return {};
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        return {};
+    }
+    const off_t want = st.st_size > 16384 ? 16384 : st.st_size;
+    std::string tail(static_cast<size_t>(want), '\0');
+    if (lseek(fd, st.st_size - want, SEEK_SET) < 0 ||
+        read(fd, tail.data(), tail.size()) < 0) {
+        close(fd);
+        return {};
+    }
+    close(fd);
+    const size_t at = tail.rfind("[exit]");
+    if (at == std::string::npos) return {};
+    size_t end = tail.find('\n', at);
+    if (end == std::string::npos) end = tail.size();
+    return tail.substr(at, end - at);
+}
+
+// Newest crash report macOS wrote for this process, if any. A SIGKILL leaves
+// none, which is itself a useful hint.
+static std::string WatchdogCrashReport() {
+    const char* home = std::getenv("HOME");
+    if (!home) return {};
+    const std::string dir = std::string(home) + "/Library/Logs/DiagnosticReports";
+    DIR* d = opendir(dir.c_str());
+    if (!d) return {};
+    std::string best;
+    std::time_t bestTime = 0;
+    const std::time_t now = std::time(nullptr);
+    while (dirent* ent = readdir(d)) {
+        const std::string name = ent->d_name;
+        if (name.rfind("TCMT-M", 0) != 0) continue;
+        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".ips") != 0) continue;
+        struct stat st {};
+        const std::string path = dir + "/" + name;
+        if (stat(path.c_str(), &st) != 0) continue;
+        if (now - st.st_mtime > 300) continue;
+        if (st.st_mtime > bestTime) {
+            bestTime = st.st_mtime;
+            best = name;
+        }
+    }
+    closedir(d);
+    return best;
+}
+
+// Put the tty back into a state a shell can use: leave the alternate screen,
+// turn mouse/focus/paste reporting and keypad modes off, show the cursor, and
+// restore cooked termios. Without this a SIGKILL leaves the shell receiving
+// mouse escape sequences as typed input.
+static void WatchdogRestoreTerminal(int tty) {
+    if (tty < 0) return;
+    static const char kReset[] =
+        "\x1b[0m"                                          // SGR reset
+        "\x1b[?25h"                                        // cursor visible
+        "\x1b[?1000l\x1b[?1002l\x1b[?1003l"                // mouse tracking
+        "\x1b[?1006l\x1b[?1015l"                           // mouse encoding
+        "\x1b[?1004l"                                      // focus reports
+        "\x1b[?2004l"                                      // bracketed paste
+        "\x1b[?1l\x1b>"                                    // keypad mode
+        "\x1b[?1049l";                                     // alternate screen
+    (void)!write(tty, kReset, sizeof(kReset) - 1);
+    struct termios t {};
+    if (tcgetattr(tty, &t) == 0) {
+        t.c_iflag = BRKINT | ICRNL | IXON | IMAXBEL;
+#ifdef IUTF8
+        t.c_iflag |= IUTF8;
+#endif
+        t.c_oflag = OPOST | ONLCR;
+        t.c_cflag = CS8 | CREAD | HUPCL | CLOCAL;
+        t.c_lflag = ISIG | ICANON | IEXTEN | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE;
+        t.c_cc[VMIN] = 1;
+        t.c_cc[VTIME] = 0;
+        (void)tcsetattr(tty, TCSANOW, &t);
+    }
+}
+
+static std::string WatchdogDescribeStatus(bool have, int status) {
+    if (!have) return "exit status unavailable";
+    if (WIFSIGNALED(status)) {
+        const int sig = WTERMSIG(status);
+        return std::string("killed by ") + WatchdogSignalName(sig) + " (" +
+               std::to_string(sig) + "), shell exit code " + std::to_string(128 + sig);
+    }
+    if (WIFEXITED(status)) {
+        return "exit code " + std::to_string(WEXITSTATUS(status));
+    }
+    char raw[64];
+    std::snprintf(raw, sizeof(raw), "wait status 0x%X", static_cast<unsigned>(status));
+    return raw;
+}
+
 static void StartExitWatchdog() {
     int fds[2];
     if (pipe(fds) != 0) return;
@@ -144,6 +262,17 @@ static void StartExitWatchdog() {
         std::signal(SIGQUIT, SIG_IGN);
         std::signal(SIGTTOU, SIG_IGN);
         std::signal(SIGPIPE, SIG_IGN);
+        // Ask the kernel for the parent's wait status. NOTE_EXITSTATUS hands
+        // back the terminating signal even though the parent is not our child,
+        // which lets the message name SIGKILL and report 128+signal.
+        const int kq = kqueue();
+        bool watching = false;
+        if (kq >= 0) {
+            struct kevent change {};
+            EV_SET(&change, parent, EVFILT_PROC, EV_ADD | EV_ENABLE,
+                   NOTE_EXIT | NOTE_EXITSTATUS, 0, nullptr);
+            watching = kevent(kq, &change, 1, nullptr, 0, nullptr) == 0;
+        }
         char buf[8];
         ssize_t n;
         do {
@@ -151,28 +280,45 @@ static void StartExitWatchdog() {
         } while (n < 0 && errno == EINTR);
         const bool clean = n > 0 && buf[0] == 'Q';
         if (!clean) {
-            char line[320];
+            bool haveStatus = false;
+            int status = 0;
+            if (watching) {
+                struct kevent ev {};
+                struct timespec zero {0, 0};
+                if (kevent(kq, nullptr, 0, &ev, 1, &zero) == 1) {
+                    status = static_cast<int>(ev.data);
+                    haveStatus = true;
+                }
+            }
+            std::string detail = WatchdogDescribeStatus(haveStatus, status);
+            const std::string lastLog = WatchdogLastExitLine();
+            const std::string report = WatchdogCrashReport();
+            if (!lastLog.empty()) detail += "; last log: " + lastLog;
+            if (!report.empty()) detail += "; crash report: " + report;
+            char line[1024];
+            std::snprintf(line, sizeof(line),
+                          "[exit] watchdog: TCMT-M (PID %d) ended without a clean "
+                          "shutdown: %s\n",
+                          static_cast<int>(parent), detail.c_str());
             const std::time_t now = std::time(nullptr);
             std::tm tm {};
             localtime_r(&now, &tm);
             char stamp[32] = {};
             std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
-            std::snprintf(line, sizeof(line),
-                          "[exit] watchdog: TCMT-M (PID %d) disappeared without a clean "
-                          "shutdown (SIGKILL, crash, or forced quit)\n",
-                          static_cast<int>(parent));
+            WatchdogRestoreTerminal(tty);
             const std::string ttyLine = std::string("\r\n") + line + "\r\n";
             if (tty >= 0) (void)!write(tty, ttyLine.data(), ttyLine.size());
             const int logFd =
                 open("system_monitor.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
             if (logFd >= 0) {
-                char logged[448];
+                char logged[1152];
                 std::snprintf(logged, sizeof(logged), "[%s][%s] %s", stamp,
                               "WARN", line + std::strlen("[exit] "));
                 (void)!write(logFd, logged, std::strlen(logged));
                 close(logFd);
             }
         }
+        if (kq >= 0) close(kq);
         if (tty >= 0) close(tty);
         _exit(0);
     }
