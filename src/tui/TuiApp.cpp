@@ -2932,8 +2932,15 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     if (!data.topProcesses.empty() && y < y0 + H - 3) {
         emit("");
         emit(Tr("panel.processes"));
-        for (size_t i = 0; i < data.topProcesses.size() && y < y0 + H - 2; ++i) {
-            const auto& p = data.topProcesses[i];
+        // The dashboard list is CPU-ordered; on a memory page the point is
+        // who holds the RAM, so rank that column instead.
+        auto procs = data.topProcesses;
+        std::sort(procs.begin(), procs.end(),
+                  [](const TuiData::ProcessTopEntry& a, const TuiData::ProcessTopEntry& b) {
+                      return a.memoryBytes > b.memoryBytes;
+                  });
+        for (size_t i = 0; i < procs.size() && y < y0 + H - 2; ++i) {
+            const auto& p = procs[i];
             snprintf(buf, sizeof(buf), "  %-24.24s %8s",
                      p.name.c_str(), FormatSize(p.memoryBytes).c_str());
             emit(buf);
