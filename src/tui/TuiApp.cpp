@@ -205,7 +205,38 @@ bool TuiApp::IsRunning() const {
 
 void TuiApp::UpdateData(const TuiData& data) {
     std::lock_guard<std::mutex> lock(dataMutex_);
+    // Producers send a fresh snapshot with empty rings every tick; the TUI
+    // owns these histories, so carry them across the assignment.
+    const TuiData::UsageHistory cpuHist = data_.cpuUsageHistory;
+    const TuiData::UsageHistory memHist = data_.memUsageHistory;
+    const std::vector<TuiData::UsageHistory> gpuHist = data_.gpuUsageHistory;
     data_ = data;
+    data_.cpuUsageHistory = cpuHist;
+    data_.memUsageHistory = memHist;
+    data_.gpuUsageHistory = gpuHist;
+
+    // One usage sample per snapshot, not per frame: the detail charts must
+    // move at the sampling cadence even though the TUI repaints faster.
+    auto tenths = [](double pct) -> uint64_t {
+        if (!(pct > 0.0)) return 0;
+        if (pct > 100.0) pct = 100.0;
+        return static_cast<uint64_t>(pct * 10.0 + 0.5);
+    };
+    auto push = [](TuiData::UsageHistory& h, uint64_t v) {
+        h.v[h.pos] = v;
+        h.pos = (h.pos + 1) % TuiData::NET_HISTORY_MAX;
+        if (h.len < TuiData::NET_HISTORY_MAX) ++h.len;
+    };
+    push(data_.cpuUsageHistory, tenths(data_.cpuUsage));
+    const double memPct = (data_.totalMemory > 0)
+        ? 100.0 * static_cast<double>(data_.usedMemory) / static_cast<double>(data_.totalMemory)
+        : 0.0;
+    push(data_.memUsageHistory, tenths(memPct));
+    data_.gpuUsageHistory.resize(data_.gpus.size());
+    for (size_t i = 0; i < data_.gpus.size(); ++i) {
+        push(data_.gpuUsageHistory[i], tenths(data_.gpus[i].usage));
+    }
+
     lastUpdateUs_.store(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -2463,6 +2494,13 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     snprintf(buf, sizeof(buf), "Usage: %.1f%%", data.cpuUsage);
     emit(buf);
 
+    {
+        const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+        y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
+                             Tr("chart.history"), data.cpuUsageHistory, data.cpuUsage, 6, colSec);
+        if (y < y0 + H - 2) y++;
+    }
+
     if (data.pCoreFreq > 0 || data.eCoreFreq > 0) {
         std::string f = "Freq:";
         if (data.pCoreFreq > 0) {
@@ -2693,6 +2731,17 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
         y++;
     }
 
+    {
+        TuiData::UsageHistory empty;
+        const int gi = GpuIndexFor(data);
+        const auto& uh = (gi >= 0 && gi < static_cast<int>(data.gpuUsageHistory.size()))
+            ? data.gpuUsageHistory[static_cast<size_t>(gi)] : empty;
+        const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+        y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
+                             Tr("chart.history"), uh, usage, 6, colSec);
+        if (y < y0 + H - 2) y++;
+    }
+
     // Per-card readings first; the aggregate scalars are the fallback so a
     // single-GPU machine still shows temperature/power even when the backend
     // only has the system-level value.
@@ -2793,6 +2842,106 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
         mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
                   utf8_truncate(hint, W - 6).c_str());
     }
+}
+
+// RAM detail overlay — the Memory panel had no page of its own, so the usage
+// curve and the memory breakdown were only visible as four dashboard rows.
+void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
+    const bool isEnter = (ch == '\n' || ch == '\r'
+#ifdef KEY_ENTER
+        || ch == KEY_ENTER
+#endif
+    );
+    if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
+        memoryPage_ = false;
+        clear();
+        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        return;
+    }
+
+    TuiData data;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        data = data_;
+    }
+
+    const int W = cols;
+    const int H = rows;
+    const int x0 = 0;
+    const int y0 = 0;
+
+    erase();
+    DrawOverlayFrame(y0, x0, W, H);
+    mvwprintw(stdscr, y0, x0 + 3, "%s", Tr("details.ram"));
+
+    int y = y0 + 2;
+    auto emit = [&](const std::string& s) {
+        if (y >= y0 + H - 2) return;
+        mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(s, W - 6).c_str());
+    };
+    char buf[160];
+
+    const double memPct = (data.totalMemory > 0)
+        ? 100.0 * static_cast<double>(data.usedMemory) / static_cast<double>(data.totalMemory)
+        : 0.0;
+    const std::string usedStr = FormatSize(data.usedMemory);
+    const std::string totalStr = FormatSize(data.totalMemory);
+    DrawUsageBarRow(stdscr, y, x0 + 1, W - 2, Tr("mem.used"), memPct,
+                    usedStr + " / " + totalStr);
+    y++;
+
+    {
+        const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+        y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
+                             Tr("chart.history"), data.memUsageHistory, memPct, 6, colSec);
+        if (y < y0 + H - 2) y++;
+    }
+
+    DrawLabeledValue(stdscr, y, x0 + 1, W - 2, Tr("mem.total"), totalStr);
+    y++;
+    if (y < y0 + H - 2) {
+        DrawLabeledValue(stdscr, y, x0 + 1, W - 2, Tr("mem.avail"),
+                         FormatSize(data.availableMemory));
+        y++;
+    }
+    if (data.compressedMemory > 0 && y < y0 + H - 2) {
+        DrawLabeledValue(stdscr, y, x0 + 1, W - 2, Tr("mem.compressed"),
+                         FormatSize(data.compressedMemory));
+        y++;
+    }
+    if (data.swapTotal > 0 && y < y0 + H - 2) {
+        DrawLabeledValue(stdscr, y, x0 + 1, W - 2, Tr("mem.swap"),
+                         FormatSize(data.swapUsed) + " / " + FormatSize(data.swapTotal));
+        y++;
+    }
+
+    if (data.ramSpeed > 0) {
+        std::string ramStr = std::string(data.ramType) + "-" + std::to_string(data.ramSpeed);
+        if (data.ramSlotsTotal > 0) {
+            ramStr += "   " + std::to_string(data.ramSlotsUsed) + "/" +
+                      std::to_string(data.ramSlotsTotal) + " slots";
+        }
+        emit(ramStr);
+    } else if (data.ramSlotsTotal > 0) {
+        emit(std::to_string(data.ramSlotsUsed) + "/" +
+             std::to_string(data.ramSlotsTotal) + " slots");
+    }
+
+    // Resident processes are the second half of "where did the memory go",
+    // and the snapshot already carries them.
+    if (!data.topProcesses.empty() && y < y0 + H - 3) {
+        emit("");
+        emit(Tr("panel.processes"));
+        for (size_t i = 0; i < data.topProcesses.size() && y < y0 + H - 2; ++i) {
+            const auto& p = data.topProcesses[i];
+            snprintf(buf, sizeof(buf), "  %-24.24s %8s",
+                     p.name.c_str(), FormatSize(p.memoryBytes).c_str());
+            emit(buf);
+        }
+    }
+
+    mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
+              utf8_truncate(Tr("details.close"), W - 6).c_str());
 }
 
 // Disk detail overlay — Space on the Disks panel, or a double-click on it.
@@ -3418,6 +3567,84 @@ int TuiApp::DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
     return cy;
 }
 
+// CPU / GPU / RAM usage chart. Same geometry as DrawRateChart, fixed 0..100 %
+// scale: all three series answer "how loaded is it", and a shared axis makes
+// them comparable across pages. History values are tenths of a percent.
+int TuiApp::DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
+                             const char* label, const TuiData::UsageHistory& hist,
+                             double nowPct, int pair, double colSec) {
+    if (cy >= bottom || hist.len <= 0) return cy;
+    char head[96];
+    snprintf(head, sizeof(head), "%s  %.1f%%", label, nowPct);
+    wattron(stdscr, COLOR_PAIR(pair));
+    mvwprintw(stdscr, cy, cx, "%s", head);
+    cy++;
+
+    const char* topLabel = "100%";
+    const char* zeroLabel = "0%";
+    const int axisW = 4;
+    const int barX = cx + axisW + 1;
+    int graphW = (std::max)(4, colW - axisW - 1);
+    if (graphW > hist.len) graphW = hist.len;
+    if (graphW < 2) {
+        wattroff(stdscr, COLOR_PAIR(pair));
+        return cy;
+    }
+
+    const int levelsPerRow = 8;
+    for (int r = 0; r < rows && cy < bottom; ++r, ++cy) {
+        if (r == 0) {
+            wattron(stdscr, A_DIM);
+            mvwprintw(stdscr, cy, cx, "%*s", axisW, topLabel);
+            wattroff(stdscr, A_DIM);
+        } else if (r == rows - 1) {
+            wattron(stdscr, A_DIM);
+            mvwprintw(stdscr, cy, cx, "%*s", axisW, zeroLabel);
+            wattroff(stdscr, A_DIM);
+        }
+
+        wattron(stdscr, A_DIM);
+        mvwaddstr(stdscr, cy, barX - 1, "|");
+        wattroff(stdscr, A_DIM);
+
+        const uint64_t band = static_cast<uint64_t>(rows - 1 - r) * levelsPerRow;
+        std::string row;
+        row.reserve(static_cast<size_t>(graphW) * 3);
+        for (int c = 0; c < graphW; ++c) {
+            const int idx = (hist.pos - graphW + c
+                             + TuiData::NET_HISTORY_MAX * 2) % TuiData::NET_HISTORY_MAX;
+            const int total = static_cast<int>(
+                hist.v[idx] * static_cast<uint64_t>(rows) * levelsPerRow / 1000);
+            int cell = total - static_cast<int>(band);
+            if (cell > levelsPerRow) cell = levelsPerRow;
+            if (cell < 0) cell = 0;
+            row += BlockGlyph(cell);
+        }
+        mvwprintw(stdscr, cy, barX, "%s", row.c_str());
+    }
+    wattroff(stdscr, COLOR_PAIR(pair));
+
+    if (cy < bottom) {
+        const int ticks = graphW >= 30 ? 4 : 2;
+        wattron(stdscr, A_DIM);
+        for (int t = 0; t < ticks; ++t) {
+            const int c = (graphW - 1) - t * (graphW - 1) / (ticks - 1);
+            const int secs = static_cast<int>((graphW - 1 - c) * colSec + 0.5);
+            char lb[16];
+            if (secs == 0) snprintf(lb, sizeof(lb), "now");
+            else snprintf(lb, sizeof(lb), "-%ds", secs);
+            int lx = barX + c;
+            const int maxX = barX + graphW - static_cast<int>(std::strlen(lb));
+            if (lx > maxX) lx = maxX;
+            if (lx < barX) lx = barX;
+            mvwprintw(stdscr, cy, lx, "%s", lb);
+        }
+        wattroff(stdscr, A_DIM);
+        cy++;
+    }
+    return cy;
+}
+
 // Network detail overlay — Space on the Network panel, or a double-click on
 // it. Holds what the dashboard panels have no room for: every adapter with
 // its addresses and rates, the traffic history as a wide sparkline, the WiFi
@@ -3900,8 +4127,8 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         // keyboard handler the same synthetic key the keyboard would send.
         if ((mev.bstate & BUTTON1_DOUBLE_CLICKED) &&
             (focusedPanel_ == PanelId::Cpu || focusedPanel_ == PanelId::Gpu ||
-             focusedPanel_ == PanelId::Disk || focusedPanel_ == PanelId::Power ||
-             focusedPanel_ == PanelId::Network)) {
+             focusedPanel_ == PanelId::Memory || focusedPanel_ == PanelId::Disk ||
+             focusedPanel_ == PanelId::Power || focusedPanel_ == PanelId::Network)) {
             return ' ';
         }
         // Scrollbar clicks: clicking the track above/below the thumb pages the
@@ -4091,7 +4318,7 @@ void TuiApp::Run() {
         // cached list geometry is stale: drop it, and no mouse event can
         // address a rectangle that is not on screen.
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
-            gpuPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
+            gpuPage_ || memoryPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
             procListY_ = -1;
             procBarX_ = -1;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
@@ -4138,6 +4365,13 @@ void TuiApp::Run() {
 
         if (gpuPage_) {
             RenderGpuDetails(rows, cols, ch);
+            refresh();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+
+        if (memoryPage_) {
+            RenderMemoryDetails(rows, cols, ch);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -4306,7 +4540,7 @@ void TuiApp::Run() {
 
         // Space and Enter both "activate" the focused panel. The panels with
         // a detail view open it; the process list opens the selected row's
-        // read-only detail. Memory / Temp / Display / Accel / TPM have no
+        // read-only detail. Temp / Display / Accel / TPM have no
         // detail view, so the key is a deliberate no-op there — the help page
         // lists exactly the panels that have one, which is how "Space does
         // nothing" stays visible instead of looking like a swallowed key.
@@ -4346,6 +4580,10 @@ void TuiApp::Run() {
                 pageOpened = true;
             } else if (focusedPanel_ == PanelId::Gpu) {
                 gpuPage_ = true;
+                clear();
+                pageOpened = true;
+            } else if (focusedPanel_ == PanelId::Memory) {
+                memoryPage_ = true;
                 clear();
                 pageOpened = true;
             } else if (focusedPanel_ == PanelId::Disk) {

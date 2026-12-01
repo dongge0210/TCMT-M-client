@@ -430,6 +430,19 @@ struct TuiData {
     };
     std::vector<DiskHistory> diskHistory;
 
+    // Usage history (tenths of a percent, 0..1000) for the CPU, GPU and RAM
+    // detail charts. TuiApp appends one sample per snapshot it receives, so
+    // the ring follows the sampling interval rather than the render rate.
+    struct UsageHistory {
+        uint64_t v[NET_HISTORY_MAX] = {};
+        int pos = 0;
+        int len = 0;
+    };
+    UsageHistory cpuUsageHistory;
+    UsageHistory memUsageHistory;
+    // Index-aligned with `gpus`; the details page plots the card it shows.
+    std::vector<UsageHistory> gpuUsageHistory;
+
     // Timestamp
     std::string timestamp;
 };
@@ -518,6 +531,7 @@ private:
     void RenderConnectionsList(int rows, int cols, int ch);
     void RenderCpuDetails(int rows, int cols, int ch);
     void RenderGpuDetails(int rows, int cols, int ch);
+    void RenderMemoryDetails(int rows, int cols, int ch);
     void RenderDiskDetails(int rows, int cols, int ch);
     void RenderBatteryDetails(int rows, int cols, int ch);
     void RenderProcessDetails(int rows, int cols, int ch);
@@ -527,6 +541,11 @@ private:
     int DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
                       const char* label, const uint64_t* hist, int pos, int len,
                       uint64_t now, uint64_t scale, int pair, double colSec);
+    // Percentage chart for the CPU/GPU/RAM usage rings. Values are tenths of
+    // a percent, so a 0.1 % step is still visible on an 8-level block.
+    int DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
+                         const char* label, const TuiData::UsageHistory& hist,
+                         double nowPct, int pair, double colSec);
     // Full-screen splash while the first collection round is still landing.
     void RenderLoadingScreen(int rows, int cols, int done, int total);
     // Minimal mouse support: translate clicks/wheel into the equivalent
@@ -700,6 +719,7 @@ private:
     bool connListPage_ = false;            // connections list overlay ('c' on the dashboard)
     bool cpuPage_ = false;                 // CPU detail overlay (Space on, or double-click, the CPU panel)
     bool gpuPage_ = false;                 // GPU detail overlay (same gestures on the GPU panel)
+    bool memoryPage_ = false;              // RAM detail overlay (same gestures on the Memory panel)
     bool diskPage_ = false;                // disk detail overlay (same gestures on the Disks panel)
     bool batteryPage_ = false;             // battery/charger overlay (same gestures on the Power panel)
     bool networkPage_ = false;             // network/WiFi/BT overlay (same gestures on the Network panel)
