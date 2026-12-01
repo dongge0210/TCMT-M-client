@@ -2939,10 +2939,18 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
                   [](const TuiData::ProcessTopEntry& a, const TuiData::ProcessTopEntry& b) {
                       return a.memoryBytes > b.memoryBytes;
                   });
-        for (size_t i = 0; i < procs.size() && y < y0 + H - 2; ++i) {
+        // Use the width the page has instead of a fixed 24-column name: the
+        // size column stays at the right edge, and long names lose fewer
+        // characters. Stop one row short so the footer is not crowded.
+        const int sizeW = 10;
+        const int nameW = (std::max)(12, (W - 6) - 3 - sizeW);
+        for (size_t i = 0; i < procs.size() && y < y0 + H - 3; ++i) {
             const auto& p = procs[i];
-            snprintf(buf, sizeof(buf), "  %-24.24s %8s",
-                     p.name.c_str(), FormatSize(p.memoryBytes).c_str());
+            const std::string name = utf8_truncate(p.name, nameW);
+            const std::string pad(nameW - utf8_display_width(name), ' ');
+            const std::string size = FormatSize(p.memoryBytes);
+            snprintf(buf, sizeof(buf), "  %s%s %*s",
+                     name.c_str(), pad.c_str(), sizeW, size.c_str());
             emit(buf);
         }
     }
