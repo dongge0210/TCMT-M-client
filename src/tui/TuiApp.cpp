@@ -4097,7 +4097,20 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             ungetch(nx);
             break;
         }
-        if (dashboardActive && procListY_ >= 0) {
+        // The wheel acts on the panel under the pointer, not on whatever the
+        // pointer happens to be over: scrolling the process list from the
+        // temperature panel is a surprise, not a shortcut.
+        bool overProcessPanel = false;
+        for (const auto& p : panelHits_) {
+            if (p.id == PanelId::Process &&
+                mev.y >= p.y && mev.y < p.y + p.h &&
+                mev.x >= p.x && mev.x < p.x + p.w) {
+                overProcessPanel = true;
+                break;
+            }
+        }
+        if (dashboardActive && overProcessPanel && procListY_ >= 0) {
+            focusedPanel_ = PanelId::Process;
             std::lock_guard<std::mutex> lock(dataMutex_);
             const int n = static_cast<int>(data_.topProcesses.size());
             if (n > 0) {
