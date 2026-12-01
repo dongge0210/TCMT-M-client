@@ -928,7 +928,6 @@
   "mem.total": { "en": "Total:", "zh-Hans": "总计：" },
   "mem.swap": { "en": "Swap:", "zh-Hans": "交换：" },
   "details.ram": { "en": " Memory Details ", "zh-Hans": " 内存详情 " },
-  "chart.history": { "en": "History:", "zh-Hans": "历史：" },
   "power.thermal": { "en": "Thermal:", "zh-Hans": "热状态：" },
   "power.battery": { "en": "Battery:", "zh-Hans": "电池：" },
   "power.cycles": { "en": "Cycles:", "zh-Hans": "循环：" },

@@ -2497,7 +2497,7 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     {
         const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
         y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
-                             Tr("chart.history"), data.cpuUsageHistory, data.cpuUsage, 6, colSec);
+                             data.cpuUsageHistory, 6, colSec);
         if (y < y0 + H - 2) y++;
     }
 
@@ -2738,7 +2738,7 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
             ? data.gpuUsageHistory[static_cast<size_t>(gi)] : empty;
         const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
         y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
-                             Tr("chart.history"), uh, usage, 6, colSec);
+                             uh, 6, colSec);
         if (y < y0 + H - 2) y++;
     }
 
@@ -2893,7 +2893,7 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     {
         const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
         y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
-                             Tr("chart.history"), data.memUsageHistory, memPct, 6, colSec);
+                             data.memUsageHistory, 6, colSec);
         if (y < y0 + H - 2) y++;
     }
 
@@ -3578,14 +3578,10 @@ int TuiApp::DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
 // scale: all three series answer "how loaded is it", and a shared axis makes
 // them comparable across pages. History values are tenths of a percent.
 int TuiApp::DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
-                             const char* label, const TuiData::UsageHistory& hist,
-                             double nowPct, int pair, double colSec) {
+                             const TuiData::UsageHistory& hist,
+                             int pair, double colSec) {
     if (cy >= bottom || hist.len <= 0) return cy;
-    char head[96];
-    snprintf(head, sizeof(head), "%s  %.1f%%", label, nowPct);
     wattron(stdscr, COLOR_PAIR(pair));
-    mvwprintw(stdscr, cy, cx, "%s", head);
-    cy++;
 
     const char* topLabel = "100%";
     const char* zeroLabel = "0%";

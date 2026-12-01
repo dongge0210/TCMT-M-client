@@ -544,8 +544,7 @@ private:
     // Percentage chart for the CPU/GPU/RAM usage rings. Values are tenths of
     // a percent, so a 0.1 % step is still visible on an 8-level block.
     int DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
-                         const char* label, const TuiData::UsageHistory& hist,
-                         double nowPct, int pair, double colSec);
+                         const TuiData::UsageHistory& hist, int pair, double colSec);
     // Full-screen splash while the first collection round is still landing.
     void RenderLoadingScreen(int rows, int cols, int done, int total);
     // Minimal mouse support: translate clicks/wheel into the equivalent
