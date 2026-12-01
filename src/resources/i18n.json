@@ -59,6 +59,18 @@
     "en": "never",
     "zh-Hans": "从未"
   },
+  "push.ok": {
+    "en": "ok",
+    "zh-Hans": "正常"
+  },
+  "push.connecting": {
+    "en": "connecting",
+    "zh-Hans": "连接中"
+  },
+  "push.error": {
+    "en": "error",
+    "zh-Hans": "错误"
+  },
   "push.ago": {
     "en": "s ago",
     "zh-Hans": "s 前"
@@ -128,8 +140,8 @@
     "zh-Hans": "切换面板焦点"
   },
   "help.cpu_details": {
-    "en": "open details (Process / CPU / GPU / Disks / Power / Network); other panels have none",
-    "zh-Hans": "打开详情（进程 / CPU / GPU / 磁盘 / 电源 / 网络）；其余面板没有详情页"
+    "en": "open details or panel info",
+    "zh-Hans": "打开详情或面板说明"
   },
   "help.select_row": {
     "en": "select a process row",
@@ -138,6 +150,10 @@
   "help.conn_list": {
     "en": "connections list (expand the status chip)",
     "zh-Hans": "连接列表（展开状态芯片）"
+  },
+  "help.mouse": {
+    "en": "click a panel or row, wheel scrolls",
+    "zh-Hans": "点击面板或行，滚轮滚动"
   },
   "help.scroll_line": {
     "en": "scroll one line",
@@ -346,6 +362,18 @@
   "details.gpu_switch": {
     "en": "Left/Right switch GPU",
     "zh-Hans": "左右键切换 GPU"
+  },
+  "process.none": {
+    "en": "No process data",
+    "zh-Hans": "无进程数据"
+  },
+  "temp.none": {
+    "en": "No temperature data",
+    "zh-Hans": "无温度数据"
+  },
+  "net.none": {
+    "en": "No network adapters",
+    "zh-Hans": "未检测到网络适配器"
   },
   "disk.none": {
     "en": "No disks detected",
@@ -858,5 +886,56 @@
   "process.read_only": {
     "en": "Read-only view: no action is offered on this process.",
     "zh-Hans": "只读视图：此处不对该进程做任何操作。"
-  }
+  },
+  "panel.disks": { "en": "Disks", "zh-Hans": "磁盘" },
+  "panel.network": { "en": "Network", "zh-Hans": "网络" },
+  "panel.displays": { "en": "Displays", "zh-Hans": "显示器" },
+  "panel.temps": { "en": "Temps", "zh-Hans": "温度" },
+  "panel.power": { "en": "Power", "zh-Hans": "电源" },
+  "panel.processes": { "en": "Processes", "zh-Hans": "进程" },
+  "panel.ane": { "en": "ANE (Neural Engine)", "zh-Hans": "ANE（神经网络引擎）" },
+  "panel.ram": { "en": "RAM", "zh-Hans": "内存" },
+  "panel.sensors": { "en": "Sensors", "zh-Hans": "传感器" },
+  "panel.wifi": { "en": "WiFi:", "zh-Hans": "WiFi：" },
+  "panel.volumes": { "en": "Volumes", "zh-Hans": "卷" },
+  "panel.throughput": { "en": "Throughput", "zh-Hans": "吞吐" },
+  "power.cycles": { "en": "Cycles:", "zh-Hans": "循环：" },
+  "power.health": { "en": "Health:", "zh-Hans": "健康：" },
+  "power.power": { "en": "Power:", "zh-Hans": "功率：" },
+  "power.total": { "en": "Total:", "zh-Hans": "合计：" },
+  "power.charger": { "en": "Charger:", "zh-Hans": "充电器：" },
+  "power.output": { "en": "Output:", "zh-Hans": "输出：" },
+  "common.use": { "en": "Use:", "zh-Hans": "使用：" },
+  "mem.avail": { "en": "Avail:", "zh-Hans": "可用：" },
+  "mem.compressed": { "en": "Compressed:", "zh-Hans": "压缩：" },
+  "gpu.freq": { "en": "Freq:", "zh-Hans": "频率：" },
+  "power.chg": { "en": "Chg", "zh-Hans": "充" },
+  "power.dchg": { "en": "Dchg", "zh-Hans": "放" },
+  "panel.physical_disks": { "en": "Physical disks", "zh-Hans": "物理磁盘" },
+  "panel.adapters": { "en": "Adapters", "zh-Hans": "网卡" },
+  "panel.traffic": { "en": "Traffic", "zh-Hans": "流量" },
+  "panel.bluetooth": { "en": "Bluetooth", "zh-Hans": "蓝牙" },
+  "band.uptime": { "en": "Uptime: ", "zh-Hans": "运行 " },
+  "band.load": { "en": "   Load: ", "zh-Hans": "   负载 " },
+  "band.procs": { "en": "   Procs: ", "zh-Hans": "   进程 " },
+  "band.user": { "en": "   User: ", "zh-Hans": "   用户 " },
+  "band.mode": { "en": "   Mode: ", "zh-Hans": "   模式 " },
+  "band.connections": { "en": " Connections ", "zh-Hans": " 连接 " },
+  "band.system": { "en": " System ", "zh-Hans": " 系统 " },
+  "band.list": { "en": "   [c=list]", "zh-Hans": "   [c=列表]" },
+  "cpu.cores": { "en": "Cores:", "zh-Hans": "核心：" },
+  "mem.used": { "en": "Used:", "zh-Hans": "已用：" },
+  "mem.swap": { "en": "Swap:", "zh-Hans": "交换：" },
+  "power.thermal": { "en": "Thermal:", "zh-Hans": "热状态：" },
+  "power.battery": { "en": "Battery:", "zh-Hans": "电池：" },
+  "power.cycles": { "en": "Cycles:", "zh-Hans": "循环：" },
+  "power.health": { "en": "Health:", "zh-Hans": "健康：" },
+  "power.charger": { "en": "Charger:", "zh-Hans": "充电器：" },
+  "proc.hdr_name": { "en": "Name", "zh-Hans": "名称" },
+  "proc.hdr_pid": { "en": "PID", "zh-Hans": "PID" },
+  "proc.hdr_mem": { "en": "Mem", "zh-Hans": "内存" },
+  "proc.hdr_cpu": { "en": "CPU", "zh-Hans": "CPU" },
+  "proc.hdr_cpu_time": { "en": "CPU Time", "zh-Hans": "CPU 时间" },
+  "proc.hdr_state": { "en": "State", "zh-Hans": "状态" },
+  "proc.hdr_threads": { "en": "Threads", "zh-Hans": "线程" }
 }

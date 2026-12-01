@@ -559,6 +559,13 @@ private:
 
     void SafeEndwin();
     void InitColors();
+    // Severity colour with a monochrome fallback: warning becomes bold and
+    // critical becomes bold reverse when colour is off, so the two levels stay
+    // distinguishable in NO_COLOR terminals.
+    // unsigned long, not chtype: this header is included by translation units
+    // that never see curses.h (ModuleCoordinator.cpp), and chtype is a curses
+    // typedef. Callers pass the result straight to wattron/wattroff.
+    unsigned long SeverityAttr(int pair) const;
     void DrawHeader(WINDOW* win, const TuiData& data);
     // Whole-machine verdict on the status row; returns the display columns it
     // used so the row's other occupants (stale chip, update banner) can be
@@ -632,6 +639,7 @@ private:
     // NO_COLOR skips color initialization entirely; TCMT_ASCII=1 (or a
     // non-UTF-8 locale) swaps Unicode glyphs for ASCII ones.
     bool noColor_ = false;
+    bool colorActive_ = false;
     bool asciiMode_ = false;
     std::string sparkChars_ = " \xe2\x96\x81\xe2\x96\x82\xe2\x96\x83\xe2\x96\x84"
                               "\xe2\x96\x85\xe2\x96\x86\xe2\x96\x87\xe2\x96\x88"; // ▁..█, index 0 = empty

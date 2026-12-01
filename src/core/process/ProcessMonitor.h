@@ -27,6 +27,12 @@ private:
     std::chrono::steady_clock::time_point prevTime_{};
     bool firstSample_ = true;
     std::vector<ProcessTopEntry> entries_;
+
+    // Ten-second row-order hold, same as the macOS sampler: refresh values
+    // every cycle, re-rank only when the hold expires so clicks do not land on
+    // a process that just swapped rows.
+    std::vector<int> order_;
+    std::chrono::steady_clock::time_point lastSort_{};
 };
 
 #elif defined(TCMT_LINUX)

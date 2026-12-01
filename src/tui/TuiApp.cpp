@@ -104,10 +104,11 @@ static constexpr double kDiskFullWarn = 85.0, kDiskFullCrit = 95.0;  // volume u
 // ── Layout: full vs compact ───────────────────────────────────────────────
 // Below kCompactRows the two columns are too short for the full stack: on an
 // 80x24 terminal the right column's Temps and Power panels used to fall off
-// the bottom, and Top Processes got one row or none. Compact mode keeps every
+// the bottom, and Top Processes got one row or none. At 100x30 the Temps title
+// still landed on the last row with no cells under it. Compact mode keeps every
 // panel but anchors the two that carry the thermal/power verdict and reserves
 // kCompactProcRows rows for the process list (see Run()).
-static constexpr int kCompactRows = 30;
+static constexpr int kCompactRows = 34;
 static constexpr int kCompactProcRows = 3;    // process rows guaranteed at 80x24
 static constexpr int kCompactTempRows = 3;    // temp grid rows; paging still rotates
 // title + column header + the guaranteed rows; the panel is anchored so that
@@ -213,11 +214,22 @@ void TuiApp::SetLogBuffer(LogBuffer* buf) {
     logBuf_ = buf ? buf : &defaultBuffer_;
 }
 
+unsigned long TuiApp::SeverityAttr(int pair) const {
+    chtype attr = COLOR_PAIR(pair);
+    if (!colorActive_) {
+        if (pair == 3) attr |= A_BOLD;
+        else if (pair == 4) attr |= A_BOLD | A_REVERSE;
+        else if (pair == 6) attr |= A_DIM;
+    }
+    return attr;
+}
+
 void TuiApp::InitColors() {
     // NO_COLOR: never start colors. With color support uninitialized curses
     // treats every COLOR_PAIR() as inert, so the UI renders purely in the
     // terminal's default foreground — no palette probing, no color codes.
-    if (!has_colors() || noColor_) return;
+    colorActive_ = has_colors() && !noColor_;
+    if (!colorActive_) return;
     start_color();
     use_default_colors();
 
@@ -290,11 +302,13 @@ void TuiApp::DrawUsageBarRow(WINDOW* win, int y, int x0, int maxW,
                              const char* label, double pct,
                              const std::string& value) {
     const int valueX = x0 + maxW - 2;                       // shared right edge
-    const int vw = std::min(static_cast<int>(value.size()),
+    // Widths are display columns: labels are translated and a CJK label is
+    // two columns per glyph but three bytes.
+    const int vw = std::min(utf8_display_width(value),
                             (std::max)(4, maxW - 8));       // truncation guard
     const int valueStart = valueX - vw + 1;
     const int barEnd = valueStart - 2;                      // 1-col gap before value
-    int barStart = x0 + 2 + static_cast<int>(std::strlen(label)) + 1;
+    int barStart = x0 + 2 + utf8_display_width(label) + 1;
     if (barEnd - barStart + 1 < 4) barStart = barEnd - 3;   // keep a minimal bar
     if (barStart < x0 + 2) barStart = x0 + 2;
 
@@ -312,17 +326,18 @@ void TuiApp::DrawUsageBarRow(WINDOW* win, int y, int x0, int maxW,
     // accent is reserved for focus/ok segments, per the B direction.
     const int sev = HighIsWorsePair(pct, kUsageWarn, kUsageCrit);
     int x = barStart;
-    if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+    const chtype sevAttr = sev >= 0 ? SeverityAttr(sev) : 0;
+    if (sev >= 0) wattron(win, sevAttr);
     for (int i = 0; i < nFill && x <= barEnd; ++i) mvwaddstr(win, y, x++, barFill_.c_str());
-    if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+    if (sev >= 0) wattroff(win, sevAttr);
     if (x <= barEnd) {
         wattron(win, A_DIM);
         while (x <= barEnd) mvwaddstr(win, y, x++, barTrack_.c_str());
         wattroff(win, A_DIM);
     }
-    if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+    if (sev >= 0) wattron(win, sevAttr);
     mvwprintw(win, y, valueStart, "%s", utf8_truncate(value, vw).c_str());
-    if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+    if (sev >= 0) wattroff(win, sevAttr);
 }
 
 // Pointer position from the last motion report (screen cells, -1 = none yet).
@@ -352,8 +367,12 @@ void ClearHover() {
 void TuiApp::DrawPanelTitle(WINDOW* win, int y, int x0, int maxW,
                             const char* title, bool focused) {
     if (maxW < 5) return;
-    int tw = static_cast<int>(std::strlen(title));
-    if (tw > maxW - 2) tw = maxW - 2;
+    // Measure and truncate in columns: a translated title is CJK and three
+    // bytes wide per glyph, so a byte count both cuts it and shifts the shade
+    // that follows. "%-*s" pads by bytes too, hence the chip is built here.
+    const std::string titleStr = utf8_truncate(title, maxW - 2);
+    const int tw = utf8_display_width(titleStr);
+    const std::string chip = " " + titleStr + " ";
 
     // Chip: ' title ' — reversed by default. Focused turns the WHOLE strip
     // into a solid green reverse bar: coloring only the chip was too quiet
@@ -361,7 +380,7 @@ void TuiApp::DrawPanelTitle(WINDOW* win, int y, int x0, int maxW,
     // default background, while the unfocused chip was already reversed).
     if (focused) {
         wattron(win, COLOR_PAIR(2) | A_REVERSE | A_BOLD);
-        mvwprintw(win, y, x0, " %-*s ", tw, title);
+        mvwaddstr(win, y, x0, chip.c_str());
         for (int x = x0 + tw + 2; x < x0 + maxW; ++x) {
             mvwaddstr(win, y, x, segShade_.c_str());
         }
@@ -373,7 +392,7 @@ void TuiApp::DrawPanelTitle(WINDOW* win, int y, int x0, int maxW,
         // legible under NO_COLOR and does not compete with the green focus bar.
         const chtype hov = HoverIn(y, x0, maxW) ? A_BOLD : 0;
         wattron(win, A_REVERSE | hov);
-        mvwprintw(win, y, x0, " %-*s ", tw, title);
+        mvwaddstr(win, y, x0, chip.c_str());
         wattroff(win, A_REVERSE | hov);
     }
 
@@ -399,16 +418,17 @@ void TuiApp::DrawLabeledValue(WINDOW* win, int y, int x0, int maxW,
     const int vw = utf8_display_width(valueStr);
     const int valueStart = valueX - vw + 1;
     const int labelMax = valueStart - (x0 + 2) - 1;   // 1-col gap before value
+    const chtype attr = pair >= 0 ? SeverityAttr(pair) : 0;
     if (labelMax < 3) {   // too tight for a label: value alone, right-aligned
-        if (pair >= 0) wattron(win, COLOR_PAIR(pair));
+        if (pair >= 0) wattron(win, attr);
         mvwprintw(win, y, valueStart, "%s", valueStr.c_str());
-        if (pair >= 0) wattroff(win, COLOR_PAIR(pair));
+        if (pair >= 0) wattroff(win, attr);
         return;
     }
     mvwprintw(win, y, x0 + 2, "%s", utf8_truncate(label, labelMax).c_str());
-    if (pair >= 0) wattron(win, COLOR_PAIR(pair));
+    if (pair >= 0) wattron(win, attr);
     mvwprintw(win, y, valueStart, "%s", valueStr.c_str());
-    if (pair >= 0) wattroff(win, COLOR_PAIR(pair));
+    if (pair >= 0) wattroff(win, attr);
 }
 
 // ── UTF-8 display width helpers (CJK-aware) ──────────────────────────
@@ -622,7 +642,7 @@ int TuiApp::DrawCpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
     {
         char val[32];
         snprintf(val, sizeof(val), "%.1f%%", data.cpuUsage);
-        DrawUsageBarRow(win, y + lines, x0, maxW, "Use:", data.cpuUsage, val);
+        DrawUsageBarRow(win, y + lines, x0, maxW, Tr("common.use"), data.cpuUsage, val);
     }
     lines++;
 
@@ -645,7 +665,7 @@ int TuiApp::DrawCpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
         // Composite P:/E: line stays left-aligned — it carries two values.
         mvwprintw(win, y + lines, x0 + 2, "%.*s", maxW - 2, ss.str().c_str());
     } else if (data.physicalCores > 0) {
-        DrawLabeledValue(win, y + lines, x0, maxW, "Cores:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("cpu.cores"),
                          std::to_string(data.physicalCores));
     }
     lines++;
@@ -657,28 +677,28 @@ int TuiApp::DrawMemoryPanel(WINDOW* win, const TuiData& data, int y, int x0, int
     if (maxW < 10) return 0;
     int lines = 0;
 
-    DrawPanelTitle(win, y + lines, x0, maxW, "RAM", IsPanelFocused(PanelId::Memory));
+    DrawPanelTitle(win, y + lines, x0, maxW, Tr("panel.ram"), IsPanelFocused(PanelId::Memory));
     lines++;
 
     double upct = (data.totalMemory > 0) ? 100.0 * data.usedMemory / data.totalMemory : 0;
     {
         auto usedStr = FormatSize(data.usedMemory);
         auto totalStr = FormatSize(data.totalMemory);
-        DrawUsageBarRow(win, y + lines, x0, maxW, "Used:", upct,
+        DrawUsageBarRow(win, y + lines, x0, maxW, Tr("mem.used"), upct,
                         usedStr + " / " + totalStr);
     }
     lines++;
 
-    DrawLabeledValue(win, y + lines, x0, maxW, "Avail:", FormatSize(data.availableMemory));
+    DrawLabeledValue(win, y + lines, x0, maxW, Tr("mem.avail"), FormatSize(data.availableMemory));
     lines++;
 
     if (data.compressedMemory > 0) {
-        DrawLabeledValue(win, y + lines, x0, maxW, "Compressed:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("mem.compressed"),
                          FormatSize(data.compressedMemory));
         lines++;
     }
     if (data.swapTotal > 0) {
-        DrawLabeledValue(win, y + lines, x0, maxW, "Swap:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("mem.swap"),
                          FormatSize(data.swapUsed) + " / " + FormatSize(data.swapTotal));
         lines++;
     }
@@ -747,7 +767,7 @@ int TuiApp::DrawGpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
     {
         char val[32];
         snprintf(val, sizeof(val), "%.1f%%", usage);
-        DrawUsageBarRow(win, y + lines, x0, maxW, "Use:", usage, val);
+        DrawUsageBarRow(win, y + lines, x0, maxW, Tr("common.use"), usage, val);
     }
     lines++;
 
@@ -772,7 +792,7 @@ int TuiApp::DrawGpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
         } else {
             freqStr = std::to_string(static_cast<int>(data.gpuFreq)) + " MHz";
         }
-        DrawLabeledValue(win, y + lines, x0, maxW, "Freq:", freqStr);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("gpu.freq"), freqStr);
         lines++;
     }
     for (const auto& gf : data.gpuFans) {
@@ -791,17 +811,17 @@ int TuiApp::DrawGpuPanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
 
 int TuiApp::DrawAnePanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
     if (maxW < 10) return 0;
-    DrawPanelTitle(win, y, x0, maxW, "ANE", false);
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.ane"), false);
     char val[32];
     snprintf(val, sizeof(val), "%.1f%%", data.aneUsage);
-    DrawUsageBarRow(win, y + 1, x0, maxW, "Use:", data.aneUsage, val);
+    DrawUsageBarRow(win, y + 1, x0, maxW, Tr("common.use"), data.aneUsage, val);
     return 2;
 }
 
 int TuiApp::DrawDiskPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
     if (maxW < 10) return 0;
 
-    DrawPanelTitle(win, y, x0, maxW, "Disks", IsPanelFocused(PanelId::Disk));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.disks"), IsPanelFocused(PanelId::Disk));
     int lines = 1;
 
     for (const auto& d : data.disks) {
@@ -824,9 +844,9 @@ int TuiApp::DrawDiskPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
         char pctBuf[16];
         snprintf(pctBuf, sizeof(pctBuf), "  %d%%", static_cast<int>(upct));
         const int sev = HighIsWorsePair(upct, kDiskFullWarn, kDiskFullCrit);
-        if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+        if (sev >= 0) wattron(win, SeverityAttr(sev));
         mvwprintw(win, y + lines, x0 + 2 + headW, "%s", pctBuf);
-        if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+        if (sev >= 0) wattroff(win, SeverityAttr(sev));
 
         const std::string tail = " " + usedStr + "/" + totalStr;
         const int tailRoom = budget - headW - static_cast<int>(std::strlen(pctBuf));
@@ -841,7 +861,7 @@ int TuiApp::DrawDiskPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
 
 int TuiApp::DrawNetworkPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
     if (maxW < 10) return 0;
-    DrawPanelTitle(win, y, x0, maxW, "Network", IsPanelFocused(PanelId::Network));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.network"), IsPanelFocused(PanelId::Network));
     int lines = 1;
 
     for (const auto& n : data.adapters) {
@@ -944,7 +964,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
     // (adapter on, no association) / Connected (SSID + details).
     if (!data.hasWiFi) {
         wattron(win, COLOR_PAIR(5));
-        mvwprintw(win, y + lines, x0 + 2, "WiFi:");
+        mvwprintw(win, y + lines, x0 + 2, "%s", Tr("panel.wifi"));
         wattroff(win, COLOR_PAIR(5));
         mvwprintw(win, y + lines, x0 + 8, "%.*s", maxW - 10, "n/a");
         lines++;
@@ -952,13 +972,13 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         // Card present, radio switched off: say so instead of "Disconnected",
         // which would suggest an association problem.
         wattron(win, COLOR_PAIR(5));
-        mvwprintw(win, y + lines, x0 + 2, "WiFi:");
+        mvwprintw(win, y + lines, x0 + 2, "%s", Tr("panel.wifi"));
         wattroff(win, COLOR_PAIR(5));
         mvwprintw(win, y + lines, x0 + 8, "%.*s", maxW - 10, Tr("wifi.off"));
         lines++;
     } else if (!data.wifiConnected) {
         wattron(win, COLOR_PAIR(5));
-        mvwprintw(win, y + lines, x0 + 2, "WiFi:");
+        mvwprintw(win, y + lines, x0 + 2, "%s", Tr("panel.wifi"));
         wattroff(win, COLOR_PAIR(5));
         // macOS 15+: without a granted Location Services permission the
         // system hides BOTH the SSID and the association state — so
@@ -1019,7 +1039,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         // rest of the detail (Ch/RSSI/Tx) off the panel.
         const std::vector<std::string> wl = WrapFields(fields, maxW - 10);
         wattron(win, COLOR_PAIR(5));
-        mvwprintw(win, y + lines, x0 + 2, "WiFi:");
+        mvwprintw(win, y + lines, x0 + 2, "%s", Tr("panel.wifi"));
         wattroff(win, COLOR_PAIR(5));
         wattron(win, COLOR_PAIR(2));
         for (size_t i = 0; i < wl.size(); ++i) {
@@ -1124,7 +1144,7 @@ int TuiApp::DrawDisplayPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     if (data.displays.empty()) return 0;
     int lines = 0;
 
-    DrawPanelTitle(win, y + lines, x0, maxW, "Displays", IsPanelFocused(PanelId::Display));
+    DrawPanelTitle(win, y + lines, x0, maxW, Tr("panel.displays"), IsPanelFocused(PanelId::Display));
     lines++;
 
     for (const auto& d : data.displays) {
@@ -1195,9 +1215,9 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
             const std::string health = utf8_truncate(healthBuf, budget - used);
             const int sev = (pd.smartSupported && pd.healthPct > 0)
                 ? LowIsWorsePair(pd.healthPct, kHealthWarn, kHealthCrit) : -1;
-            if (sev >= 0) wattron(win, COLOR_PAIR(sev));
+            if (sev >= 0) wattron(win, SeverityAttr(sev));
             mvwprintw(win, y + lines, x0 + 2 + used, "%s", health.c_str());
-            if (sev >= 0) wattroff(win, COLOR_PAIR(sev));
+            if (sev >= 0) wattroff(win, SeverityAttr(sev));
             used += utf8_display_width(health);
         }
         if (used < budget && !rest.empty()) {
@@ -1215,10 +1235,15 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
     // told apart from "the panel shows fewer rows": 15 that do not fit page,
     // 8 means the list itself shrank.
     const std::string title = data.temperatures.empty()
-        ? std::string("Temps")
-        : "Temps (" + std::to_string(data.temperatures.size()) + ")";
+        ? std::string(Tr("panel.temps"))
+        : std::string(Tr("panel.temps")) + " (" + std::to_string(data.temperatures.size()) + ")";
     DrawPanelTitle(win, y, x0, maxW, title.c_str(), IsPanelFocused(PanelId::Temp));
     int lines = 1;
+    if (data.temperatures.empty()) {
+        mvwprintw(win, y + lines, x0 + 2, "%s",
+                  utf8_truncate(Tr("temp.none"), maxW - 4).c_str());
+        return lines + 1;
+    }
 
     // Grow the grid with the space actually available below the title
     // (content may run down to row LINES-5, see Run), capped at 8 rows:
@@ -1291,12 +1316,12 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
             auto& [nameS, tempS] = displayTemps[idx];
             auto label = TrimRight(nameS, labelW);
             const int tc = HighIsWorsePair(tempS, kTempWarn, kTempCrit);
-            if (tc >= 0) wattron(win, COLOR_PAIR(tc));
+            if (tc >= 0) wattron(win, SeverityAttr(tc));
             // Labels pad into a fixed field so every temperature value in the
             // column shares one left edge (#6); sensor names are ASCII.
             mvwprintw(win, y + lines, x0 + 2 + c * colW, "%-*s %.1f C",
                       labelW, label.c_str(), tempS);
-            if (tc >= 0) wattroff(win, COLOR_PAIR(tc));
+            if (tc >= 0) wattroff(win, SeverityAttr(tc));
             drew = true;
         }
         if (!drew) break;
@@ -1338,21 +1363,21 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
     const bool hasBattery = data.batteryPercent >= 0;
     const bool hasRapl = data.cpuPower > 0.0;
 
-    DrawPanelTitle(win, y, x0, maxW, "Power", IsPanelFocused(PanelId::Power));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.power"), IsPanelFocused(PanelId::Power));
     int lines = 1;
 
     if (data.thermalState > 0) {
         static const char* labels[] = {"", "Fairly Serious", "Critical"};
         const char* label = (data.thermalState < 3) ? labels[data.thermalState] : "Unknown";
         const int pair = (data.thermalState >= 2) ? 4 : 3;
-        DrawLabeledValue(win, y + lines, x0, maxW, "Thermal:", label, pair);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.thermal"), label, pair);
         lines++;
     }
 
     char val[32];
     if (hasBattery) {
         snprintf(val, sizeof(val), "%d%%", data.batteryPercent);
-        DrawLabeledValue(win, y + lines, x0, maxW, "Battery:", val);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.battery"), val);
         lines++;
 
         const char* state = data.batteryIsCharging
@@ -1415,7 +1440,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
     const bool powerUnavailable = !data.powerAvailable;
     if (!powerUnavailable && !hasPower && !hasBattery && data.thermalState == 0) return 0;
 
-    DrawPanelTitle(win, y, x0, maxW, "Power", IsPanelFocused(PanelId::Power));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.power"), IsPanelFocused(PanelId::Power));
     int lines = 1;
 
     // Thermal state — value carries the severity pair.
@@ -1423,7 +1448,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
         static const char* labels[] = {"", "Fairly Serious", "Critical"};
         const char* label = (data.thermalState < 3) ? labels[data.thermalState] : "Unknown";
         const int pair = (data.thermalState >= 2) ? 4 : 3;
-        DrawLabeledValue(win, y + lines, x0, maxW, "Thermal:", label, pair);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.thermal"), label, pair);
         lines++;
     }
 
@@ -1439,7 +1464,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
         lines++;
         DrawLabeledValue(win, y + lines, x0, maxW, "ANE:", "N/A");
         lines++;
-        DrawLabeledValue(win, y + lines, x0, maxW, "Total:", "N/A");
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.total"), "N/A");
         lines++;
         const std::string hint = PowerUnavailableHint();
         wattron(win, A_DIM);
@@ -1463,7 +1488,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
         DrawLabeledValue(win, y + lines, x0, maxW, "GPU:",
                          formatWatts(data.gpuPower));
         lines++;
-        DrawLabeledValue(win, y + lines, x0, maxW, "Total:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.total"),
                          formatWatts(data.cpuPower + data.gpuPower));
         lines++;
 #else
@@ -1478,7 +1503,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
         DrawLabeledValue(win, y + lines, x0, maxW, "ANE:", val);
         lines++;
         snprintf(val, sizeof(val), "%.2f W", totalPower);
-        DrawLabeledValue(win, y + lines, x0, maxW, "Total:", val);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.total"), val);
         lines++;
 #endif
     }
@@ -1486,24 +1511,24 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
     // Battery health
     if (hasBattery) {
         if (lines > 1) lines++;  // blank line separator
-        DrawLabeledValue(win, y + lines, x0, maxW, "Cycles:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.cycles"),
                          std::to_string(data.batteryCycleCount));
         lines++;
         // Health % (low is worse): normal health no longer painted green
         // — only a drop below the warning band gets a color.
         int hp = (int)(data.batteryHealthPercent + 0.5);
         const int hpColor = LowIsWorsePair(hp, kHealthWarn, kHealthCrit);
-        DrawLabeledValue(win, y + lines, x0, maxW, "Health:",
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.health"),
                          std::to_string(hp) + "%", hpColor);
         lines++;
         // Charge/discharge power
         if (data.batteryAmperage != 0 && data.batteryVoltage > 0) {
             int64_t powerMw = (int64_t)std::abs(data.batteryAmperage) * (int64_t)data.batteryVoltage / 1000;
             if (powerMw > 0) {
-                const char* dir = (data.batteryAmperage > 0) ? "Chg" : "Dchg";
+                const char* dir = (data.batteryAmperage > 0) ? Tr("power.chg") : Tr("power.dchg");
                 char val[48];
                 snprintf(val, sizeof(val), "%s %.2f W", dir, powerMw / 1000.0);
-                DrawLabeledValue(win, y + lines, x0, maxW, "Power:", val);
+                DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.power"), val);
                 lines++;
             }
         }
@@ -1516,7 +1541,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
                 snprintf(w, sizeof(w), "%.0f W", data.chargerWatts);
                 name = w;
             }
-            DrawLabeledValue(win, y + lines, x0, maxW, "Charger:", name);
+            DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.charger"), name);
             lines++;
             if (data.chargerVoltageMv > 0 || data.chargerCurrentMa > 0) {
                 char val[64];
@@ -1524,7 +1549,7 @@ int TuiApp::DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
                          data.chargerWatts,
                          data.chargerVoltageMv / 1000.0,
                          data.chargerCurrentMa / 1000.0);
-                DrawLabeledValue(win, y + lines, x0, maxW, "Output:", val);
+                DrawLabeledValue(win, y + lines, x0, maxW, Tr("power.output"), val);
                 lines++;
             }
         }
@@ -1542,7 +1567,7 @@ int TuiApp::DrawAccelPanel(WINDOW* win, const TuiData& data, int y, int x0, int 
                      data.motionHb.valid || data.deviceMotion.valid;
     if (!hasSensor) return 0;
 
-    DrawPanelTitle(win, y, x0, maxW, "Sensors", IsPanelFocused(PanelId::Accel));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.sensors"), IsPanelFocused(PanelId::Accel));
     int lines = 1;
 
     // ALS (ambient light sensor) — lux + raw RGBC channels
@@ -1620,7 +1645,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // 27 = name(6 minimum) + pid(6) + mem(4) + cpu(6) + the five separators
     // and offsets. Below that the fixed cells alone overflow the panel, so
     // hide the list instead of writing past its right edge.
-    if (maxW < 27 || data.topProcesses.empty()) {
+    if (maxW < 27) {
         procListY_ = -1;   // no list this frame — mouse hits nothing
         procListCount_ = 0;
         procBarX_ = -1;
@@ -1629,8 +1654,16 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
 
     // Focused strip (bold) while a process selection exists — the panel is
     // then the active surface; reverse keeps it theme- and NO_COLOR-proof.
-    DrawPanelTitle(win, y, x0, maxW, "Processes", IsPanelFocused(PanelId::Process));
+    DrawPanelTitle(win, y, x0, maxW, Tr("panel.processes"), IsPanelFocused(PanelId::Process));
     int lines = 1;
+    if (data.topProcesses.empty()) {
+        procListY_ = -1;
+        procListCount_ = 0;
+        procBarX_ = -1;
+        mvwprintw(win, y + lines, x0 + 2, "%s",
+                  utf8_truncate(Tr("process.none"), maxW - 4).c_str());
+        return lines + 1;
+    }
 
     // Cache the list geometry for the mouse shim (MapMouseEvent). The header
     // row is not clickable, so rows start one line below it.
@@ -1666,14 +1699,16 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // Column header. Without it the PID, memory, CPU% and context numbers are
     // unlabeled. Dim label styling, same widths as the data rows.
     {
-        const std::string nameHdr = PadCell("Name", nameW);
+        const std::string nameHdr = PadCell(Tr("proc.hdr_name"), nameW);
+        const std::string pidHdr = PadCell(Tr("proc.hdr_pid"), 6);
+        const std::string memHdr = PadCell(Tr("proc.hdr_mem"), 4);
         char headBuf[512];
-        snprintf(headBuf, sizeof(headBuf), "%s %6s %4s ",
-                 nameHdr.c_str(), "PID", "Mem");
+        snprintf(headBuf, sizeof(headBuf), "%s %s %s ",
+                 nameHdr.c_str(), pidHdr.c_str(), memHdr.c_str());
         std::string tail;
-        if (showState) tail += PadCell("State", 7);
-        if (showThr)   { tail += " "; tail += PadCell("Threads", 7); }
-        if (showCpuT)  { tail += " "; tail += PadCell("CPU Time", 8); }
+        if (showState) tail += PadCell(Tr("proc.hdr_state"), 7);
+        if (showThr)   { tail += " "; tail += PadCell(Tr("proc.hdr_threads"), 7); }
+        if (showCpuT)  { tail += " "; tail += PadCell(Tr("proc.hdr_cpu_time"), 8); }
 
         wattron(win, A_DIM);
         mvwprintw(win, y + lines, x0 + 2, "%s", headBuf);
@@ -1800,9 +1835,9 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         // selected row flips to plain reverse (no per-cell color) so the
         // highlight stays unambiguous.
         const int cpuColor = HighIsWorsePair(p.cpuPercent, kProcCpuWarn, kProcCpuCrit);
-        if (cpuColor >= 0 && !selected) wattron(win, COLOR_PAIR(cpuColor));
+        if (cpuColor >= 0 && !selected) wattron(win, SeverityAttr(cpuColor));
         mvwprintw(win, y + lines, cpuCol, "%5.1f%%", p.cpuPercent);
-        if (cpuColor >= 0 && !selected) wattroff(win, COLOR_PAIR(cpuColor));
+        if (cpuColor >= 0 && !selected) wattroff(win, SeverityAttr(cpuColor));
 
         // Fill the one-column gaps between PID, Mem, CPU% and the context
         // columns. Unwritten cells sit outside the reverse run, which cut
@@ -2182,9 +2217,9 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
         else if (lvl == "DEBUG" || lvl == "TRACE") color = 6;
 
         std::string disp = utf8_truncate(entry, cols - 3);
-        if (color >= 0) wattron(stdscr, COLOR_PAIR(color));
+        if (color >= 0) wattron(stdscr, SeverityAttr(color));
         mvwprintw(stdscr, 2 + r, 1, "%s", disp.c_str());
-        if (color >= 0) wattroff(stdscr, COLOR_PAIR(color));
+        if (color >= 0) wattroff(stdscr, SeverityAttr(color));
     }
 }
 
@@ -2241,6 +2276,7 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
     dash.push_back({"Space / Enter", Tr("help.cpu_details")});
     dash.push_back({upArrow_ + " / " + downArrow_, Tr("help.select_row")});
     dash.push_back({"c", Tr("help.conn_list")});
+    dash.push_back({"Mouse", Tr("help.mouse")});
 
     if (caps_.inlineLogPage) {
         logpage.push_back({upArrow_ + " / " + downArrow_, Tr("help.scroll_line")});
@@ -2354,9 +2390,11 @@ void TuiApp::RenderConnectionsList(int rows, int cols, int ch) {
         color = err ? 4 : (connecting ? 3 : 2);
         pushStr = Tr("push.prefix") + data.serverStatus + Tr("push.last") + age + Tr("push.last_close");
     }
-    if (color >= 0) wattron(stdscr, COLOR_PAIR(color));
+    const chtype statusAttr = color >= 0
+        ? (color == 4 ? SeverityAttr(color) : COLOR_PAIR(color)) : 0;
+    if (color >= 0) wattron(stdscr, statusAttr);
     mvwprintw(stdscr, y, x0 + 2, "%s", utf8_truncate(pushStr, W - 4).c_str());
-    if (color >= 0) wattroff(stdscr, COLOR_PAIR(color));
+    if (color >= 0) wattroff(stdscr, statusAttr);
 
     mvwprintw(stdscr, y0 + H - 2, x0 + 2, " %s ",
               utf8_truncate(Tr("conn.close"), W - 6).c_str());
@@ -2536,9 +2574,9 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
             const int nFill = static_cast<int>(pct * barW / 100.0);
             const int sev = HighIsWorsePair(pct, kUsageWarn, kUsageCrit);
             int bx = barX;
-            if (sev >= 0) wattron(stdscr, COLOR_PAIR(sev));
+            if (sev >= 0) wattron(stdscr, SeverityAttr(sev));
             for (int k = 0; k < nFill; ++k) mvwaddstr(stdscr, ty, bx++, barFill_.c_str());
-            if (sev >= 0) wattroff(stdscr, COLOR_PAIR(sev));
+            if (sev >= 0) wattroff(stdscr, SeverityAttr(sev));
             wattron(stdscr, A_DIM);
             for (; bx < barX + barW; ++bx) mvwaddstr(stdscr, ty, bx, barTrack_.c_str());
             wattroff(stdscr, A_DIM);
@@ -2809,7 +2847,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         for (char l : pd.driveLetters) letterDisk[l] = pd.index;
 
     if (!data.disks.empty()) {
-        section("Volumes");
+        section(Tr("panel.volumes"));
         for (const auto& d : data.disks) {
             if (y + 1 >= bottom) break;
             const double upct =
@@ -2836,9 +2874,9 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             const int nFill = static_cast<int>(p * barW / 100.0);
             const int sev = HighIsWorsePair(p, kUsageWarn, kUsageCrit);
             int bx = x0 + 3;
-            if (sev >= 0) wattron(stdscr, COLOR_PAIR(sev));
+            if (sev >= 0) wattron(stdscr, SeverityAttr(sev));
             for (int k = 0; k < nFill; ++k) mvwaddstr(stdscr, y, bx++, barFill_.c_str());
-            if (sev >= 0) wattroff(stdscr, COLOR_PAIR(sev));
+            if (sev >= 0) wattroff(stdscr, SeverityAttr(sev));
             wattron(stdscr, A_DIM);
             for (; bx < x0 + 3 + barW; ++bx) mvwaddstr(stdscr, y, bx, barTrack_.c_str());
             mvwprintw(stdscr, y, x0 + 3 + barW + 2, "%s",
@@ -2850,7 +2888,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     }
 
     if (!data.physicalDisks.empty()) {
-        section("Physical disks");
+        section(Tr("panel.physical_disks"));
         for (size_t di = 0; di < data.physicalDisks.size(); ++di) {
             const auto& pd = data.physicalDisks[di];
             if (y + 1 >= bottom) break;
@@ -2887,9 +2925,9 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             const int hc = pd.smartSupported
                 ? LowIsWorsePair(static_cast<int>(pd.healthPct), kHealthWarn, kHealthCrit)
                 : -1;
-            if (hc >= 0) wattron(stdscr, COLOR_PAIR(hc));
+            if (hc >= 0) wattron(stdscr, SeverityAttr(hc));
             mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(stats, W - 6).c_str());
-            if (hc >= 0) wattroff(stdscr, COLOR_PAIR(hc));
+            if (hc >= 0) wattroff(stdscr, SeverityAttr(hc));
 
             std::string meta;
             if (!pd.serial.empty()) meta += "Serial " + pd.serial;
@@ -2974,7 +3012,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             if (data.diskHistory[static_cast<size_t>(k)].len >= 2) { anyHistory = true; break; }
         }
         if (anyHistory) {
-            section("Throughput");
+            section(Tr("panel.throughput"));
             // Per column: the disk name, then two charts of header + rows +
             // time axis.
             const int chartRows = (bottom - y - 1 - 4) / 2;
@@ -3068,9 +3106,9 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
         const char* thLabel = (data.thermalState < 3) ? thLabels[data.thermalState]
                                                       : "Unknown";
         const int thPair = (data.thermalState >= 2) ? 4 : 3;
-        wattron(stdscr, COLOR_PAIR(thPair));
+        wattron(stdscr, SeverityAttr(thPair));
         emit(std::string("Thermal: ") + thLabel);
-        wattroff(stdscr, COLOR_PAIR(thPair));
+        wattroff(stdscr, SeverityAttr(thPair));
     }
 
 #if defined(TCMT_LINUX)
@@ -3125,9 +3163,9 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
                 const int nFill = pct * barW / 100;
                 const int col = LowIsWorsePair(pct, kBattWarn, kBattCrit);
                 int bx = barX;
-                if (col >= 0) wattron(stdscr, COLOR_PAIR(col));
+                if (col >= 0) wattron(stdscr, SeverityAttr(col));
                 for (int k = 0; k < nFill; ++k) mvwaddstr(stdscr, y, bx++, barFill_.c_str());
-                if (col >= 0) wattroff(stdscr, COLOR_PAIR(col));
+                if (col >= 0) wattroff(stdscr, SeverityAttr(col));
                 wattron(stdscr, A_DIM);
                 for (; bx < barX + barW; ++bx) mvwaddstr(stdscr, y, bx, barTrack_.c_str());
                 wattroff(stdscr, A_DIM);
@@ -3160,9 +3198,9 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
             snprintf(buf, sizeof(buf), "Health: %d%%   Cycles: %d",
                      hp, data.batteryCycleCount);
             const int hc = LowIsWorsePair(hp, kHealthWarn, kHealthCrit);
-            if (hc >= 0) wattron(stdscr, COLOR_PAIR(hc));
+            if (hc >= 0) wattron(stdscr, SeverityAttr(hc));
             emit(buf);
-            if (hc >= 0) wattroff(stdscr, COLOR_PAIR(hc));
+            if (hc >= 0) wattroff(stdscr, SeverityAttr(hc));
         }
 
         if (data.batteryDesignCapacity > 0 || data.batteryMaxCapacity > 0) {
@@ -3259,21 +3297,12 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     {
         snprintf(buf, sizeof(buf), "%s: %.1f%%", Tr("process.cpu"), p.cpuPercent);
         const int pair = HighIsWorsePair(p.cpuPercent, kProcCpuWarn, kProcCpuCrit);
-        if (pair >= 0) wattron(stdscr, COLOR_PAIR(pair));
+        if (pair >= 0) wattron(stdscr, SeverityAttr(pair));
         emit(buf);
-        if (pair >= 0) wattroff(stdscr, COLOR_PAIR(pair));
+        if (pair >= 0) wattroff(stdscr, SeverityAttr(pair));
     }
 
-    {
-        // Full precision here, unlike the 4-column dashboard cell: this page
-        // exists to show what the row had to round away.
-        const double mib = static_cast<double>(p.memoryBytes) / (1024.0 * 1024.0);
-        if (mib >= 1024.0)
-            snprintf(buf, sizeof(buf), "%s: %.2f GB", Tr("process.memory"), mib / 1024.0);
-        else
-            snprintf(buf, sizeof(buf), "%s: %.1f MB", Tr("process.memory"), mib);
-        emit(buf);
-    }
+    emit(std::string(Tr("process.memory")) + ": " + FormatSize(p.memoryBytes));
 
     if (p.threads >= 0) {
         snprintf(buf, sizeof(buf), "%s: %d", Tr("process.threads"), p.threads);
@@ -3489,8 +3518,10 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     };
     char buf[192];
 
-    if (!data.adapters.empty()) {
-        section("Adapters");
+    if (data.adapters.empty()) {
+        emitDim(Tr("net.none"));
+    } else {
+        section(Tr("panel.adapters"));
         for (size_t ai = 0; ai < data.adapters.size(); ++ai) {
             const auto& a = data.adapters[ai];
             if (y + 1 >= bottom) break;
@@ -3510,7 +3541,7 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     }
 
     if (data.dlHistoryLen >= 2) {
-        section("Traffic");
+        section(Tr("panel.traffic"));
         // Two stacked charts share the height left after reserving room for
         // the WiFi/Bluetooth sections below; the cap keeps a tall terminal
         // from turning this into a full-screen graph.
@@ -3650,7 +3681,7 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     }
 
     if (data.hasBluetooth) {
-        section("Bluetooth");
+        section(Tr("panel.bluetooth"));
         char btBuf[64];
         if (data.btPowerOn) snprintf(btBuf, sizeof(btBuf), Tr("bt.on"), data.btDeviceCount);
         else snprintf(btBuf, sizeof(btBuf), "%s", Tr("bt.off"));
@@ -3692,8 +3723,8 @@ void TuiApp::RenderLoadingScreen(int rows, int cols, int done, int total) {
     const int pct = total > 0 ? done * 100 / total : 100;
 
     const char* title = "TCMT Monitor";
-    char label[48];
-    snprintf(label, sizeof(label), "LOADING %d%%", pct);
+    char label[64];
+    snprintf(label, sizeof(label), "LOADING %d%%  %d/%d", pct, done, total);
 
     int y = rows / 2 - 3;
     if (y < 1) y = 1;
@@ -3715,10 +3746,21 @@ void TuiApp::RenderLoadingScreen(int rows, int cols, int done, int total) {
     for (; bx < barX + barW; ++bx) mvwaddstr(stdscr, y + 3, bx, barTrack_.c_str());
     wattroff(stdscr, A_DIM);
 
-    const char* hint = "Q:Quit";
+    // The percentage only moves when a sampler completes, which happens on
+    // the sampling cadence. A marker sweeping the track shows that the
+    // process is alive between those steps.
+    static const auto loadStart = std::chrono::steady_clock::now();
+    const int64_t elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - loadStart).count();
+    const int marker = barX + static_cast<int>((elapsedMs / 120) % barW);
+    wattron(stdscr, A_REVERSE);
+    mvwaddch(stdscr, y + 3, marker, ' ');
+    wattroff(stdscr, A_REVERSE);
+
+    const std::string hint = Tr("hint.quit");
     wattron(stdscr, A_DIM);
-    mvwprintw(stdscr, y + 5, (std::max)(1, (cols - static_cast<int>(std::strlen(hint))) / 2),
-              "%s", hint);
+    mvwprintw(stdscr, y + 5,
+              (std::max)(1, (cols - utf8_display_width(hint)) / 2), "%s", hint.c_str());
     wattroff(stdscr, A_DIM);
 
     // Never park the cursor on the bottom-right corner (see the dashboard
@@ -3755,7 +3797,7 @@ void TuiApp::CyclePanelFocus(int dir) {
 //   click a panel             -> focus it (dashboard only)
 //   click a process row       -> focus the list and select that row
 //   click the Connections row -> 'c' (client list)
-//   wheel                     -> ignored (see below)
+//   wheel                     -> move the process selection / scroll the log
 // Clicking is gated on the dashboard being the visible surface: on any page the
 // list geometry below is left over from the last dashboard frame, and acting on
 // it moved the dashboard selection from behind the page the user was reading.
@@ -3798,6 +3840,50 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
 #endif
 
     const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ && !connListPage_;
+
+#if defined(BUTTON4_PRESSED) && defined(BUTTON5_PRESSED)
+    // Wheel. Coalesce every queued notch into one move first: a fast gesture
+    // can queue dozens of reports, and replaying them one per frame made the
+    // list chase the scroll for seconds after the user stopped.
+    if (mev.bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED)) {
+        int steps = (mev.bstate & BUTTON4_PRESSED) ? -1 : 1;
+        for (;;) {
+            const int nx = getch();
+            if (nx == ERR) break;
+            if (nx == KEY_MOUSE) {
+                MEVENT m2;
+                if (getmouse(&m2) == OK &&
+                    (m2.bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED))) {
+                    steps += (m2.bstate & BUTTON4_PRESSED) ? -1 : 1;
+                    continue;
+                }
+                ungetmouse(&m2);
+                break;
+            }
+            ungetch(nx);
+            break;
+        }
+        if (dashboardActive && procListY_ >= 0) {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            const int n = static_cast<int>(data_.topProcesses.size());
+            if (n > 0) {
+                int idx = -1;
+                for (int i = 0; i < n; ++i) {
+                    if (data_.topProcesses[i].pid == selPid_) { idx = i; break; }
+                }
+                if (idx < 0) idx = (steps > 0) ? 0 : n - 1;
+                else idx = (std::max)(0, (std::min)(n - 1, idx + steps));
+                selPid_ = data_.topProcesses[idx].pid;
+            }
+        } else if (logPage_) {
+            logScrollOffset_ -= steps;
+            if (logScrollOffset_ < 0) logScrollOffset_ = 0;
+            logFollow_ = (logScrollOffset_ == 0);
+        }
+        return ERR;
+    }
+#endif
+
     if (dashboardActive &&
         (mev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
         // Any click inside a panel drawn last frame focuses it. The list
@@ -3857,10 +3943,6 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         }
         return ERR;
     }
-    // Wheel is deliberately unmapped: forwarding it as KEY_UP/KEY_DOWN made
-    // the process selection chase a backlog of queued events, so the list
-    // visibly lagged behind the gesture. Keyboard arrows are the only way to
-    // move the selection.
 #else
     (void)rows;
     (void)cols;
@@ -4319,11 +4401,25 @@ void TuiApp::Run() {
 
         erase();
 
+        // Column split. The right column holds Temps (up to four label + value
+        // pairs per row), the network charts and the disk list; at 100 columns
+        // an even split gave it 48 cells and temperatures paged early. Give
+        // the right column a little more room until the terminal is wide
+        // enough that both columns stop competing, then hand the extra width
+        // back to the process names on the left.
         int lx = 1;
-        int rx = cols / 2 + 1;
-        int divCol = cols / 2;
-        int leftW = rx - lx - 1;
-        int rightW = cols - rx - 1;
+        int innerW = cols - 3;   // borders plus the divider column
+        int leftW, rightW;
+        if (cols < 100) {
+            rightW = (innerW + 1) / 2;
+        } else if (cols < 140) {
+            rightW = innerW * 52 / 100;
+        } else {
+            rightW = innerW * 45 / 100;
+        }
+        leftW = innerW - rightW;
+        int divCol = leftW + 1;
+        int rx = leftW + 2;
 
         // === Draw structural lines FIRST ===
         // Top border
@@ -4405,7 +4501,9 @@ void TuiApp::Run() {
         if (!data.updateStatus.empty()) {
             const int color = data.updateState == 6 ? 4
                 : (data.updateState == 5 ? 2 : 3);
-            wattron(stdscr, COLOR_PAIR(color) | A_BOLD);
+            const chtype bannerAttr = color == 4 ? SeverityAttr(color)
+                                                 : (COLOR_PAIR(color) | A_BOLD);
+            wattron(stdscr, bannerAttr);
             std::string banner = " " + data.updateStatus + " ";
             const int rightReserve = hintRow1 ? hintW + 1 : 0;
             const int zoneL = row1Left + 1;
@@ -4420,7 +4518,7 @@ void TuiApp::Run() {
                 mvwprintw(stdscr, 1, bx, "%s",
                           utf8_truncate(banner, zoneR - bx + 1).c_str());
             }
-            wattroff(stdscr, COLOR_PAIR(color) | A_BOLD);
+            wattroff(stdscr, bannerAttr);
         }
 
         // === Left panels (CPU + GPU + Memory + processes) ===
@@ -4483,13 +4581,19 @@ void TuiApp::Run() {
         if (ly > maxY) ly = maxY;
 
         // === Right panels (storage / network / thermal) ===
+        // A 120x40 terminal is tall enough for the full left column (and a
+        // long process list) but not for ANE + Disks + Network + WiFi/BT
+        // before Temps and Power. Treat the right column as short there too:
+        // thermal and power rank first, ANE (a usage duplicate) is dropped,
+        // and the informational panels fill whatever rows remain.
+        const bool shortRight = (rows < 46);
         int ry = 2;
 #if defined(TCMT_MACOS) && defined(__aarch64__)
         // ANE sits at the top of the right column in full mode, mirroring the
         // CPU/GPU usage bars on the left. No detail view, so it is not
         // focusable. Compact mode drops it: it is a usage duplicate, and the
         // two rows it takes are the rows Temps and Power need.
-        if (!compact && ry < maxY) {
+        if (!compact && !shortRight && ry < maxY) {
             const int h = DrawAnePanel(stdscr, data, ry, rx, rightW);
             if (h > 0) ry += h + 1;
         }
@@ -4497,7 +4601,7 @@ void TuiApp::Run() {
         // Compact mode leads with Temps and Power. They carry the thermal and
         // power verdict and used to be the first panels to fall off an 80x24
         // screen, because they came after Disks/Network/WiFi.
-        if (compact) {
+        if (compact || shortRight) {
             if (ry < maxY) {
                 int h = DrawTempPanel(stdscr, data, ry, rx, rightW);
                 RegisterPanel(PanelId::Temp, ry, rx, rightW, h);
@@ -4527,12 +4631,12 @@ void TuiApp::Run() {
             }
             // Full mode: Temps and Power rank above the informational extras,
             // so on a short terminal it is Displays/Accel/TPM that drop.
-            if (!compact && ry < maxY) {
+            if (!compact && !shortRight && ry < maxY) {
                 h = DrawTempPanel(stdscr, data, ry, rx, rightW);
                 RegisterPanel(PanelId::Temp, ry, rx, rightW, h);
                 ry += h;
             }
-            if (!compact && ry < maxY) {
+            if (!compact && !shortRight && ry < maxY) {
                 h = DrawPowerPanel(stdscr, data, ry, rx, rightW);
                 RegisterPanel(PanelId::Power, ry, rx, rightW, h);
                 ry += h;
@@ -4591,25 +4695,25 @@ void TuiApp::Run() {
                 uint64_t days = data.uptimeSeconds / 86400;
                 uint64_t hours = (data.uptimeSeconds % 86400) / 3600;
                 uint64_t mins = (data.uptimeSeconds % 3600) / 60;
-                sysStr += "Uptime: ";
+                sysStr += Tr("band.uptime");
                 if (days > 0) sysStr += std::to_string(days) + "d ";
                 sysStr += std::to_string(hours) + "h " + std::to_string(mins) + "m";
             }
             if (data.loadAvg1 > 0) {
                 char buf[64];
-                snprintf(buf, sizeof(buf), "   Load: %.2f %.2f %.2f",
-                         data.loadAvg1, data.loadAvg5, data.loadAvg15);
+                snprintf(buf, sizeof(buf), "%s%.2f %.2f %.2f",
+                         Tr("band.load"), data.loadAvg1, data.loadAvg5, data.loadAvg15);
                 sysStr += buf;
             }
             if (data.processCount > 0) {
-                sysStr += "   Procs: " + std::to_string(data.processCount);
+                sysStr += Tr("band.procs") + std::to_string(data.processCount);
             }
             if (!data.loginUser.empty()) {
-                sysStr += "   User: " + data.loginUser;
+                sysStr += Tr("band.user") + data.loginUser;
                 if (data.elevatedViaSudo) sysStr += " (sudo)";
             }
             if (!consoleMode_.empty()) {
-                sysStr += "   Mode: " + consoleMode_;
+                sysStr += Tr("band.mode") + consoleMode_;
             }
             const int verdictW = DrawVerdict(stdscr, data, rows - 4, 2);
             const int statusX = (verdictW > 0) ? (2 + verdictW + 3) : 2;
@@ -4651,6 +4755,8 @@ void TuiApp::Run() {
                 color = 4;
                 pushStr = Tr("push.blocked");
             } else {
+                // The band only needs the state and how fresh it is. Device id
+                // and confirmation counts live in the Connections detail page.
                 std::string age = Tr("push.never");
                 if (data.lastPushMs > 0) {
                     int64_t sec = std::chrono::duration_cast<std::chrono::seconds>(
@@ -4658,44 +4764,49 @@ void TuiApp::Run() {
                         - data.lastPushMs / 1000;
                     age = std::to_string((std::max)(int64_t(0), sec)) + Tr("push.ago");
                 }
-                // "connecting..." / "uploading (dev_xxx)" / "error: ...".
                 const bool err = data.serverStatus.rfind("error", 0) == 0;
                 const bool connecting = data.serverStatus.rfind("connecting", 0) == 0;
                 color = err ? 4 : (connecting ? 3 : 2);
-                pushStr = Tr("push.prefix") + data.serverStatus + Tr("push.last") + age + Tr("push.last_close");
+                pushStr = std::string(Tr("push.prefix")) +
+                          Tr(err ? "push.error" : (connecting ? "push.connecting" : "push.ok")) +
+                          Tr("push.last") + age + Tr("push.last_close");
             }
             if (!pushStr.empty()) line += "   " + pushStr;
-            line += "   [c=list]";   // 'c' expands this chip into the client list
+            line += Tr("band.list");   // 'c' expands this chip into the client list
             // The whole row is clickable (opens the client list), so any
             // pointer position on it bolds the chip.
             const chtype connHov = (g_hoverY == rows - 3) ? A_BOLD : 0;
+            const std::string connChip = Tr("band.connections");
             wattron(stdscr, A_REVERSE | connHov);
-            mvwprintw(stdscr, rows - 3, 1, " Connections ");
+            mvwprintw(stdscr, rows - 3, 1, "%s", connChip.c_str());
             wattroff(stdscr, A_REVERSE | connHov);
-            const int availW = (cols > 17) ? (cols - 17) : 1;
-            if (color >= 0) wattron(stdscr, COLOR_PAIR(color));
-            mvwprintw(stdscr, rows - 3, 16, "%s",
+            const int chipEnd = 1 + utf8_display_width(connChip);
+            const int availW = (cols > chipEnd + 1) ? (cols - chipEnd - 1) : 1;
+            if (color >= 0) wattron(stdscr, SeverityAttr(color));
+            mvwprintw(stdscr, rows - 3, chipEnd, "%s",
                       TrimRight(line, availW).c_str());
-            if (color >= 0) wattroff(stdscr, COLOR_PAIR(color));
+            if (color >= 0) wattroff(stdscr, SeverityAttr(color));
         }
 
         // Row rows-2: [System] OS · battery (battery keeps its severity color).
+        const std::string sysChip = Tr("band.system");
+        const int sysEnd = 1 + utf8_display_width(sysChip);
         wattron(stdscr, A_REVERSE);
-        mvwprintw(stdscr, rows - 2, 1, " System ");
+        mvwprintw(stdscr, rows - 2, 1, "%s", sysChip.c_str());
         wattroff(stdscr, A_REVERSE);
         if (!data.osVersion.empty()) {
-            const std::string os = TrimRight(data.osVersion, (cols > 46) ? cols - 42 : 12);
-            mvwprintw(stdscr, rows - 2, 10, "%s", os.c_str());
+            const std::string os = TrimRight(data.osVersion, (cols > sysEnd + 30) ? cols - sysEnd - 26 : 12);
+            mvwprintw(stdscr, rows - 2, sysEnd, "%s", os.c_str());
         } else {
-            mvwprintw(stdscr, rows - 2, 10, "%s",
-                      utf8_truncate(Tr("sys.unknown_os"), cols - 12).c_str());
+            mvwprintw(stdscr, rows - 2, sysEnd, "%s",
+                      utf8_truncate(Tr("sys.unknown_os"), cols - sysEnd - 2).c_str());
         }
         if (data.batteryPercent >= 0 && data.batteryPercent <= 100) {
             auto batStr = (data.acOnline ? "AC" : "BAT") + std::string(" ") + std::to_string(data.batteryPercent) + "%";
             const int color = LowIsWorsePair(data.batteryPercent, kBattWarn, kBattCrit);
-            if (color >= 0) wattron(stdscr, COLOR_PAIR(color));
+            if (color >= 0) wattron(stdscr, SeverityAttr(color));
             mvwprintw(stdscr, rows - 2, cols - static_cast<int>(batStr.size()) - 2, "%s", batStr.c_str());
-            if (color >= 0) wattroff(stdscr, COLOR_PAIR(color));
+            if (color >= 0) wattroff(stdscr, SeverityAttr(color));
         }
 
         // Bottom border — repainted last so panel overflow can never leave

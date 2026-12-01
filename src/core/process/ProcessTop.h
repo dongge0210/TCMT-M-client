@@ -64,4 +64,12 @@ private:
     std::chrono::steady_clock::time_point prevTime_{};
     bool firstSample_ = true;
     double timebase_ = 0.0;  // mach_timebase conversion factor
+
+    // Row order is held for ten seconds at a time. The sampler refreshes every
+    // three seconds and memory ranks shuffle constantly; re-sorting on every
+    // refresh moved rows under the pointer and made a click land on whichever
+    // process had just taken the row. New processes join at the end and the
+    // whole list is re-ranked when the hold expires.
+    std::vector<pid_t> order_;
+    std::chrono::steady_clock::time_point lastSort_{};
 };

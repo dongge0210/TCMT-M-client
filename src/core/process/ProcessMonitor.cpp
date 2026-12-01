@@ -264,7 +264,55 @@ void ProcessMonitor::Refresh() {
     const size_t kTop = 128;
     if (collected.size() > kTop) collected.resize(kTop);
 
-    entries_ = std::move(collected);
+    // Hold the row order for ten seconds. The panel polls every three seconds
+    // and memory ranks shuffle constantly; re-sorting each poll moved rows
+    // under the pointer. New processes join at the end.
+    {
+        std::unordered_map<unsigned long, size_t> rank;
+        rank.reserve(collected.size() * 2);
+        for (size_t i = 0; i < collected.size(); ++i)
+            rank[static_cast<unsigned long>(collected[i].pid)] = i;
+
+        const bool resort = order_.empty() ||
+            std::chrono::duration_cast<std::chrono::seconds>(now - lastSort_) >=
+                std::chrono::seconds(10);
+        if (resort) {
+            order_.clear();
+            order_.reserve(collected.size());
+            for (const auto& e : collected) order_.push_back(e.pid);
+            lastSort_ = now;
+        } else {
+            std::vector<int> kept;
+            std::unordered_map<int, bool> seen;
+            kept.reserve(order_.size());
+            for (int pid : order_) {
+                if (rank.find(static_cast<unsigned long>(pid)) != rank.end() && !seen[pid]) {
+                    seen[pid] = true;
+                    kept.push_back(pid);
+                }
+            }
+            for (const auto& e : collected) {
+                if (kept.size() >= collected.size()) break;
+                if (!seen[e.pid]) {
+                    seen[e.pid] = true;
+                    kept.push_back(e.pid);
+                }
+            }
+            order_ = std::move(kept);
+        }
+
+        std::vector<ProcessTopEntry> ordered;
+        ordered.reserve(order_.size());
+        std::unordered_map<int, bool> emitted;
+        for (int pid : order_) {
+            auto it = rank.find(static_cast<unsigned long>(pid));
+            if (it != rank.end() && !emitted[pid]) {
+                emitted[pid] = true;
+                ordered.push_back(collected[it->second]);
+            }
+        }
+        entries_ = std::move(ordered);
+    }
     firstSample_ = false;
 }
 

@@ -137,9 +137,53 @@ void ProcessTop::Refresh() {
     prevTime_ = now;
     firstSample_ = false;
 
+    // Hold the row order for ten seconds. The list refreshes every three
+    // seconds and memory ranks shuffle on their own; re-sorting each time moved
+    // rows under the cursor. New PIDs join at the end, and the list re-ranks
+    // once the hold expires.
+    std::vector<int> orderIdx;
+    {
+        std::unordered_map<pid_t, int> rank;
+        rank.reserve(static_cast<size_t>(topN) * 2);
+        for (int i = 0; i < topN; i++) rank[byMem[i].first] = i;
+
+        const bool resort = order_.empty() ||
+            std::chrono::duration_cast<std::chrono::seconds>(now - lastSort_) >=
+                std::chrono::seconds(10);
+        if (resort) {
+            order_.clear();
+            for (int i = 0; i < topN; i++) order_.push_back(byMem[i].first);
+            lastSort_ = now;
+        } else {
+            std::vector<pid_t> kept;
+            std::unordered_map<pid_t, bool> seen;
+            kept.reserve(order_.size());
+            for (pid_t pid : order_) {
+                auto it = rank.find(pid);
+                if (it != rank.end() && !seen[pid]) {
+                    seen[pid] = true;
+                    kept.push_back(pid);
+                }
+            }
+            for (int i = 0; i < topN && static_cast<int>(kept.size()) < topN; i++) {
+                const pid_t pid = byMem[i].first;
+                if (!seen[pid]) {
+                    seen[pid] = true;
+                    kept.push_back(pid);
+                }
+            }
+            order_ = std::move(kept);
+        }
+        orderIdx.reserve(order_.size());
+        for (pid_t pid : order_) {
+            auto it = rank.find(pid);
+            if (it != rank.end()) orderIdx.push_back(it->second);
+        }
+    }
+
     // Build result
     entries_.clear();
-    for (int i = 0; i < topN; i++) {
+    for (int i : orderIdx) {
         pid_t pid = byMem[i].first;
         ProcessTopEntry e;
         e.pid = pid;
