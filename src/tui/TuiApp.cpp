@@ -2955,6 +2955,9 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
         }
     }
 
+    // Keep one empty row above the footer even when the content ran long;
+    // a process row touching "Esc / 空格关闭" reads as a single block.
+    mvwhline(stdscr, y0 + H - 3, x0 + 1, ' ', W - 2);
     mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
               utf8_truncate(Tr("details.close"), W - 6).c_str());
 }
