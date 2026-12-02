@@ -3085,7 +3085,71 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     for (const auto& pd : data.physicalDisks)
         for (char l : pd.driveLetters) letterDisk[l] = pd.index;
 
+    // Capacity history: one chart per volume. On a wide terminal it becomes a
+    // right-hand column beside the volume list so the page does not spend its
+    // width on two short stacks; on a narrow one it falls back under the list.
+    const int nVol = (std::min)(3, static_cast<int>(data.disks.size()));
+    bool capReady = !data.disks.empty() && uiOptions_.charts &&
+                    data.diskUsageHistory.size() >= data.disks.size();
+    if (capReady) {
+        bool anyHistory = false;
+        for (int k = 0; k < nVol; ++k) {
+            if (data.diskUsageHistory[static_cast<size_t>(k)].len >= 2) {
+                anyHistory = true;
+                break;
+            }
+        }
+        capReady = anyHistory;
+    }
+    // Reserve the whole ring so the column edge does not move while the
+    // history fills up.
+    const int capPerCol = (std::max)(20, (std::min)(
+        (W - 6) / (std::max)(1, nVol), TuiData::NET_HISTORY_MAX + 6));
+    const int capW = capPerCol * nVol;
+    const int rightCapX = (std::max)(x0 + 3, x0 + W - 3 - capW);
+    const bool capSide = capReady && rightCapX - (x0 + 3) >= 44 && capW <= W - 60;
+    // Side by side uses the right edge; the narrow fallback sits under the
+    // volume list on the left instead of leaving a hole between them.
+    const int capX = capSide ? rightCapX : x0 + 3;
+    const int volW = capSide ? capX - (x0 + 3) - 2 : W - 6;
+
+    const double colSec =
+        (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+    auto drawCapacity = [&](int top) {
+        if (top + 3 >= bottom) return top;
+        wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
+        mvwprintw(stdscr, top, capX, "%s", Tr("disk.usage"));
+        wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
+        const int labelY = top + 1;
+        const int chartY = top + 2;
+        const int chartRows = (std::min)(4, bottom - chartY - 1);
+        if (chartRows < 2) return labelY;
+        int chartEnd = chartY;
+        for (int k = 0; k < nVol; ++k) {
+            const auto& d = data.disks[static_cast<size_t>(k)];
+            const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
+            const int cx = capX + k * capPerCol;
+            const double pct = d.totalSize > 0
+                ? 100.0 * static_cast<double>(d.usedSpace) /
+                      static_cast<double>(d.totalSize)
+                : 0.0;
+            char label[160];
+            snprintf(label, sizeof(label), "%s%s  %.0f%%",
+                     d.letter ? (std::string(1, d.letter) + ": ").c_str() : "",
+                     (d.label.empty() ? d.mountPoint : d.label).c_str(), pct);
+            mvwprintw(stdscr, labelY, cx, "%s",
+                      utf8_truncate(label, capPerCol - 2).c_str());
+            if (h.len >= 2) {
+                chartEnd = (std::max)(chartEnd,
+                    DrawPercentChart(cx, chartY, capPerCol - 1, chartRows, bottom, h, 6, colSec));
+            }
+        }
+        return chartEnd;
+    };
+
+    int capTop = -1;
     if (!data.disks.empty()) {
+        const int volTop = y;
         section(Tr("panel.volumes"));
         for (const auto& d : data.disks) {
             if (y + 1 >= bottom) break;
@@ -3106,7 +3170,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                 if (it != letterDisk.end())
                     headStr += "   [Disk " + std::to_string(it->second) + "]";
             }
-            mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(headStr, W - 6).c_str());
+            mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(headStr, volW).c_str());
 
             const int barW = 24;
             double p = upct < 0 ? 0 : (upct > 100 ? 100 : upct);
@@ -3119,63 +3183,17 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             wattron(stdscr, A_DIM);
             for (; bx < x0 + 3 + barW; ++bx) mvwaddstr(stdscr, y, bx, barTrack_.c_str());
             mvwprintw(stdscr, y, x0 + 3 + barW + 2, "%s",
-                      utf8_truncate(d.mountPoint, W - 6 - barW - 2).c_str());
+                      utf8_truncate(d.mountPoint, (std::max)(0, volW - barW - 2)).c_str());
             wattroff(stdscr, A_DIM);
             y++;
         }
         if (y < bottom) y++;
+        if (capSide) capTop = volTop;
     }
 
-    // Capacity history: one small chart per volume, side by side. Unlike the
-    // throughput charts at the bottom these belong to the volume list, so the
-    // page keeps them together and only drops them on a very short terminal.
-    if (!data.disks.empty() && uiOptions_.charts &&
-        data.diskUsageHistory.size() >= data.disks.size() &&
-        bottom - y - 3 >= 2) {
-        const int nVol = (std::min)(3, static_cast<int>(data.disks.size()));
-        bool anyHistory = false;
-        for (int k = 0; k < nVol; ++k) {
-            if (data.diskUsageHistory[static_cast<size_t>(k)].len >= 2) {
-                anyHistory = true;
-                break;
-            }
-        }
-        if (anyHistory) {
-            // Reserve the full ring width so the block does not slide left as
-            // the history fills up; the curve grows into its reserved column.
-            const int perCol = (std::max)(20, (std::min)((W - 6) / nVol,
-                                                        TuiData::NET_HISTORY_MAX + 10));
-            const int capX = (std::max)(x0 + 3, x0 + W - 3 - perCol * nVol);
-            wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
-            mvwprintw(stdscr, y++, capX, "%s", Tr("disk.usage"));
-            wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
-            const int labelY = y++;
-            int chartRows = (std::min)(4, bottom - y - 1);
-            const double colSec =
-                (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
-            int chartEnd = y;
-            for (int k = 0; k < nVol; ++k) {
-                const auto& d = data.disks[static_cast<size_t>(k)];
-                const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
-                const int cx = capX + k * perCol;
-                const double pct = d.totalSize > 0
-                    ? 100.0 * static_cast<double>(d.usedSpace) /
-                          static_cast<double>(d.totalSize)
-                    : 0.0;
-                char label[160];
-                snprintf(label, sizeof(label), "%s%s  %.0f%%",
-                         d.letter ? (std::string(1, d.letter) + ": ").c_str() : "",
-                         (d.label.empty() ? d.mountPoint : d.label).c_str(), pct);
-                mvwprintw(stdscr, labelY, cx, "%s",
-                          utf8_truncate(label, perCol - 2).c_str());
-                if (h.len >= 2) {
-                    chartEnd = (std::max)(chartEnd,
-                        DrawPercentChart(cx, y, perCol - 1, chartRows, bottom, h, 6, colSec));
-                }
-            }
-            y = chartEnd;
-            if (y < bottom) y++;
-        }
+    if (capReady) {
+        const int end = drawCapacity(capSide ? capTop : y);
+        y = (std::max)(y, end + 1);
     }
 
     if (!data.physicalDisks.empty()) {
