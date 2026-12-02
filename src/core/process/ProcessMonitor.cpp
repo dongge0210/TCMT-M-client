@@ -159,10 +159,12 @@ std::string ProcessState(const SystemProcessInformationRecord& p) {
 }
 
 // Per-process GPU share from the GPU Engine counters. Each instance is one
-// engine of one process (pid_1234_luid_..._eng_0_engtype_3D), so the values
-// are summed per pid and capped at 100 the way Task Manager reports it.
-// Returns an empty map when the driver exposes no GPU Engine counters; every
-// process then reports zero, which is what the caller's default means.
+// engine of one process (pid_1234_luid_..._eng_0_engtype_3D). Task Manager
+// reports the busiest engine of the process across all GPUs rather than the
+// sum, so several engines running in parallel do not push a light process
+// toward 100%. Returns an empty map when the driver exposes no GPU Engine
+// counters (WDDM 2.0 is required); every process then reports zero, which is
+// what the caller's default means.
 std::unordered_map<unsigned long, double> SampleGpuUsage() {
     static PDH_HQUERY query = nullptr;
     static PDH_HCOUNTER counter = nullptr;
@@ -209,7 +211,12 @@ std::unordered_map<unsigned long, double> SampleGpuUsage() {
         wchar_t* end = nullptr;
         const unsigned long pid = wcstoul(pidTag + 4, &end, 10);
         if (!end || end == pidTag + 4 || pid == 0) continue;
-        usage[pid] += v.doubleValue;
+        const auto it = usage.find(pid);
+        if (it == usage.end()) {
+            usage[pid] = v.doubleValue;
+        } else if (v.doubleValue > it->second) {
+            it->second = v.doubleValue;
+        }
     }
     for (auto& [pid, pct] : usage) {
         if (pct < 0.0) pct = 0.0;
