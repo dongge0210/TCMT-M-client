@@ -3106,12 +3106,13 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     const int capPerCol = (std::max)(20, (std::min)(
         (W - 6) / (std::max)(1, nVol), TuiData::NET_HISTORY_MAX + 6));
     const int capW = capPerCol * nVol;
-    const int rightCapX = (std::max)(x0 + 3, x0 + W - 3 - capW);
-    const bool capSide = capReady && rightCapX - (x0 + 3) >= 44 && capW <= W - 60;
-    // Side by side uses the right edge; the narrow fallback sits under the
-    // volume list on the left instead of leaving a hole between them.
-    const int capX = capSide ? rightCapX : x0 + 3;
-    const int volW = capSide ? capX - (x0 + 3) - 2 : W - 6;
+    // Keep the two columns together: pinning the chart to the right edge
+    // leaves a dead gap on very wide terminals. The volume column is capped
+    // at its natural line width and the chart follows right after it.
+    const int sideVolW = (std::min)(72, W - 6 - capW - 3);
+    const bool capSide = capReady && sideVolW >= 54;
+    const int capX = capSide ? x0 + 3 + sideVolW + 3 : x0 + 3;
+    const int volW = capSide ? sideVolW : W - 6;
 
     const double colSec =
         (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
