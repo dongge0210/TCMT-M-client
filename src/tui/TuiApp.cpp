@@ -3107,9 +3107,30 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         (W - 6) / (std::max)(1, nVol), TuiData::NET_HISTORY_MAX + 6));
     const int capW = capPerCol * nVol;
     // Keep the two columns together: pinning the chart to the right edge
-    // leaves a dead gap on very wide terminals. The volume column is capped
-    // at its natural line width and the chart follows right after it.
-    const int sideVolW = (std::min)(72, W - 6 - capW - 3);
+    // leaves a dead gap on very wide terminals. Measure the widest volume row
+    // and start the chart three columns after it, so the blank between the
+    // columns is a gutter instead of a canyon.
+    int naturalVolW = 0;
+    for (const auto& d : data.disks) {
+        const double upct =
+            d.totalSize > 0 ? 100.0 * d.usedSpace / d.totalSize : 0.0;
+        const std::string label = d.label.empty() ? d.mountPoint : d.label;
+        char head[256];
+        snprintf(head, sizeof(head), "%s   %s   %.0f%%   %s / %s   free %s",
+                 label.c_str(), d.fileSystem.c_str(), upct,
+                 FormatSize(d.usedSpace).c_str(), FormatSize(d.totalSize).c_str(),
+                 FormatSize(d.totalSize > d.usedSpace ? d.totalSize - d.usedSpace : 0).c_str());
+        std::string headStr = head;
+        if (d.letter) {
+            const auto it = letterDisk.find(d.letter);
+            if (it != letterDisk.end())
+                headStr += "   [Disk " + std::to_string(it->second) + "]";
+        }
+        naturalVolW = (std::max)(naturalVolW, utf8_display_width(headStr));
+        naturalVolW = (std::max)(naturalVolW, 26 + utf8_display_width(d.mountPoint));
+    }
+    naturalVolW = (std::min)(72, (std::max)(54, naturalVolW));
+    const int sideVolW = (std::min)(naturalVolW, W - 6 - capW - 3);
     const bool capSide = capReady && sideVolW >= 54;
     const int capX = capSide ? x0 + 3 + sideVolW + 3 : x0 + 3;
     const int volW = capSide ? sideVolW : W - 6;
