@@ -1356,7 +1356,7 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
             const bool available = std::isfinite(tempS);
             // A channel that stops answering is kept in the list as N/A and
             // counts as a warning, so a sensor cannot vanish unnoticed.
-            const int tc = available ? HighIsWorsePair(tempS, kTempWarn, kTempCrit) : 1;
+            const int tc = available ? HighIsWorsePair(tempS, kTempWarn, kTempCrit) : 3;
             if (tc >= 0) wattron(win, SeverityAttr(tc));
             // Labels pad into a fixed field so every temperature value in the
             // column shares one left edge (#6); sensor names are ASCII.
