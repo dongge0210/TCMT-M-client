@@ -45,6 +45,7 @@ static std::unordered_map<pid_t, double> LoadProcessGpu() {
     }
 
     char line[128];
+    double maxPct = 0.0;
     while (std::fgets(line, sizeof(line), f)) {
         int pid = 0;
         double msPerSec = 0.0;
@@ -54,9 +55,15 @@ static std::unordered_map<pid_t, double> LoadProcessGpu() {
         }
         double pct = msPerSec / 10.0;
         if (pct > 100.0) pct = 100.0;
+        if (pct > maxPct) maxPct = pct;
         out[pid] = pct;
     }
     std::fclose(f);
+    // Apple Silicon builds powermetrics with the column present but every
+    // value zero even under load (verified with a Metal compute burn on M2).
+    // Publishing that as "0.0%" claims a measurement nobody made; treat an
+    // all-zero sample as "no source" so the column keeps showing N/A.
+    if (maxPct <= 0.0) out.clear();
     return out;
 }
 
