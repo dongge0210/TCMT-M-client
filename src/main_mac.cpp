@@ -700,7 +700,7 @@ std::string BuildConfigSnapshotJson() {
     j["server.insecure"]     = g_cfg.GetBool("server.insecure", false);
     j["server.intervalSec"]  = g_cfg.GetInt("server.intervalSec", 2);
     j["sampling.intervalMs"] = g_sampleIntervalMs.load();
-    j["ui.language"]         = g_cfg.GetString("ui.language", "zh-Hans");
+    j["ui.language"]         = g_cfg.GetString("ui.language", "en");
     return j.dump();
 }
 

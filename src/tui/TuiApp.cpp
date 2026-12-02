@@ -4243,12 +4243,10 @@ void TuiApp::Run() {
         (std::strstr(curLocale, "UTF-8") != nullptr ||
          std::strstr(curLocale, "utf-8") != nullptr ||
          std::strstr(curLocale, "65001") != nullptr));
-    // i18n: TCMT_LANG > ui.language from config > active locale > en; non-UTF-8 forces en.
-    // I18nSelect only looks at the "zh" prefix, so the saved config value
-    // ("zh-Hans" / "en") rides the same slot as the locale.
-    I18nSelect(std::getenv("TCMT_LANG"),
-               configuredLang_.empty() ? curLocale : configuredLang_.c_str(),
-               utf8Locale);
+    // i18n: TCMT_LANG > ui.language from config > en; non-UTF-8 forces en.
+    // The locale is not a fallback, so an install with no saved choice is
+    // English even on a Chinese system.
+    I18nSelect(std::getenv("TCMT_LANG"), configuredLang_.c_str(), utf8Locale);
     asciiMode_ = (asciiEnv != nullptr && std::strcmp(asciiEnv, "0") != 0) || !utf8Locale;
     Logger::Debug(std::string("TUI: locale=") + (curLocale ? curLocale : "(null)") +
                   " ascii=" + (asciiMode_ ? "1" : "0") +

@@ -12,8 +12,9 @@
 //     Panel titles, metric names, key names, units and short status tokens
 //     (CPU / Use / S / GB/s / stale / FOLLOW / ON / N/A ...) stay English —
 //     they are domain vocabulary and CJK would blow the 80x24 panel budget.
-//   - Selection chain: TCMT_LANG > active locale (LC_ALL/LC_MESSAGES/LANG) > en.
-//     A non-UTF-8 locale forces en (CJK cannot render).
+//   - Selection chain: TCMT_LANG > ui.language from config > en. The active
+//     locale is deliberately ignored so an install defaults to English until
+//     someone picks a language. A non-UTF-8 locale forces en (CJK cannot render).
 #pragma once
 
 #include <cstddef>
@@ -34,15 +35,14 @@ const char* Tr(const char* id);
 // source under CMake, resources.rc under MSBuild.
 const char* I18nEmbeddedJson(size_t& len);
 
-// Selection chain: TCMT_LANG > active locale > en. Non-UTF-8 forces en.
-// `localeName` is the value returned by setlocale(LC_ALL, nullptr) after
-// setlocale(LC_ALL, "") — it already reflects LC_ALL/LC_MESSAGES/LANG.
-inline void I18nSelect(const char* tcmtLang, const char* localeName, bool utf8Locale) {
+// Selection chain: TCMT_LANG > configured language > en. The locale is not
+// consulted: a fresh install stays English until the settings page changes it.
+inline void I18nSelect(const char* tcmtLang, const char* configuredLang, bool utf8Locale) {
     if (!utf8Locale) {
         g_lang = Lang::En;
         return;
     }
-    const char* pick = (tcmtLang && *tcmtLang) ? tcmtLang : localeName;
+    const char* pick = (tcmtLang && *tcmtLang) ? tcmtLang : configuredLang;
     if (pick && std::strncmp(pick, "zh", 2) == 0)
         g_lang = Lang::ZhHans;
     else
