@@ -1688,10 +1688,10 @@ static std::string PadCell(const std::string& s, int w) {
 }
 
 int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
-    // 27 = name(6 minimum) + pid(6) + mem(4) + cpu(6) + the five separators
-    // and offsets. Below that the fixed cells alone overflow the panel, so
+    // 29 = name(6 minimum) + pid(6) + mem(4) + cpu(6) + the gutter and
+    // separators. Below that the fixed cells alone overflow the panel, so
     // hide the list instead of writing past its right edge.
-    if (maxW < 27) {
+    if (maxW < 29) {
         procListY_ = -1;   // no list this frame — mouse hits nothing
         procListCount_ = 0;
         procBarX_ = -1;
@@ -1701,13 +1701,16 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // Focused strip (bold) while a process selection exists — the panel is
     // then the active surface; reverse keeps it theme- and NO_COLOR-proof.
     DrawPanelTitle(win, y, x0, maxW, Tr("panel.processes"), IsPanelFocused(PanelId::Process));
+    // Leave a column between the scrollbar (x0+1) and the text so a row never
+    // touches the track, and shift the whole list with it.
+    const int contentX = x0 + 3;
     int lines = 1;
     if (data.topProcesses.empty()) {
         procListY_ = -1;
         procListCount_ = 0;
         procBarX_ = -1;
-        mvwprintw(win, y + lines, x0 + 2, "%s",
-                  utf8_truncate(Tr("process.none"), maxW - 4).c_str());
+        mvwprintw(win, y + lines, contentX, "%s",
+                  utf8_truncate(Tr("process.none"), maxW - 5).c_str());
         return lines + 1;
     }
 
@@ -1720,9 +1723,8 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // Optional context columns after the CPU% cell: state, threads, CPU time.
     // They are added while the name still keeps kNameMin columns, and dropped
     // right-to-left (CPU time → threads → state), so a narrow terminal loses
-    // the least useful column and the name stays readable. 22 = the fixed
-    // pid/mem cells + padding around the row + the one-column gap between
-    // the CPU% cell and the context columns.
+    // the least useful column and the name stays readable. 23 = the fixed
+    // pid/mem cells + padding around the row + the gutter.
     const int kNameMin = 10;
 #ifdef TCMT_WINDOWS
     // Windows has no reliable user-mode process state: deriving it from
@@ -1730,17 +1732,17 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // give its width to the process name; macOS keeps the real state column.
     const bool showState = false;
 #else
-    const bool showState = (maxW - 22 - 7 >= kNameMin);
+    const bool showState = (maxW - 23 - 7 >= kNameMin);
 #endif
     // The thread column carries the full word "Threads": the abbreviation was
     // ambiguous, and 3 more columns are cheaper than a legend.
-    const bool showThr   = (maxW - 22 - (showState ? 7 : 0) - 8 >= kNameMin);
-    const bool showCpuT  = (maxW - 22 - (showState ? 7 : 0) - (showThr ? 8 : 0) - 9 >= kNameMin);
+    const bool showThr   = (maxW - 23 - (showState ? 7 : 0) - 8 >= kNameMin);
+    const bool showCpuT  = (maxW - 23 - (showState ? 7 : 0) - (showThr ? 8 : 0) - 9 >= kNameMin);
     const int optW = (showState ? 7 : 0) + (showThr ? 8 : 0) + (showCpuT ? 9 : 0);
 
-    int nameW = maxW - 22 - optW;
+    int nameW = maxW - 23 - optW;
     if (nameW < 6) nameW = 6;
-    const int cpuCol = x0 + 2 + nameW + 13;
+    const int cpuCol = contentX + nameW + 13;
 
     // Column header. Without it the PID, memory, CPU% and context numbers are
     // unlabeled. Dim label styling, same widths as the data rows.
@@ -1757,7 +1759,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         if (showCpuT)  { tail += " "; tail += PadCell(Tr("proc.hdr_cpu_time"), 8); }
 
         wattron(win, A_DIM);
-        mvwprintw(win, y + lines, x0 + 2, "%s", headBuf);
+        mvwprintw(win, y + lines, contentX, "%s", headBuf);
         mvwprintw(win, y + lines, cpuCol, "%5s%%", "CPU");
         if (!tail.empty())
             mvwprintw(win, y + lines, cpuCol + 7, "%s", tail.c_str());
@@ -1869,12 +1871,12 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         // Drawing the name and the numbers as separate runs, split by an
         // invisible dim space, makes every field land where it belongs and
         // leaves nothing behind when the row is erased.
-        mvwprintw(win, y + lines, x0 + 2, "%s", name.c_str());
+        mvwprintw(win, y + lines, contentX, "%s", name.c_str());
         wattron(win, A_DIM);
-        mvwaddch(win, y + lines, x0 + 2 + nameW, ' ');
+        mvwaddch(win, y + lines, contentX + nameW, ' ');
         wattroff(win, A_DIM);
-        mvwprintw(win, y + lines, x0 + 2 + nameW + 1, "%6s", pidStr.c_str());
-        mvwprintw(win, y + lines, x0 + 2 + nameW + 8, "%4s", memStr.c_str());
+        mvwprintw(win, y + lines, contentX + nameW + 1, "%6s", pidStr.c_str());
+        mvwprintw(win, y + lines, contentX + nameW + 8, "%4s", memStr.c_str());
 
         // Column of "%5.1f%%": name (padded to nameW) + " %6s %4s " above.
         // Only out-of-range CPU% gets a color (severity table, #5); the
@@ -1888,8 +1890,8 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         // Fill the one-column gaps between PID, Mem, CPU% and the context
         // columns. Unwritten cells sit outside the reverse run, which cut
         // three holes into the selected row's highlight.
-        mvwaddch(win, y + lines, x0 + 2 + nameW + 7, ' ');
-        mvwaddch(win, y + lines, x0 + 2 + nameW + 12, ' ');
+        mvwaddch(win, y + lines, contentX + nameW + 7, ' ');
+        mvwaddch(win, y + lines, contentX + nameW + 12, ' ');
         if (optW > 0) mvwaddch(win, y + lines, cpuCol + 6, ' ');
 
         // Context columns — dim, because they describe the process rather than
