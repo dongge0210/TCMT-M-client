@@ -287,6 +287,9 @@ void ProcessTop::Refresh() {
         e.pid = pid;
         e.memoryBytes = memMap[pid];
         e.cpuPercent = cpuPct[pid];
+        // Every process without a Metal client really is using 0% of the GPU;
+        // N/A here would suggest the measurement failed.
+        e.gpuPercent = 0.0;
         const auto gpuIt = gpuPct.find(pid);
         if (gpuIt != gpuPct.end()) e.gpuPercent = gpuIt->second;
         e.threads = thr[i];

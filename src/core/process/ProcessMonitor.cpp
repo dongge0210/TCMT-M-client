@@ -277,6 +277,8 @@ void ProcessMonitor::Refresh() {
 
         ProcessTopEntry e;
         e.pid = static_cast<pid_t>(pid);
+        // A process without a GPU engine instance is using no GPU time.
+        e.gpuPercent = 0.0;
         const auto gpuIt = gpuUsage.find(pid);
         if (gpuIt != gpuUsage.end()) e.gpuPercent = gpuIt->second;
         e.name = WideToUtf8(spi->ImageName.Buffer,
