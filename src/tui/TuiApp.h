@@ -451,6 +451,8 @@ struct TuiData {
     UsageHistory memUsageHistory;
     // Index-aligned with `gpus`; the details page plots the card it shows.
     std::vector<UsageHistory> gpuUsageHistory;
+    // Index-aligned with `disks`; one capacity ring per volume.
+    std::vector<UsageHistory> diskUsageHistory;
 
     // Timestamp
     std::string timestamp;

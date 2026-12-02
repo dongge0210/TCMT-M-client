@@ -914,6 +914,7 @@
   "panel.sensors": { "en": "Sensors", "zh-Hans": "传感器" },
   "panel.wifi": { "en": "WiFi:", "zh-Hans": "WiFi：" },
   "panel.volumes": { "en": "Volumes", "zh-Hans": "卷" },
+  "disk.usage": { "en": "Capacity usage", "zh-Hans": "容量占用" },
   "panel.throughput": { "en": "Throughput", "zh-Hans": "吞吐" },
   "power.cycles": { "en": "Cycles:", "zh-Hans": "循环：" },
   "power.health": { "en": "Health:", "zh-Hans": "健康：" },

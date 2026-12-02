@@ -211,6 +211,8 @@ void TuiApp::UpdateData(const TuiData& data) {
     const TuiData::UsageHistory cpuHist = data_.cpuUsageHistory;
     const TuiData::UsageHistory memHist = data_.memUsageHistory;
     const std::vector<TuiData::UsageHistory> gpuHist = data_.gpuUsageHistory;
+    const std::vector<TuiData::DiskInfo> oldDisks = data_.disks;
+    const std::vector<TuiData::UsageHistory> diskHist = data_.diskUsageHistory;
     data_ = data;
     data_.cpuUsageHistory = cpuHist;
     data_.memUsageHistory = memHist;
@@ -236,6 +238,26 @@ void TuiApp::UpdateData(const TuiData& data) {
     data_.gpuUsageHistory.resize(data_.gpus.size());
     for (size_t i = 0; i < data_.gpus.size(); ++i) {
         push(data_.gpuUsageHistory[i], tenths(data_.gpus[i].usage));
+    }
+
+    // Volumes come and go (a mount appears in one snapshot and not the next),
+    // so carry each ring across by mount point instead of by index.
+    auto diskKey = [](const TuiData::DiskInfo& d) {
+        return !d.mountPoint.empty() ? d.mountPoint : d.label;
+    };
+    data_.diskUsageHistory.assign(data_.disks.size(), TuiData::UsageHistory{});
+    for (size_t i = 0; i < data_.disks.size(); ++i) {
+        for (size_t j = 0; j < oldDisks.size() && j < diskHist.size(); ++j) {
+            if (diskKey(oldDisks[j]) == diskKey(data_.disks[i])) {
+                data_.diskUsageHistory[i] = diskHist[j];
+                break;
+            }
+        }
+        const double pct = data_.disks[i].totalSize > 0
+            ? 100.0 * static_cast<double>(data_.disks[i].usedSpace) /
+                  static_cast<double>(data_.disks[i].totalSize)
+            : 0.0;
+        push(data_.diskUsageHistory[i], tenths(pct));
     }
 
     lastUpdateUs_.store(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -3102,6 +3124,52 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             y++;
         }
         if (y < bottom) y++;
+    }
+
+    // Capacity history: one small chart per volume, side by side. Unlike the
+    // throughput charts at the bottom these belong to the volume list, so the
+    // page keeps them together and only drops them on a very short terminal.
+    if (!data.disks.empty() && uiOptions_.charts &&
+        data.diskUsageHistory.size() >= data.disks.size() &&
+        bottom - y - 3 >= 2) {
+        const int nVol = (std::min)(3, static_cast<int>(data.disks.size()));
+        int maxLen = 1;
+        bool anyHistory = false;
+        for (int k = 0; k < nVol; ++k) {
+            const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
+            if (h.len >= 2) anyHistory = true;
+            maxLen = (std::max)(maxLen, h.len);
+        }
+        if (anyHistory) {
+            section(Tr("disk.usage"));
+            const int labelY = y++;
+            int chartRows = (std::min)(4, bottom - y - 1);
+            const int perCol = (std::max)(20, (std::min)((W - 6) / nVol, maxLen + 10));
+            const double colSec =
+                (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+            int chartEnd = y;
+            for (int k = 0; k < nVol; ++k) {
+                const auto& d = data.disks[static_cast<size_t>(k)];
+                const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
+                const int cx = x0 + 3 + k * perCol;
+                const double pct = d.totalSize > 0
+                    ? 100.0 * static_cast<double>(d.usedSpace) /
+                          static_cast<double>(d.totalSize)
+                    : 0.0;
+                char label[160];
+                snprintf(label, sizeof(label), "%s%s  %.0f%%",
+                         d.letter ? (std::string(1, d.letter) + ": ").c_str() : "",
+                         (d.label.empty() ? d.mountPoint : d.label).c_str(), pct);
+                mvwprintw(stdscr, labelY, cx, "%s",
+                          utf8_truncate(label, perCol - 2).c_str());
+                if (h.len >= 2) {
+                    chartEnd = (std::max)(chartEnd,
+                        DrawPercentChart(cx, y, perCol - 1, chartRows, bottom, h, 6, colSec));
+                }
+            }
+            y = chartEnd;
+            if (y < bottom) y++;
+        }
     }
 
     if (!data.physicalDisks.empty()) {
