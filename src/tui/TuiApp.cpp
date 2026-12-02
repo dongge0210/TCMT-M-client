@@ -3503,6 +3503,10 @@ int TuiApp::DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
                           const char* label, const uint64_t* hist, int pos, int len,
                           uint64_t now, uint64_t scale, int pair, double colSec) {
     if (cy >= bottom) return cy;
+    // Floor the auto-scale at 1 MB/s: idle traffic is a few KB/s, and without
+    // this the chart magnifies that noise into a full-height sawtooth.
+    const uint64_t kMinScale = 1000ull * 1000ull;
+    if (scale < kMinScale) scale = kMinScale;
     char head[96];
     snprintf(head, sizeof(head), "%s  %s", label, FormatRate(now).c_str());
     wattron(stdscr, COLOR_PAIR(pair));
