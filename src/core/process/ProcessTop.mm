@@ -1,14 +1,13 @@
 // ProcessTop.mm — macOS top processes via proc_listallpids + proc_pidinfo
 #include "ProcessTop.h"
 #include "../Utils/Logger.h"
-#include <cmath>
+#include <chrono>
 #include <cstdio>
-#include <cstring>
-#include <ctime>
 #include <pwd.h>
-#include <sys/stat.h>
 #include <unordered_map>
 
+#import <CoreFoundation/CoreFoundation.h>
+#import <IOKit/IOKitLib.h>
 #import <libproc.h>
 #import <mach/mach_time.h>
 #import <mach/mach.h>
@@ -27,43 +26,96 @@ static const char* ProcStateWord(uint32_t status) {
     }
 }
 
-// Per-process GPU share published by tcmt-powerd. The daemon is the only
-// process allowed to run powermetrics, so it writes "pid gpu_ms_per_s" lines
-// and the TUI converts them (1000 ms of GPU time per second = 100%). A stale
-// or foreign-owned file is ignored: it must be root-owned because /tmp is
-// sticky but any user can create their own file there.
-static std::unordered_map<pid_t, double> LoadProcessGpu() {
-    std::unordered_map<pid_t, double> out;
-    FILE* f = std::fopen("/tmp/tcmt-procgpu", "r");
-    if (!f) return out;
-
-    struct stat st {};
-    if (fstat(fileno(f), &st) != 0 || st.st_uid != 0 ||
-        std::time(nullptr) - st.st_mtime > 15) {
-        std::fclose(f);
-        return out;
+// Per-process GPU time from the AGX user clients. Every Metal context owns an
+// AGXDeviceUserClient under the accelerator, and its AppUsage array carries
+// accumulatedGPUTime in nanoseconds. Summing those across a pid and dividing
+// the delta by wall time gives the same GPU share Activity Monitor shows, with
+// no root and no helper. powermetrics reports the column but leaves it zero on
+// Apple Silicon, so it cannot be used here.
+static void CollectGpuUserClients(io_registry_entry_t parent, int depth,
+                                  std::unordered_map<pid_t, uint64_t>& totals) {
+    if (depth > 8) return;
+    io_iterator_t children = 0;
+    if (IORegistryEntryGetChildIterator(parent, kIOServicePlane, &children) != KERN_SUCCESS) {
+        return;
     }
-
-    char line[128];
-    double maxPct = 0.0;
-    while (std::fgets(line, sizeof(line), f)) {
+    io_object_t child;
+    while ((child = IOIteratorNext(children))) {
+        CFTypeRef creator = IORegistryEntryCreateCFProperty(
+            child, CFSTR("IOUserClientCreator"), kCFAllocatorDefault, 0);
+        CFTypeRef usage = nullptr;
+        char creatorText[128] = {};
         int pid = 0;
-        double msPerSec = 0.0;
-        if (std::sscanf(line, "%d %lf", &pid, &msPerSec) != 2 || pid <= 0 ||
-            !std::isfinite(msPerSec) || msPerSec < 0.0) {
-            continue;
+        if (creator && CFGetTypeID(creator) == CFStringGetTypeID() &&
+            CFStringGetCString(static_cast<CFStringRef>(creator), creatorText,
+                               sizeof(creatorText), kCFStringEncodingUTF8)) {
+            std::sscanf(creatorText, "pid %d", &pid);
         }
-        double pct = msPerSec / 10.0;
-        if (pct > 100.0) pct = 100.0;
-        if (pct > maxPct) maxPct = pct;
-        out[pid] = pct;
+        if (pid > 0) {
+            usage = IORegistryEntryCreateCFProperty(
+                child, CFSTR("AppUsage"), kCFAllocatorDefault, 0);
+        }
+        if (usage && CFGetTypeID(usage) == CFArrayGetTypeID()) {
+            CFArrayRef contexts = static_cast<CFArrayRef>(usage);
+            for (CFIndex i = 0; i < CFArrayGetCount(contexts); ++i) {
+                CFTypeRef item = CFArrayGetValueAtIndex(contexts, i);
+                if (!item || CFGetTypeID(item) != CFDictionaryGetTypeID()) continue;
+                CFTypeRef ns = CFDictionaryGetValue(
+                    static_cast<CFDictionaryRef>(item), CFSTR("accumulatedGPUTime"));
+                if (!ns || CFGetTypeID(ns) != CFNumberGetTypeID()) continue;
+                int64_t value = 0;
+                if (CFNumberGetValue(static_cast<CFNumberRef>(ns),
+                                     kCFNumberSInt64Type, &value) && value > 0) {
+                    totals[pid] += static_cast<uint64_t>(value);
+                }
+            }
+        }
+        if (usage) CFRelease(usage);
+        if (creator) CFRelease(creator);
+        CollectGpuUserClients(child, depth + 1, totals);
+        IOObjectRelease(child);
     }
-    std::fclose(f);
-    // Apple Silicon builds powermetrics with the column present but every
-    // value zero even under load (verified with a Metal compute burn on M2).
-    // Publishing that as "0.0%" claims a measurement nobody made; treat an
-    // all-zero sample as "no source" so the column keeps showing N/A.
-    if (maxPct <= 0.0) out.clear();
+    IOObjectRelease(children);
+}
+
+static std::unordered_map<pid_t, double> LoadProcessGpu() {
+    std::unordered_map<pid_t, uint64_t> totals;
+
+    CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
+    io_iterator_t accelIter = 0;
+    if (!matching ||
+        IOServiceGetMatchingServices(kIOMainPortDefault, matching, &accelIter) != KERN_SUCCESS) {
+        return {};
+    }
+
+    io_object_t accel;
+    while ((accel = IOIteratorNext(accelIter))) {
+        CollectGpuUserClients(accel, 0, totals);
+        IOObjectRelease(accel);
+    }
+    IOObjectRelease(accelIter);
+
+    // The counters are cumulative, so the share is a delta against the last
+    // scan. The first call only establishes a baseline; a process that opened
+    // a new context (counter went backwards) is skipped for one interval.
+    static std::unordered_map<pid_t, uint64_t> previous;
+    static std::chrono::steady_clock::time_point previousAt;
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<pid_t, double> out;
+    if (!previous.empty()) {
+        const double seconds = std::chrono::duration<double>(now - previousAt).count();
+        if (seconds > 0.05) {
+            for (const auto& [pid, total] : totals) {
+                const auto it = previous.find(pid);
+                if (it == previous.end() || total < it->second) continue;
+                double pct = static_cast<double>(total - it->second) / (seconds * 1e9) * 100.0;
+                if (pct > 100.0) pct = 100.0;
+                out[pid] = pct;
+            }
+        }
+    }
+    previous = std::move(totals);
+    previousAt = now;
     return out;
 }
 
