@@ -3133,25 +3133,31 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         data.diskUsageHistory.size() >= data.disks.size() &&
         bottom - y - 3 >= 2) {
         const int nVol = (std::min)(3, static_cast<int>(data.disks.size()));
-        int maxLen = 1;
         bool anyHistory = false;
         for (int k = 0; k < nVol; ++k) {
-            const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
-            if (h.len >= 2) anyHistory = true;
-            maxLen = (std::max)(maxLen, h.len);
+            if (data.diskUsageHistory[static_cast<size_t>(k)].len >= 2) {
+                anyHistory = true;
+                break;
+            }
         }
         if (anyHistory) {
-            section(Tr("disk.usage"));
+            // Reserve the full ring width so the block does not slide left as
+            // the history fills up; the curve grows into its reserved column.
+            const int perCol = (std::max)(20, (std::min)((W - 6) / nVol,
+                                                        TuiData::NET_HISTORY_MAX + 10));
+            const int capX = (std::max)(x0 + 3, x0 + W - 3 - perCol * nVol);
+            wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
+            mvwprintw(stdscr, y++, capX, "%s", Tr("disk.usage"));
+            wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
             const int labelY = y++;
             int chartRows = (std::min)(4, bottom - y - 1);
-            const int perCol = (std::max)(20, (std::min)((W - 6) / nVol, maxLen + 10));
             const double colSec =
                 (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
             int chartEnd = y;
             for (int k = 0; k < nVol; ++k) {
                 const auto& d = data.disks[static_cast<size_t>(k)];
                 const auto& h = data.diskUsageHistory[static_cast<size_t>(k)];
-                const int cx = x0 + 3 + k * perCol;
+                const int cx = capX + k * perCol;
                 const double pct = d.totalSize > 0
                     ? 100.0 * static_cast<double>(d.usedSpace) /
                           static_cast<double>(d.totalSize)
