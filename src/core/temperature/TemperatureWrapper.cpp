@@ -1,6 +1,8 @@
 #include "TemperatureWrapper.h"
 #include "../Utils/Logger.h"
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 
 // Super I/O fan tachometers, refreshed by the board reader inside the same
@@ -1528,6 +1530,15 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
     const auto now = std::chrono::steady_clock::now();
     if (first || now - last > std::chrono::seconds(2)) {
         cache = GetTemperaturesImpl();
+        // Every reader enumerates whatever channels the chip exposes, and an
+        // absent channel reports 0, a negative sentinel, or 0xFF. Drop those
+        // before they reach the UI, the verdict and the upload.
+        cache.erase(std::remove_if(cache.begin(), cache.end(),
+                                   [](const std::pair<std::string, double>& s) {
+                                       return !std::isfinite(s.second) ||
+                                              s.second <= 0.0 || s.second >= 125.0;
+                                   }),
+                    cache.end());
         last = now;
         first = false;
     }
