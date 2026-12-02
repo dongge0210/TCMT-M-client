@@ -4026,7 +4026,7 @@ void TuiApp::RenderLoadingScreen(int rows, int cols, int done, int total) {
 
     const char* title = "TCMT Monitor";
     char label[64];
-    snprintf(label, sizeof(label), "LOADING %d%%  %d/%d", pct, done, total);
+    snprintf(label, sizeof(label), "LOADING %d%%", pct);
 
     int y = rows / 2 - 3;
     if (y < 1) y = 1;

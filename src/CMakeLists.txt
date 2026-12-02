@@ -660,10 +660,6 @@ endif()
 if(TCMT_MACOS)
     add_executable(tcmt-powerd
         ${CMAKE_CURRENT_SOURCE_DIR}/helper/powerd/tcmt-powerd_main.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/core/Utils/Logger.cpp
-    )
-    target_include_directories(tcmt-powerd PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/core
     )
     set_target_properties(tcmt-powerd PROPERTIES
         CXX_STANDARD 20
