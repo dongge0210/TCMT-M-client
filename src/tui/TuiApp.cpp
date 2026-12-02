@@ -4308,6 +4308,11 @@ void TuiApp::Run() {
     mouseMask |= REPORT_MOUSE_POSITION;
 #endif
     mousemask(mouseMask, nullptr);
+    // The log page is read-and-copy territory: drop mouse reporting while it
+    // is open so the terminal's own selection works, then restore the mask.
+    auto syncLogMouse = [&](bool logMode) {
+        mousemask(logMode ? 0 : mouseMask, nullptr);
+    };
 
     InitColors();
 
@@ -4484,11 +4489,13 @@ void TuiApp::Run() {
         // already open.
         if (caps_.inlineLogPage && (ch == 'l' || ch == 'L' || (ch == '\t' && logPage_))) {
             logPage_ = !logPage_;
+            syncLogMouse(logPage_);
             clear();
             ch = ERR;   // consume: Tab must not also advance panel focus
         }
         if (ch == 27 && caps_.inlineLogPage && logPage_) {  // Esc = back to dashboard (not quit)
             logPage_ = false;
+            syncLogMouse(false);
             clear();
         }
         if (ch == '?') {   // key reference — reachable from dashboard and log page
