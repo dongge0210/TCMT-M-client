@@ -184,8 +184,8 @@
     "zh-Hans": "设置页：Enter 保存，Esc 取消，Tab/方向键移动焦点，Space 切换"
   },
   "settings.title": {
-    "en": "Server Upload Settings",
-    "zh-Hans": "服务器上传设置"
+    "en": "Settings",
+    "zh-Hans": "设置"
   },
   "settings.data_upload": {
     "en": "Data upload",
@@ -220,12 +220,24 @@
     "zh-Hans": "Space 切换   输入编辑 URL   数字键改间隔"
   },
   "settings.persist": {
-    "en": "Settings persist to system_monitor.json (server.*)",
-    "zh-Hans": "设置保存到 system_monitor.json (server.*)"
+    "en": "Settings persist to system_monitor.json (server.* and ui.*)",
+    "zh-Hans": "设置保存到 system_monitor.json (server.* 与 ui.*)"
   },
   "settings.language": {
     "en": "Language",
     "zh-Hans": "语言"
+  },
+  "settings.hover": {
+    "en": "Hover highlight",
+    "zh-Hans": "悬停高亮"
+  },
+  "settings.charts": {
+    "en": "Usage charts",
+    "zh-Hans": "使用率曲线"
+  },
+  "settings.temp_na_warn": {
+    "en": "N/A warning",
+    "zh-Hans": "N/A 计为警告"
   },
   "settings.enroll": {
     "en": "Enroll code",

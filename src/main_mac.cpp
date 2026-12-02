@@ -638,6 +638,9 @@ constexpr CfgKey kClientConfigKeys[] = {
     { "server.enroll",       CfgType::Str  },
     { "sampling.intervalMs", CfgType::Int  },
     { "ui.language",         CfgType::Str  },
+    { "ui.hover",            CfgType::Bool },
+    { "ui.charts",           CfgType::Bool },
+    { "ui.temp_na_warn",     CfgType::Bool },
 };
 
 const CfgKey* FindCfgKey(const std::string& key) {
@@ -702,6 +705,9 @@ std::string BuildConfigSnapshotJson() {
     j["server.intervalSec"]  = g_cfg.GetInt("server.intervalSec", 2);
     j["sampling.intervalMs"] = g_sampleIntervalMs.load();
     j["ui.language"]         = g_cfg.GetString("ui.language", "en");
+    j["ui.hover"]            = g_cfg.GetBool("ui.hover", true);
+    j["ui.charts"]           = g_cfg.GetBool("ui.charts", true);
+    j["ui.temp_na_warn"]     = g_cfg.GetBool("ui.temp_na_warn", true);
     return j.dump();
 }
 
@@ -1392,6 +1398,18 @@ int main(int argc, char* argv[]) {
     tuiApp.SetConfiguredLanguage(g_cfg.GetString("ui.language", ""));
     tuiApp.SetLanguageHandler([](tcmt::Lang lang) {
         g_cfg.SetString("ui.language", lang == tcmt::Lang::ZhHans ? "zh-Hans" : "en");
+        g_cfg.Save();
+    });
+
+    tcmt::UiOptions uiOptions;
+    uiOptions.hover = g_cfg.GetBool("ui.hover", true);
+    uiOptions.charts = g_cfg.GetBool("ui.charts", true);
+    uiOptions.tempNaWarn = g_cfg.GetBool("ui.temp_na_warn", true);
+    tuiApp.SetUiOptions(uiOptions);
+    tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
+        g_cfg.SetBool("ui.hover", o.hover);
+        g_cfg.SetBool("ui.charts", o.charts);
+        g_cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
         g_cfg.Save();
     });
 

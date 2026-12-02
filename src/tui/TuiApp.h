@@ -58,6 +58,13 @@ struct ServerSettings {
     std::string enroll = "";   // enrollment code, empty when the server has none
 };
 
+// Interface switches edited on the same settings page and persisted by main.
+struct UiOptions {
+    bool hover = true;         // highlight the panel or row under the pointer
+    bool charts = true;        // draw the usage curves on the detail pages
+    bool tempNaWarn = true;    // a sensor that went silent counts as a warning
+};
+
 // Data snapshot for TUI rendering (filled by main thread)
 struct TuiData {
     // CPU
@@ -519,6 +526,13 @@ public:
         languageHandler_ = std::move(h);
     }
 
+    // Interface switches (hover, charts, N/A warning). Main seeds these from
+    // config at startup; the handler fires when the settings page saves.
+    void SetUiOptions(const UiOptions& o) { uiOptions_ = o; }
+    void SetUiOptionsHandler(std::function<void(const UiOptions&)> h) {
+        uiOptionsHandler_ = std::move(h);
+    }
+
     // Inject external log buffer (e.g. from Logger) for the in-TUI log page.
     // Inert on platforms without the inline page (caps_.inlineLogPage).
     void SetLogBuffer(LogBuffer* buf);
@@ -711,6 +725,9 @@ private:
     ServerSettings serverSettings_;        // current values (from main)
     ServerSettings draftSettings_;         // edits in progress
     std::function<void(const ServerSettings&)> settingsHandler_;
+    UiOptions uiOptions_;                  // live interface switches
+    UiOptions draftUiOptions_;             // edits in progress
+    std::function<void(const UiOptions&)> uiOptionsHandler_;
     std::function<void(int)> sampleIntervalHandler_;   // settings page: sampling interval
     std::function<void(Lang)> languageHandler_;        // settings page: UI language
     std::string configuredLang_;                       // ui.language from config ("" = unset)

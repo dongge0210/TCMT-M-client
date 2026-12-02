@@ -378,8 +378,9 @@ void TuiApp::DrawUsageBarRow(WINDOW* win, int y, int x0, int maxW,
 namespace {
 int g_hoverX = -1;
 int g_hoverY = -1;
+bool g_hoverEnabled = true;
 bool HoverIn(int y, int x0, int w) {
-    return g_hoverY == y && g_hoverX >= x0 && g_hoverX < x0 + w;
+    return g_hoverEnabled && g_hoverY == y && g_hoverX >= x0 && g_hoverX < x0 + w;
 }
 // Terminals do not report the pointer leaving the window, so the last motion
 // position would keep a row bold indefinitely. Keyboard input and page
@@ -570,7 +571,7 @@ struct TuiVerdict {
     int pair = 5;   // 5 = unknown (dim), 2 = ok, 3 = warn, 4 = crit
 };
 
-static TuiVerdict ComputeVerdict(const TuiData& data) {
+static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     int worst = 0;         // 0 = ok, 1 = warning, 2 = critical
     int issues = 0;
     const char* worstId = "verdict.ok";
@@ -608,7 +609,7 @@ static TuiVerdict ComputeVerdict(const TuiData& data) {
         // A sensor that stops answering keeps its slot as N/A; count it as a
         // warning instead of letting it drop out of the verdict unnoticed.
         if (!std::isfinite(reading.second)) {
-            noteSev(1, "verdict.issue_temp");
+            if (tempNaWarn) noteSev(1, "verdict.issue_temp");
             continue;
         }
         // A sensor reporting 0 is a missing sensor, not a cold one: counting
@@ -653,7 +654,7 @@ static TuiVerdict ComputeVerdict(const TuiData& data) {
 // Draws the verdict at (y, x) and returns the display columns it occupies, so
 // the caller can place the rest of the line after it.
 int TuiApp::DrawVerdict(WINDOW* win, const TuiData& data, int y, int x) {
-    const TuiVerdict v = ComputeVerdict(data);
+    const TuiVerdict v = ComputeVerdict(data, uiOptions_.tempNaWarn);
     if (v.text.empty()) return 0;
     int rows, cols;
     getmaxyx(win, rows, cols);
@@ -1942,7 +1943,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
 // the URL field (Left/Right/Home/End/Backspace); Enter saves + applies via
 // the settings handler; Esc cancels without applying.
 void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
-    const int FIELD_COUNT = 7;
+    const int FIELD_COUNT = 10;
     auto insertUrlChar = [&](char c) {
         draftSettings_.url.insert(draftSettings_.url.begin() + urlCursor_, c);
         urlCursor_ += 1;
@@ -1992,6 +1993,9 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
                 draftLang_ = (draftLang_ == Lang::En) ? Lang::ZhHans : Lang::En;
                 g_lang = draftLang_;   // live preview; Esc restores, Enter keeps
             }
+            else if (settingsFocus_ == 7) draftUiOptions_.hover = !draftUiOptions_.hover;
+            else if (settingsFocus_ == 8) draftUiOptions_.charts = !draftUiOptions_.charts;
+            else if (settingsFocus_ == 9) draftUiOptions_.tempNaWarn = !draftUiOptions_.tempNaWarn;
             break;
         case '\n':
         case '\r':
@@ -2009,6 +2013,8 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
                 draftSettings_.sampleIntervalMs = kSampleIntervalMaxMs;
             if (sampleIntervalHandler_) sampleIntervalHandler_(draftSettings_.sampleIntervalMs);
             if (settingsHandler_) settingsHandler_(draftSettings_);
+            uiOptions_ = draftUiOptions_;
+            if (uiOptionsHandler_) uiOptionsHandler_(draftUiOptions_);
             {
                 std::lock_guard<std::mutex> lock(dataMutex_);
                 serverSettings_ = draftSettings_;
@@ -2063,7 +2069,7 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
 
     // ---- draw framed dialog ----
     const int W = std::min(72, cols - 8);
-    const int H = 16;
+    const int H = 19;
     const int x0 = std::max(1, (cols - W) / 2);
     const int y0 = std::max(1, (rows - H) / 2);
 
@@ -2084,7 +2090,7 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
         if (lw < 16) lab.append(16 - lw, ' ');
         else lab = utf8_truncate(lab, 16);
         char buf[160];
-        snprintf(buf, sizeof(buf), "[%d] %s : [ %s ]", idx + 1, lab.c_str(), value.c_str());
+        snprintf(buf, sizeof(buf), "[%2d] %s : [ %s ]", idx + 1, lab.c_str(), value.c_str());
         if (focused) attron(A_REVERSE);
         mvprintw(row, lx, "%s", buf);
         if (focused) attroff(A_REVERSE);
@@ -2122,6 +2128,12 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
               draftLang_ == Lang::ZhHans ? Tr("lang.name.zh") : Tr("lang.name.en"));
     // Saved as ui.language via SetLanguageHandler (main persists it) and read back
     // at startup; TCMT_LANG still takes priority.
+    drawField(7, y0 + 9, Tr("settings.hover"),
+              draftUiOptions_.hover ? " ON " : " OFF ");
+    drawField(8, y0 + 10, Tr("settings.charts"),
+              draftUiOptions_.charts ? " ON " : " OFF ");
+    drawField(9, y0 + 11, Tr("settings.temp_na_warn"),
+              draftUiOptions_.tempNaWarn ? " ON " : " OFF ");
 
     // Status + hints
     {
@@ -2133,11 +2145,11 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
                 ? (serverSettings_.enabled ? "starting..." : "disabled")
                 : serverSettings_.status);
         const std::string stLine = std::string(" ") + Tr("settings.status") + st;
-        mvwprintw(stdscr, y0 + 9, x0 + 2, "%s", utf8_truncate(stLine, W - 4).c_str());
+        mvwprintw(stdscr, y0 + 12, x0 + 2, "%s", utf8_truncate(stLine, W - 4).c_str());
     }
-    mvwprintw(stdscr, y0 + 10, x0 + 2, " %s",
+    mvwprintw(stdscr, y0 + 13, x0 + 2, " %s",
               utf8_truncate(Tr("settings.hint1"), W - 4).c_str());
-    mvwprintw(stdscr, y0 + 11, x0 + 2, " %s",
+    mvwprintw(stdscr, y0 + 14, x0 + 2, " %s",
               utf8_truncate(Tr("settings.hint2"), W - 4).c_str());
     mvwprintw(stdscr, y0 + H - 2, x0 + 2, " %s",
               utf8_truncate(Tr("settings.persist"), W - 4).c_str());
@@ -2511,7 +2523,7 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     snprintf(buf, sizeof(buf), "Usage: %.1f%%", data.cpuUsage);
     emit(buf);
 
-    {
+    if (uiOptions_.charts) {
         const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
         y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
                              data.cpuUsageHistory, 6, colSec);
@@ -2748,7 +2760,7 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
         y++;
     }
 
-    {
+    if (uiOptions_.charts) {
         TuiData::UsageHistory empty;
         const int gi = GpuIndexFor(data);
         const auto& uh = (gi >= 0 && gi < static_cast<int>(data.gpuUsageHistory.size()))
@@ -2907,7 +2919,7 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
                     usedStr + " / " + totalStr);
     y++;
 
-    {
+    if (uiOptions_.charts) {
         const double colSec = (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
         y = DrawPercentChart(x0 + 3, y, W - 6, H >= 30 ? 6 : 4, y0 + H - 2,
                              data.memUsageHistory, 6, colSec);
@@ -4336,6 +4348,8 @@ void TuiApp::Run() {
     getmaxyx(stdscr, termRows_, termCols_);
 
     while (running_.load()) {
+        g_hoverEnabled = uiOptions_.hover;
+        if (!g_hoverEnabled) ClearHover();
         int rows = termRows_, cols = termCols_;
 
         // Detect terminal resize via PDCurses
@@ -4488,6 +4502,7 @@ void TuiApp::Run() {
             enrollCursor_ = (int)draftSettings_.enroll.size();
             langOnOpen_ = g_lang;
             draftLang_ = g_lang;
+            draftUiOptions_ = uiOptions_;
             settingsPage_ = true;
             logPage_ = false;   // settings overlays whatever page was shown
             curs_set(1);
@@ -5069,7 +5084,7 @@ void TuiApp::Run() {
             line += Tr("band.list");   // 'c' expands this chip into the client list
             // The whole row is clickable (opens the client list), so any
             // pointer position on it bolds the chip.
-            const chtype connHov = (g_hoverY == rows - 3) ? A_BOLD : 0;
+            const chtype connHov = (g_hoverEnabled && g_hoverY == rows - 3) ? A_BOLD : 0;
             const std::string connChip = Tr("band.connections");
             wattron(stdscr, A_REVERSE | connHov);
             mvwprintw(stdscr, rows - 3, 1, "%s", connChip.c_str());
