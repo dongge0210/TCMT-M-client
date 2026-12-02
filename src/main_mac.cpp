@@ -6,6 +6,7 @@
 #endif
 
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -921,6 +922,7 @@ int main(int argc, char* argv[]) {
             auto temps = TemperatureWrapper::GetTemperatures();
             nlohmann::json tempObj = nlohmann::json::object();
             for (const auto& t : temps) {
+                if (!std::isfinite(t.second)) continue;
                 tempObj[t.first] = t.second;
             }
             cfg.SetJson("temperatures", std::move(tempObj));
@@ -1138,8 +1140,10 @@ int main(int argc, char* argv[]) {
                     }
                 }
             } else {
-                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures())
+                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures()) {
+                    if (!std::isfinite(value)) continue;
                     j["sensors"].push_back({{"name", name}, {"value", value}});
+                }
             }
             return j;
         });
@@ -2565,11 +2569,14 @@ int main(int argc, char* argv[]) {
                 // everything here, not just CPU/GPU.
                 auto temps = TemperatureWrapper::GetTemperatures();
                 body += ",\"temperatures\":[";
-                for (size_t ti = 0; ti < temps.size(); ++ti) {
-                    if (ti) body += ",";
+                bool firstTemp = true;
+                for (const auto& [name, value] : temps) {
+                    if (!std::isfinite(value)) continue;
+                    if (!firstTemp) body += ",";
+                    firstTemp = false;
                     char tb[192];
                     snprintf(tb, sizeof(tb), "{\"name\":\"%s\",\"value\":%.1f,\"unit\":\"C\"}",
-                             temps[ti].first.c_str(), temps[ti].second);
+                             name.c_str(), value);
                     body += tb;
                 }
                 body += "]";

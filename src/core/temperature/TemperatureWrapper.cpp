@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
 #include <mutex>
 
 // Super I/O fan tachometers, refreshed by the board reader inside the same
@@ -1524,21 +1526,31 @@ double GetPmAnePower() { return 0.0; }
 std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures() {
     static std::mutex m;
     static std::vector<std::pair<std::string, double>> cache;
+    static std::vector<std::string> known;
     static std::chrono::steady_clock::time_point last = {};
     static bool first = true;
     std::lock_guard<std::mutex> lk(m);
     const auto now = std::chrono::steady_clock::now();
     if (first || now - last > std::chrono::seconds(2)) {
-        cache = GetTemperaturesImpl();
         // Every reader enumerates whatever channels the chip exposes, and an
-        // absent channel reports 0, a negative sentinel, or 0xFF. Drop those
-        // before they reach the UI, the verdict and the upload.
-        cache.erase(std::remove_if(cache.begin(), cache.end(),
-                                   [](const std::pair<std::string, double>& s) {
-                                       return !std::isfinite(s.second) ||
-                                              s.second <= 0.0 || s.second >= 125.0;
-                                   }),
-                    cache.end());
+        // absent channel reports 0, a negative sentinel, or 0xFF. A name that
+        // has produced a good reading stays in the list; when its channel goes
+        // quiet it is reported as N/A instead of silently disappearing.
+        std::map<std::string, double> fresh;
+        for (const auto& s : GetTemperaturesImpl()) {
+            if (!std::isfinite(s.second) || s.second <= 0.0 || s.second >= 125.0)
+                continue;
+            if (std::find(known.begin(), known.end(), s.first) == known.end())
+                known.push_back(s.first);
+            fresh[s.first] = s.second;
+        }
+        const double na = std::numeric_limits<double>::quiet_NaN();
+        cache.clear();
+        cache.reserve(known.size());
+        for (const auto& name : known) {
+            const auto it = fresh.find(name);
+            cache.push_back({name, it == fresh.end() ? na : it->second});
+        }
         last = now;
         first = false;
     }

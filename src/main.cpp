@@ -28,6 +28,7 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 #include <eh.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -1266,7 +1267,10 @@ static int RunJsonMode() {
     try {
         auto temps = TemperatureWrapper::GetTemperatures();
         nlohmann::json tempObj = nlohmann::json::object();
-        for (const auto& t : temps) tempObj[t.first] = t.second;
+        for (const auto& t : temps) {
+            if (!std::isfinite(t.second)) continue;
+            tempObj[t.first] = t.second;
+        }
         cfg.SetJson("temperatures", std::move(tempObj));
     } catch (...) {}
 
@@ -2651,12 +2655,15 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                         }
                         auto temps = TemperatureWrapper::GetTemperatures();
                         body += ",\"temperatures\":[";
-                        for (size_t ti = 0; ti < temps.size(); ++ti) {
-                            if (ti) body += ",";
+                        bool firstTemp = true;
+                        for (const auto& [name, value] : temps) {
+                            if (!std::isfinite(value)) continue;
+                            if (!firstTemp) body += ",";
+                            firstTemp = false;
                             char tb[192];
                             snprintf(tb, sizeof(tb),
                                      "{\"name\":\"%s\",\"value\":%.1f,\"unit\":\"C\"}",
-                                     JsonSafeStr(temps[ti].first).c_str(), temps[ti].second);
+                                     JsonSafeStr(name).c_str(), value);
                             body += tb;
                         }
                         body += "]";

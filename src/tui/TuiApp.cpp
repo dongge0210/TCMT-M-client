@@ -14,6 +14,7 @@ extern "C" bool pdc_ansi;
 #include <ctime>
 #include <cstring>
 #include <cstdio>
+#include <cmath>
 #include <algorithm>
 #include <map>
 #include <iomanip>
@@ -604,6 +605,12 @@ static TuiVerdict ComputeVerdict(const TuiData& data) {
     if (data.gpuTemp > 0)
         noteSev(hi(data.gpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
     for (const auto& reading : data.temperatures) {
+        // A sensor that stops answering keeps its slot as N/A; count it as a
+        // warning instead of letting it drop out of the verdict unnoticed.
+        if (!std::isfinite(reading.second)) {
+            noteSev(1, "verdict.issue_temp");
+            continue;
+        }
         // A sensor reporting 0 is a missing sensor, not a cold one: counting
         // it as a reading would let a dead sensor vouch for the machine.
         if (reading.second <= 0) continue;
@@ -1346,12 +1353,20 @@ int TuiApp::DrawTempPanel(WINDOW* win, const TuiData& data, int y, int x0, int m
 
             auto& [nameS, tempS] = displayTemps[idx];
             auto label = TrimRight(nameS, labelW);
-            const int tc = HighIsWorsePair(tempS, kTempWarn, kTempCrit);
+            const bool available = std::isfinite(tempS);
+            // A channel that stops answering is kept in the list as N/A and
+            // counts as a warning, so a sensor cannot vanish unnoticed.
+            const int tc = available ? HighIsWorsePair(tempS, kTempWarn, kTempCrit) : 1;
             if (tc >= 0) wattron(win, SeverityAttr(tc));
             // Labels pad into a fixed field so every temperature value in the
             // column shares one left edge (#6); sensor names are ASCII.
-            mvwprintw(win, y + lines, x0 + 2 + c * colW, "%-*s %.1f C",
-                      labelW, label.c_str(), tempS);
+            if (available) {
+                mvwprintw(win, y + lines, x0 + 2 + c * colW, "%-*s %.1f C",
+                          labelW, label.c_str(), tempS);
+            } else {
+                mvwprintw(win, y + lines, x0 + 2 + c * colW, "%-*s %7s",
+                          labelW, label.c_str(), "N/A");
+            }
             if (tc >= 0) wattroff(win, SeverityAttr(tc));
             drew = true;
         }
@@ -4491,6 +4506,9 @@ void TuiApp::Run() {
             logPage_ = !logPage_;
             syncLogMouse(logPage_);
             clear();
+            // clear() wiped the screen, so the cached paint key must not make
+            // the first log frame look up to date and skip the redraw.
+            if (logPage_) lastLogRows_ = 0;
             ch = ERR;   // consume: Tab must not also advance panel focus
         }
         if (ch == 27 && caps_.inlineLogPage && logPage_) {  // Esc = back to dashboard (not quit)

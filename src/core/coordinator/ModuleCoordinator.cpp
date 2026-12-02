@@ -9,6 +9,7 @@
 #include "memory/MemoryInfo.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #ifdef TCMT_MACOS
 #include <sys/sysctl.h>
 #endif
@@ -369,6 +370,7 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
         for (const auto& [name, temp] : data_.temperatures) {
             if (name.find("Fan") != std::string::npos ||
                 name.find("fan") != std::string::npos) {
+                if (!std::isfinite(temp)) continue;  // N/A is not 0 RPM
                 SystemInfo::FanData fd;
                 fd.name = name;
                 fd.rpm = static_cast<float>(temp); // temp field reused for RPM
@@ -589,6 +591,7 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
             auto temps = TemperatureWrapper::GetTemperatures();
 
             std::lock_guard<std::mutex> lock(data_.tempMutex);
+            const auto previous = data_.temperatures;
             data_.temperatures = temps;
             // Log the transitions, not every pass: a count that drops from 15
             // to 8 after startup is the sensor list losing entries, which the
@@ -598,12 +601,24 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
                 lastTempCount = temps.size();
                 Logger::Info("TemperatureLoop: " + std::to_string(temps.size()) + " sensors");
             }
+            // Name the sensor that went quiet, once, on the transition.
+            for (const auto& [name, value] : temps) {
+                if (std::isfinite(value)) continue;
+                for (const auto& [oldName, oldValue] : previous) {
+                    if (oldName == name && std::isfinite(oldValue)) {
+                        Logger::Warn("TemperatureLoop: sensor \"" + name +
+                                     "\" stopped reporting (N/A)");
+                        break;
+                    }
+                }
+            }
             data_.cpuTemperature = 0.0;
             data_.cpuPcoreTemperature = 0.0;
             data_.cpuEcoreTemperature = 0.0;
             data_.gpuTemperature = 0.0;
 
             for (const auto& [name, temp] : temps) {
+                if (!std::isfinite(temp)) continue;  // N/A cannot vouch for a cluster
                 std::string lower = name;
                 std::transform(lower.begin(), lower.end(), lower.begin(),
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });

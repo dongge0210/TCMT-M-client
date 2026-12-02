@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -212,6 +213,7 @@ int main(int argc, char* argv[]) {
             auto temps = TemperatureWrapper::GetTemperatures();
             nlohmann::json tempObj = nlohmann::json::object();
             for (const auto& t : temps) {
+                if (!std::isfinite(t.second)) continue;
                 tempObj[t.first] = t.second;
             }
             cfg.SetJson("temperatures", std::move(tempObj));
@@ -272,9 +274,11 @@ int main(int argc, char* argv[]) {
                 j["frequencies"]["pCore"] = cpu.GetLargeCoreSpeed();
                 j["frequencies"]["eCore"] = cpu.GetSmallCoreSpeed();
                 auto temps = TemperatureWrapper::GetTemperatures();
-                for (const auto& [n, t] : temps)
+                for (const auto& [n, t] : temps) {
+                    if (!std::isfinite(t)) continue;
                     if (n.find("CPU") != std::string::npos || n.find("cpu") != std::string::npos)
                         { j["temperature"] = t; break; }
+                }
             }
             return j;
         });
@@ -313,9 +317,11 @@ int main(int argc, char* argv[]) {
                     j["memory"] = gpus[0].dedicatedMemory;
                 }
                 auto temps = TemperatureWrapper::GetTemperatures();
-                for (const auto& [n, t] : temps)
+                for (const auto& [n, t] : temps) {
+                    if (!std::isfinite(t)) continue;
                     if (n.find("GPU") != std::string::npos || n.find("gpu") != std::string::npos)
                         { j["temperature"] = t; break; }
+                }
             }
             return j;
         });
@@ -413,8 +419,10 @@ int main(int argc, char* argv[]) {
                     }
                 }
             } else {
-                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures())
+                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures()) {
+                    if (!std::isfinite(value)) continue;
                     j["sensors"].push_back({{"name", name}, {"value", value}});
+                }
             }
             return j;
         });

@@ -1,5 +1,6 @@
 ﻿// DataStruct.h
 #pragma once
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <string>
@@ -59,9 +60,12 @@ inline std::string JsonEscape(const std::string& s) {
 inline std::string SensorsToJson(const std::vector<std::pair<std::string, double>>& sensors) {
     std::ostringstream js;
     js << "[";
-    for (size_t i = 0; i < sensors.size(); ++i) {
-        if (i > 0) js << ",";
-        js << "{\"name\":\"" << JsonEscape(sensors[i].first) << "\",\"value\":" << sensors[i].second << "}";
+    bool first = true;
+    for (const auto& [name, value] : sensors) {
+        if (!std::isfinite(value)) continue;  // N/A is a UI state, not JSON
+        if (!first) js << ",";
+        first = false;
+        js << "{\"name\":\"" << JsonEscape(name) << "\",\"value\":" << value << "}";
     }
     js << "]";
     return js.str();
