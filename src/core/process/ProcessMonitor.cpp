@@ -161,8 +161,8 @@ std::string ProcessState(const SystemProcessInformationRecord& p) {
 // Per-process GPU share from the GPU Engine counters. Each instance is one
 // engine of one process (pid_1234_luid_..._eng_0_engtype_3D), so the values
 // are summed per pid and capped at 100 the way Task Manager reports it.
-// Returns an empty map when the driver exposes no GPU Engine counters; the
-// caller then leaves gpuPercent at -1 rather than reporting zero.
+// Returns an empty map when the driver exposes no GPU Engine counters; every
+// process then reports zero, which is what the caller's default means.
 std::unordered_map<unsigned long, double> SampleGpuUsage() {
     static PDH_HQUERY query = nullptr;
     static PDH_HCOUNTER counter = nullptr;
