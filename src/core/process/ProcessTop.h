@@ -15,6 +15,10 @@ struct ProcessTopEntry {
     std::string name;
     uint64_t memoryBytes = 0;  // RSS
     double cpuPercent = 0.0;   // estimated from delta
+    // Share of the GPU's busy time, 0..100. Negative means the platform has no
+    // per-process source (or the helper is not installed); the TUI prints N/A
+    // rather than a fabricated zero.
+    double gpuPercent = -1.0;
     // Row context, filled for the top N only (see Refresh): the proc_taskinfo
     // call that loop already makes supplies threads and CPU time, and one
     // bsdinfo per row supplies state + user. Anything unreadable stays

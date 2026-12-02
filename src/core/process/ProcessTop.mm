@@ -1,8 +1,13 @@
 // ProcessTop.mm — macOS top processes via proc_listallpids + proc_pidinfo
 #include "ProcessTop.h"
 #include "../Utils/Logger.h"
+#include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <pwd.h>
+#include <sys/stat.h>
+#include <unordered_map>
 
 #import <libproc.h>
 #import <mach/mach_time.h>
@@ -20,6 +25,39 @@ static const char* ProcStateWord(uint32_t status) {
         case 5:  return "zombie";  // SZOMB
         default: return "";
     }
+}
+
+// Per-process GPU share published by tcmt-powerd. The daemon is the only
+// process allowed to run powermetrics, so it writes "pid gpu_ms_per_s" lines
+// and the TUI converts them (1000 ms of GPU time per second = 100%). A stale
+// or foreign-owned file is ignored: it must be root-owned because /tmp is
+// sticky but any user can create their own file there.
+static std::unordered_map<pid_t, double> LoadProcessGpu() {
+    std::unordered_map<pid_t, double> out;
+    FILE* f = std::fopen("/tmp/tcmt-procgpu", "r");
+    if (!f) return out;
+
+    struct stat st {};
+    if (fstat(fileno(f), &st) != 0 || st.st_uid != 0 ||
+        std::time(nullptr) - st.st_mtime > 15) {
+        std::fclose(f);
+        return out;
+    }
+
+    char line[128];
+    while (std::fgets(line, sizeof(line), f)) {
+        int pid = 0;
+        double msPerSec = 0.0;
+        if (std::sscanf(line, "%d %lf", &pid, &msPerSec) != 2 || pid <= 0 ||
+            !std::isfinite(msPerSec) || msPerSec < 0.0) {
+            continue;
+        }
+        double pct = msPerSec / 10.0;
+        if (pct > 100.0) pct = 100.0;
+        out[pid] = pct;
+    }
+    std::fclose(f);
+    return out;
 }
 
 void ProcessTop::Refresh() {
@@ -182,6 +220,7 @@ void ProcessTop::Refresh() {
     }
 
     // Build result
+    const auto gpuPct = LoadProcessGpu();
     entries_.clear();
     for (int i : orderIdx) {
         pid_t pid = byMem[i].first;
@@ -189,6 +228,8 @@ void ProcessTop::Refresh() {
         e.pid = pid;
         e.memoryBytes = memMap[pid];
         e.cpuPercent = cpuPct[pid];
+        const auto gpuIt = gpuPct.find(pid);
+        if (gpuIt != gpuPct.end()) e.gpuPercent = gpuIt->second;
         e.threads = thr[i];
         e.cpuTimeMs = cpuMs[i];
         e.state = stateOf[i];

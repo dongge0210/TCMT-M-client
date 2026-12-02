@@ -388,6 +388,8 @@ struct TuiData {
         std::string name;
         uint64_t memoryBytes = 0;
         double cpuPercent = 0.0;
+        // GPU share; -1 when this platform has no per-process source.
+        double gpuPercent = -1.0;
         // Row context the list shows next to the process. Filled by the
         // collector for the top N only; unknown stays -1 / empty and the row
         // renders N/A.

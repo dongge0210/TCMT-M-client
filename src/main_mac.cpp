@@ -2080,6 +2080,7 @@ int main(int argc, char* argv[]) {
                         pe.name = e.name;
                         pe.memoryBytes = e.memoryBytes;
                         pe.cpuPercent = e.cpuPercent;
+                        pe.gpuPercent = e.gpuPercent;
                         // Row context — the collector fills these for the top N
                         // and leaves them empty/-1 otherwise; dropping them here
                         // is what left every context column showing N/A.

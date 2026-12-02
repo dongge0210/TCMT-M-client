@@ -875,6 +875,10 @@
     "en": "CPU",
     "zh-Hans": "CPU 占用"
   },
+  "process.gpu": {
+    "en": "GPU",
+    "zh-Hans": "GPU 占用"
+  },
   "process.memory": {
     "en": "Memory",
     "zh-Hans": "内存"

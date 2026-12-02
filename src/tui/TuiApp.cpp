@@ -1721,29 +1721,39 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     procListX0_ = x0;
     procListW_ = maxW;
 
-    // Optional context columns after the CPU% cell: state, threads, CPU time.
-    // They are added while the name still keeps kNameMin columns, and dropped
-    // right-to-left (CPU time → threads → state), so a narrow terminal loses
-    // the least useful column and the name stays readable. 23 = the fixed
-    // pid/mem cells + padding around the row + the gutter.
+    // Optional context columns after the CPU% cell: GPU%, state, threads, CPU
+    // time. They are added while the name still keeps kNameMin columns, and
+    // dropped right-to-left so a narrow terminal loses the least useful column
+    // and the name stays readable. GPU% sits next to CPU% and outranks the
+    // context block; Linux has no per-process GPU source, so the column is not
+    // offered there. 23 = the fixed pid/mem cells + padding + the gutter.
     const int kNameMin = 10;
+#ifdef TCMT_LINUX
+    const bool showGpu = false;
+#else
+    const bool showGpu = (maxW - 23 - 7 >= kNameMin);
+#endif
 #ifdef TCMT_WINDOWS
     // Windows has no reliable user-mode process state: deriving it from
     // thread states classified most rows as Idle. Leave the column out and
     // give its width to the process name; macOS keeps the real state column.
     const bool showState = false;
 #else
-    const bool showState = (maxW - 23 - 7 >= kNameMin);
+    const bool showState = (maxW - 23 - (showGpu ? 7 : 0) - 7 >= kNameMin);
 #endif
     // The thread column carries the full word "Threads": the abbreviation was
     // ambiguous, and 3 more columns are cheaper than a legend.
-    const bool showThr   = (maxW - 23 - (showState ? 7 : 0) - 8 >= kNameMin);
-    const bool showCpuT  = (maxW - 23 - (showState ? 7 : 0) - (showThr ? 8 : 0) - 9 >= kNameMin);
+    const bool showThr   = (maxW - 23 - (showGpu ? 7 : 0) - (showState ? 7 : 0) - 8 >= kNameMin);
+    const bool showCpuT  = (maxW - 23 - (showGpu ? 7 : 0) - (showState ? 7 : 0) - (showThr ? 8 : 0) - 9 >= kNameMin);
     const int optW = (showState ? 7 : 0) + (showThr ? 8 : 0) + (showCpuT ? 9 : 0);
 
-    int nameW = maxW - 23 - optW;
+    // GPU% is a fixed column between CPU% and the context tail, so the name
+    // pays for its cell and gap here; optW only counts the trailing columns.
+    int nameW = maxW - 23 - optW - (showGpu ? 7 : 0);
     if (nameW < 6) nameW = 6;
     const int cpuCol = contentX + nameW + 13;
+    const int gpuCol = cpuCol + 7;
+    const int tailCol = cpuCol + 7 + (showGpu ? 7 : 0);
 
     // Column header. Without it the PID, memory, CPU% and context numbers are
     // unlabeled. Dim label styling, same widths as the data rows.
@@ -1762,8 +1772,10 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         wattron(win, A_DIM);
         mvwprintw(win, y + lines, contentX, "%s", headBuf);
         mvwprintw(win, y + lines, cpuCol, "%5s%%", "CPU");
+        if (showGpu)
+            mvwprintw(win, y + lines, gpuCol, "%5s%%", "GPU");
         if (!tail.empty())
-            mvwprintw(win, y + lines, cpuCol + 7, "%s", tail.c_str());
+            mvwprintw(win, y + lines, tailCol, "%s", tail.c_str());
         wattroff(win, A_DIM);
         lines++;
     }
@@ -1888,12 +1900,21 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         mvwprintw(win, y + lines, cpuCol, "%5.1f%%", p.cpuPercent);
         if (cpuColor >= 0 && !selected) wattroff(win, SeverityAttr(cpuColor));
 
+        // GPU share is informational, not a severity: a busy GPU is normal.
+        // No source (or no helper installed) prints N/A rather than 0%.
+        if (showGpu) {
+            if (p.gpuPercent >= 0)
+                mvwprintw(win, y + lines, gpuCol, "%5.1f%%", p.gpuPercent);
+            else
+                mvwprintw(win, y + lines, gpuCol, "%5s", "N/A");
+        }
+
         // Fill the one-column gaps between PID, Mem, CPU% and the context
         // columns. Unwritten cells sit outside the reverse run, which cut
         // three holes into the selected row's highlight.
         mvwaddch(win, y + lines, contentX + nameW + 7, ' ');
         mvwaddch(win, y + lines, contentX + nameW + 12, ' ');
-        if (optW > 0) mvwaddch(win, y + lines, cpuCol + 6, ' ');
+        if (optW > 0) mvwaddch(win, y + lines, tailCol - 1, ' ');
 
         // Context columns — dim, because they describe the process rather than
         // signal anything. They are drawn inside the row's reverse highlight
@@ -1924,7 +1945,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
                 tail += ctb;
             }
             if (!selected) wattron(win, A_DIM);
-            mvwprintw(win, y + lines, cpuCol + 7, "%s", tail.c_str());
+            mvwprintw(win, y + lines, tailCol, "%s", tail.c_str());
             if (!selected) wattroff(win, A_DIM);
         }
 
@@ -3496,6 +3517,13 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
         if (pair >= 0) wattron(stdscr, SeverityAttr(pair));
         emit(buf);
         if (pair >= 0) wattroff(stdscr, SeverityAttr(pair));
+    }
+
+    if (p.gpuPercent >= 0) {
+        snprintf(buf, sizeof(buf), "%s: %.1f%%", Tr("process.gpu"), p.gpuPercent);
+        emit(buf);
+    } else {
+        emit(std::string(Tr("process.gpu")) + ": N/A");
     }
 
     emit(std::string(Tr("process.memory")) + ": " + FormatSize(p.memoryBytes));

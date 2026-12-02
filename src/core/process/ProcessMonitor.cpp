@@ -4,11 +4,18 @@
 
 #include <windows.h>
 #include <winternl.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <cwchar>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#pragma comment(lib, "pdh.lib")
 
 #ifndef STATUS_INFO_LENGTH_MISMATCH
 #define STATUS_INFO_LENGTH_MISMATCH ((NTSTATUS)0xC0000004L)
@@ -151,6 +158,66 @@ std::string ProcessState(const SystemProcessInformationRecord& p) {
     return "Idle";
 }
 
+// Per-process GPU share from the GPU Engine counters. Each instance is one
+// engine of one process (pid_1234_luid_..._eng_0_engtype_3D), so the values
+// are summed per pid and capped at 100 the way Task Manager reports it.
+// Returns an empty map when the driver exposes no GPU Engine counters; the
+// caller then leaves gpuPercent at -1 rather than reporting zero.
+std::unordered_map<unsigned long, double> SampleGpuUsage() {
+    static PDH_HQUERY query = nullptr;
+    static PDH_HCOUNTER counter = nullptr;
+
+    if (!query) {
+        if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) {
+            query = nullptr;
+            return {};
+        }
+        if (PdhAddEnglishCounterW(
+                query, L"\\GPU Engine(*)\\Utilization Percentage", 0,
+                &counter) != ERROR_SUCCESS) {
+            PdhCloseQuery(query);
+            query = nullptr;
+            counter = nullptr;
+            return {};
+        }
+    }
+
+    if (PdhCollectQueryData(query) != ERROR_SUCCESS) return {};
+
+    DWORD bufSize = 0;
+    DWORD itemCount = 0;
+    PDH_STATUS st = PdhGetFormattedCounterArrayW(
+        counter, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
+    if (st != PDH_MORE_DATA || bufSize == 0) return {};
+
+    std::vector<BYTE> buf(bufSize);
+    auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf.data());
+    st = PdhGetFormattedCounterArrayW(
+        counter, PDH_FMT_DOUBLE, &bufSize, &itemCount, items);
+    if (st != ERROR_SUCCESS) return {};
+
+    std::unordered_map<unsigned long, double> usage;
+    for (DWORD i = 0; i < itemCount; ++i) {
+        const PDH_FMT_COUNTERVALUE& v = items[i].FmtValue;
+        if (v.CStatus != PDH_CSTATUS_VALID_DATA &&
+            v.CStatus != PDH_CSTATUS_NEW_DATA) {
+            continue;
+        }
+        const wchar_t* name = items[i].szName;
+        const wchar_t* pidTag = name ? wcsstr(name, L"pid_") : nullptr;
+        if (!pidTag) continue;
+        wchar_t* end = nullptr;
+        const unsigned long pid = wcstoul(pidTag + 4, &end, 10);
+        if (!end || end == pidTag + 4 || pid == 0) continue;
+        usage[pid] += v.doubleValue;
+    }
+    for (auto& [pid, pct] : usage) {
+        if (pct < 0.0) pct = 0.0;
+        if (pct > 100.0) pct = 100.0;
+    }
+    return usage;
+}
+
 }  // namespace
 
 void ProcessMonitor::Refresh() {
@@ -183,6 +250,7 @@ void ProcessMonitor::Refresh() {
 
     std::vector<ProcessTopEntry> collected;
     std::unordered_set<unsigned long> livePids;
+    const auto gpuUsage = SampleGpuUsage();
 
     auto* spi = reinterpret_cast<SystemProcessInformationRecord*>(buffer.data());
     for (;;) {
@@ -209,6 +277,8 @@ void ProcessMonitor::Refresh() {
 
         ProcessTopEntry e;
         e.pid = static_cast<pid_t>(pid);
+        const auto gpuIt = gpuUsage.find(pid);
+        if (gpuIt != gpuUsage.end()) e.gpuPercent = gpuIt->second;
         e.name = WideToUtf8(spi->ImageName.Buffer,
                             static_cast<int>(spi->ImageName.Length / sizeof(WCHAR)));
         if (e.name.empty()) {
