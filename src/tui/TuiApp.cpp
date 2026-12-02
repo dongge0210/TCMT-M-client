@@ -3203,10 +3203,10 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                                    % TuiData::NET_HISTORY_MAX;
                     int cy = DrawRateChart(cx, y + 1, perCol - 1, chartRows, bottom, "Read",
                                            h.rd, h.pos, h.len, h.rd[last],
-                                           PeakOf(h.rd, h.pos, h.len), 6, colSec);
+                                           PeakOf(h.rd, h.pos, h.len), 5000000ull, 6, colSec);
                     DrawRateChart(cx, cy, perCol - 1, chartRows, bottom, "Write",
                                   h.wr, h.pos, h.len, h.wr[last],
-                                  PeakOf(h.wr, h.pos, h.len), 2, colSec);
+                                  PeakOf(h.wr, h.pos, h.len), 5000000ull, 2, colSec);
                 }
             }
         }
@@ -3501,12 +3501,12 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
 // simply given fewer rows. Returns the row after the time axis.
 int TuiApp::DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
                           const char* label, const uint64_t* hist, int pos, int len,
-                          uint64_t now, uint64_t scale, int pair, double colSec) {
+                          uint64_t now, uint64_t scale, uint64_t minScale,
+                          int pair, double colSec) {
     if (cy >= bottom) return cy;
-    // Floor the auto-scale at 1 MB/s: idle traffic is a few KB/s, and without
-    // this the chart magnifies that noise into a full-height sawtooth.
-    const uint64_t kMinScale = 1000ull * 1000ull;
-    if (scale < kMinScale) scale = kMinScale;
+    // Floor the auto-scale: idle traffic is a few KB/s, and without this the
+    // chart magnifies that noise into a full-height sawtooth.
+    if (scale < minScale) scale = minScale;
     char head[96];
     snprintf(head, sizeof(head), "%s  %s", label, FormatRate(now).c_str());
     wattron(stdscr, COLOR_PAIR(pair));
@@ -3807,7 +3807,7 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
                              const uint64_t* hist, int pos, int len,
                              uint64_t now, uint64_t scale, int pair) -> int {
             return DrawRateChart(cx, cy, colW, chartRows, bottom, label, hist, pos, len,
-                                 now, scale, pair,
+                                 now, scale, 1000000ull, pair,
                                  (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0);
         };
 

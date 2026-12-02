@@ -540,7 +540,8 @@ private:
     // value axis, block columns, time axis. Returns the row after the axis.
     int DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
                       const char* label, const uint64_t* hist, int pos, int len,
-                      uint64_t now, uint64_t scale, int pair, double colSec);
+                      uint64_t now, uint64_t scale, uint64_t minScale,
+                      int pair, double colSec);
     // Percentage chart for the CPU/GPU/RAM usage rings. Values are tenths of
     // a percent, so a 0.1 % step is still visible on an 8-level block.
     int DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
