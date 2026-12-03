@@ -452,6 +452,23 @@ if(TCMT_MACOS OR TCMT_LINUX)
             IMPORTED_LOCATION "${_ossl_build}/libcrypto.a"
             INTERFACE_INCLUDE_DIRECTORIES "${_ossl_includes}")
 
+        # curl 的 configure 检查会把 OpenSSL::SSL / OpenSSL::Crypto 直接写进
+        # try_compile 的 link 行；bundled OpenSSL 没有自己的 CMake config，
+        # FindOpenSSL 找不到这两个导入目标，于是检查阶段报 target not found。
+        # 先把它们注册成全局导入目标，curl 的检查与链接都能直接用。
+        if(NOT TARGET OpenSSL::SSL)
+            add_library(OpenSSL::SSL STATIC IMPORTED GLOBAL)
+            set_target_properties(OpenSSL::SSL PROPERTIES
+                IMPORTED_LOCATION "${_ossl_build}/libssl.a"
+                INTERFACE_INCLUDE_DIRECTORIES "${_ossl_includes}")
+        endif()
+        if(NOT TARGET OpenSSL::Crypto)
+            add_library(OpenSSL::Crypto STATIC IMPORTED GLOBAL)
+            set_target_properties(OpenSSL::Crypto PROPERTIES
+                IMPORTED_LOCATION "${_ossl_build}/libcrypto.a"
+                INTERFACE_INCLUDE_DIRECTORIES "${_ossl_includes}")
+        endif()
+
         target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
         target_link_libraries(TCMTCore PRIVATE TCMT::OpenSSL_SSL TCMT::OpenSSL_Crypto)
         set(TCMT_OPENSSL_BUNDLED TRUE)
@@ -471,6 +488,21 @@ if(TCMT_MACOS OR TCMT_LINUX)
                 "OpenSSL 不可用（子模块没拉、系统里也没有）—— ServerProbe https 关闭")
         endif()
     endif()
+endif()
+
+# ── zstd / libpsl (submodules) ────────────────────────────────
+# curl 的压缩与 cookie 公共后缀校验都走这两个子模块；先建静态库，再让
+# curl 的 FindZstd / FindLibpsl 直接吃下面的导入路径。
+if(TCMT_MACOS OR TCMT_LINUX)
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+    add_subdirectory(third_party/zstd
+        "${CMAKE_BINARY_DIR}/third_party/zstd" EXCLUDE_FROM_ALL)
+    add_subdirectory("${CMAKE_SOURCE_DIR}/cmake/libpsl"
+        "${CMAKE_BINARY_DIR}/third_party/libpsl" EXCLUDE_FROM_ALL)
 endif()
 
 # ── libcurl (static) ──────────────────────────────────────────
@@ -493,14 +525,20 @@ if(TCMT_MACOS OR TCMT_LINUX)
     set(CURL_ENABLE_EXPORT_TARGET OFF CACHE BOOL "" FORCE)
     set(CURL_ZLIB OFF CACHE BOOL "" FORCE)
     set(CURL_BROTLI OFF CACHE BOOL "" FORCE)
-    set(CURL_ZSTD OFF CACHE BOOL "" FORCE)
-    set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
+    set(CURL_ZSTD ON CACHE BOOL "" FORCE)
+    set(CURL_USE_LIBPSL ON CACHE BOOL "" FORCE)
+    if(TCMT_MACOS OR TCMT_LINUX)
+        set(ZSTD_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/src/third_party/zstd/lib")
+        set(ZSTD_LIBRARY "$<TARGET_FILE:libzstd_static>")
+        set(LIBPSL_INCLUDE_DIR "${CMAKE_BINARY_DIR}/third_party/libpsl/include")
+        set(LIBPSL_LIBRARY "$<TARGET_FILE:psl>")
+    endif()
     set(CURL_USE_LIBSSH2 OFF CACHE BOOL "" FORCE)
     set(CURL_USE_GSSAPI OFF CACHE BOOL "" FORCE)
     set(CURL_DISABLE_LDAP ON CACHE BOOL "" FORCE)
     set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
     set(USE_NGTCP2 OFF CACHE BOOL "" FORCE)
-    set(PICKY_COMPILER OFF CACHE BOOL "" FORCE)
+    set(PICKY_COMPILER ON CACHE BOOL "" FORCE)
     set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 
     if(TCMT_OPENSSL_BUNDLED)
@@ -540,6 +578,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
     if(TCMT_OPENSSL_BUNDLED)
         add_dependencies(libcurl_static tcmt_openssl)
     endif()
+    add_dependencies(libcurl_static libzstd_static psl)
     target_link_libraries(TCMTCore PRIVATE libcurl_static)
     message(STATUS "libcurl: bundled static build (WebSocket enabled)")
 endif()

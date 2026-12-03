@@ -75,9 +75,9 @@ HttpResponse Post(const std::string& url, const std::string& body,
     curl_easy_setopt(handle, CURLOPT_MAXREDIRS, 3L);
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, WriteBody);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &result.body);
-    // Send no Accept-Encoding: the static archive is built without zlib/brotli/
-    // zstd, so negotiating a codec would only add failure modes.
-    curl_easy_setopt(handle, CURLOPT_ACCEPT_ENCODING, nullptr);
+    // Empty means "whatever this archive can decode"; it currently includes
+    // zstd from the bundled submodule. A build without codecs sends nothing.
+    curl_easy_setopt(handle, CURLOPT_ACCEPT_ENCODING, "");
     if (options.insecure) {
         curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 0L);

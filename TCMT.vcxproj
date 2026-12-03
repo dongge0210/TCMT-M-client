@@ -108,8 +108,8 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
       <SubSystem>Console</SubSystem>
       <EnableUAC>false</EnableUAC>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrtd.lib;ucrtd.lib;vcruntimed.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\zstd-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrtd.lib;ucrtd.lib;vcruntimed.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;zstd_static.lib;psl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>
@@ -117,6 +117,18 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     </PostBuildEvent>
     <PreBuildEvent>
       <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='$(SolutionDir)build\'; $procs=@(Get-Process -Name 'TCMT-M' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); $procs | ForEach-Object { Write-Host ('[tcmt] running build instance: PID ' + $_.Id + '  ' + $_.Path) }; if ($procs.Count -gt 0) { try { $c=New-Object System.IO.Pipes.NamedPipeClientStream('.','TCMT_IPC_Pipe',[System.IO.Pipes.PipeDirection]::InOut); try { $c.Connect(1500); $b=[byte[]](12,1,0,0); $c.Write($b,0,4); $c.Flush() } finally { try { $c.Dispose() } catch {} } } catch {}; foreach ($pr in $procs) { try { [void]$pr.WaitForExit(5000) } catch {} }; $procs | Where-Object { -not $_.HasExited } | ForEach-Object { Write-Host ('[tcmt] still running after the quit request: PID ' + $_.Id + '  ' + $_.Path); try { $ev=[System.Threading.EventWaitHandle]::OpenExisting(('Local\TCMT-M-watchdog-' + $_.Id)); $ev.Set(); $ev.Dispose() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }; exit 0"
+set "ZSTD_BUILD=$(SolutionDir)build\zstd-$(Platform)-$(Configuration)"
+if not exist "%ZSTD_BUILD%\CMakeCache.txt" cmake -S "$(ProjectDir)src\third_party\zstd" -B "%ZSTD_BUILD%" -A $(Platform) -T $(PlatformToolset) -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_TESTS=OFF -DZSTD_LEGACY_SUPPORT=OFF "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%ZSTD_BUILD%\lib\$(Configuration)"
+if errorlevel 1 exit /b 1
+cmake --build "%ZSTD_BUILD%" --config $(Configuration) --target libzstd_static
+if errorlevel 1 exit /b 1
+set "ZSTD_LIB=%ZSTD_BUILD%\lib\$(Configuration)\zstd_static.lib"
+set "PSL_BUILD=$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)"
+if not exist "%PSL_BUILD%\CMakeCache.txt" cmake -S "$(ProjectDir)cmake\libpsl" -B "%PSL_BUILD%" -A $(Platform) -T $(PlatformToolset) "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%PSL_BUILD%\lib\$(Configuration)"
+if errorlevel 1 exit /b 1
+cmake --build "%PSL_BUILD%" --config $(Configuration) --target psl
+if errorlevel 1 exit /b 1
+set "PSL_LIB=%PSL_BUILD%\lib\$(Configuration)\psl.lib"
 set "CURL_BUILD=$(SolutionDir)build\curl-$(Platform)-$(Configuration)"
 set "CURL_STAMP=%CURL_BUILD%\.tcmt-toolset"
 set "CURL_WANT=$(PlatformToolset)-$(VisualStudioVersion)"
@@ -127,7 +139,7 @@ if /I not "%CURL_HAVE%"=="%CURL_WANT%" (
   mkdir "%CURL_BUILD%" 2>nul
   >"%CURL_STAMP%" echo %CURL_WANT%
 )
-cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=OFF -DCURL_STATIC_CRT=OFF "-DCMAKE_DEBUG_POSTFIX="
+cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=ON -DZSTD_INCLUDE_DIR="$(ProjectDir)src\third_party\zstd\lib" -DZSTD_LIBRARY="%ZSTD_LIB%" -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=ON -DLIBPSL_INCLUDE_DIR="%PSL_BUILD%\include" -DLIBPSL_LIBRARY="%PSL_LIB%" -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=ON -DCURL_STATIC_CRT=OFF "-DCMAKE_DEBUG_POSTFIX="
 if errorlevel 1 exit /b 1
 cmake --build "$(SolutionDir)build\curl-$(Platform)-$(Configuration)" --config $(Configuration) --target libcurl_static
 if errorlevel 1 exit /b 1</Command>
@@ -158,11 +170,23 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrt.lib;ucrt.lib;vcruntime.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\zstd-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrt.lib;ucrt.lib;vcruntime.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;zstd_static.lib;psl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreBuildEvent>
       <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='$(SolutionDir)build\'; $procs=@(Get-Process -Name 'TCMT-M' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); $procs | ForEach-Object { Write-Host ('[tcmt] running build instance: PID ' + $_.Id + '  ' + $_.Path) }; if ($procs.Count -gt 0) { try { $c=New-Object System.IO.Pipes.NamedPipeClientStream('.','TCMT_IPC_Pipe',[System.IO.Pipes.PipeDirection]::InOut); try { $c.Connect(1500); $b=[byte[]](12,1,0,0); $c.Write($b,0,4); $c.Flush() } finally { try { $c.Dispose() } catch {} } } catch {}; foreach ($pr in $procs) { try { [void]$pr.WaitForExit(5000) } catch {} }; $procs | Where-Object { -not $_.HasExited } | ForEach-Object { Write-Host ('[tcmt] still running after the quit request: PID ' + $_.Id + '  ' + $_.Path); try { $ev=[System.Threading.EventWaitHandle]::OpenExisting(('Local\TCMT-M-watchdog-' + $_.Id)); $ev.Set(); $ev.Dispose() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }; exit 0"
+set "ZSTD_BUILD=$(SolutionDir)build\zstd-$(Platform)-$(Configuration)"
+if not exist "%ZSTD_BUILD%\CMakeCache.txt" cmake -S "$(ProjectDir)src\third_party\zstd" -B "%ZSTD_BUILD%" -A $(Platform) -T $(PlatformToolset) -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_TESTS=OFF -DZSTD_LEGACY_SUPPORT=OFF "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%ZSTD_BUILD%\lib\$(Configuration)"
+if errorlevel 1 exit /b 1
+cmake --build "%ZSTD_BUILD%" --config $(Configuration) --target libzstd_static
+if errorlevel 1 exit /b 1
+set "ZSTD_LIB=%ZSTD_BUILD%\lib\$(Configuration)\zstd_static.lib"
+set "PSL_BUILD=$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)"
+if not exist "%PSL_BUILD%\CMakeCache.txt" cmake -S "$(ProjectDir)cmake\libpsl" -B "%PSL_BUILD%" -A $(Platform) -T $(PlatformToolset) "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%PSL_BUILD%\lib\$(Configuration)"
+if errorlevel 1 exit /b 1
+cmake --build "%PSL_BUILD%" --config $(Configuration) --target psl
+if errorlevel 1 exit /b 1
+set "PSL_LIB=%PSL_BUILD%\lib\$(Configuration)\psl.lib"
 set "CURL_BUILD=$(SolutionDir)build\curl-$(Platform)-$(Configuration)"
 set "CURL_STAMP=%CURL_BUILD%\.tcmt-toolset"
 set "CURL_WANT=$(PlatformToolset)-$(VisualStudioVersion)"
@@ -173,7 +197,7 @@ if /I not "%CURL_HAVE%"=="%CURL_WANT%" (
   mkdir "%CURL_BUILD%" 2>nul
   >"%CURL_STAMP%" echo %CURL_WANT%
 )
-cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=OFF -DCURL_STATIC_CRT=OFF "-DCMAKE_DEBUG_POSTFIX="
+cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=ON -DZSTD_INCLUDE_DIR="$(ProjectDir)src\third_party\zstd\lib" -DZSTD_LIBRARY="%ZSTD_LIB%" -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=ON -DLIBPSL_INCLUDE_DIR="%PSL_BUILD%\include" -DLIBPSL_LIBRARY="%PSL_LIB%" -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=ON -DCURL_STATIC_CRT=OFF "-DCMAKE_DEBUG_POSTFIX="
 if errorlevel 1 exit /b 1
 cmake --build "$(SolutionDir)build\curl-$(Platform)-$(Configuration)" --config $(Configuration) --target libcurl_static
 if errorlevel 1 exit /b 1</Command>
