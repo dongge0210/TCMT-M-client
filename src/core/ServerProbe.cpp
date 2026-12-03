@@ -292,6 +292,14 @@ void ServerProbe::Stop() {
     if (thread_.joinable()) thread_.detach();
 }
 
+void ServerProbe::StopAndJoin() {
+    running_ = false;
+    ws_.Stop();
+    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) {
+        thread_.join();
+    }
+}
+
 std::string ServerProbe::Token() const {
     std::lock_guard<std::mutex> lk(mutex_);
     return token_;

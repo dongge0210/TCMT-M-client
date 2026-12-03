@@ -469,16 +469,19 @@ static void StartExitWatchdog(const std::wstring& logPath) {
     const DWORD pid = GetCurrentProcessId();
     g_watchdogEvent = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
     if (!g_watchdogEvent) return;
-    wchar_t exe[MAX_PATH];
-    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return;
-    wchar_t cmd[1024];
-    swprintf_s(cmd, L"\"%s\" --watchdog %lu \"%s\"", exe,
-               static_cast<unsigned long>(pid), logPath.c_str());
+    std::wstring exe(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, exe.data(),
+                                      static_cast<DWORD>(exe.size()));
+    if (n == 0 || n >= exe.size()) return;
+    exe.resize(n);
+    std::wstring cmd(exe.size() + 512, L'\0');
+    swprintf_s(cmd.data(), cmd.size(), L"\"%s\" --watchdog %lu \"%s\"",
+               exe.c_str(), static_cast<unsigned long>(pid), logPath.c_str());
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                       nullptr, nullptr, &si, &pi)) {
+    if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -3155,6 +3158,10 @@ int main(int argc, char* argv[]) {
             Logger::Error("Error stopping TUI: " + std::string(e.what()));
         }
         
+        // The probe is a file-scope static; let its thread leave the object
+        // before static destruction, instead of detaching it into exit().
+        g_push.probe.StopAndJoin();
+
         historyLogger.Shutdown();
         Logger::Info("HistoryLogger stopped");
 

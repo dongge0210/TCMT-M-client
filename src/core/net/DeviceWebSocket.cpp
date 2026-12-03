@@ -118,6 +118,7 @@ void DeviceWebSocket::Worker() {
             connected_ = true;
             backoff = 2s;
             std::vector<char> buffer(kRecvChunk);
+            std::string message;
 
             while (running_) {
                 // Status goes out before the blocking-ish recv: recv returns
@@ -155,13 +156,24 @@ void DeviceWebSocket::Worker() {
                     curl_ws_send(handle, buffer.data(), received, &sent, 0, CURLWS_PONG);
                     continue;
                 }
-                if (!(meta->flags & CURLWS_TEXT)) continue;
+                // A message can arrive as a TEXT frame followed by CONT
+                // frames. Accumulate until libcurl says no bytes are left in
+                // the current message; parsing each chunk drops large configs.
+                if (meta->flags & CURLWS_TEXT) {
+                    message.assign(buffer.data(), received);
+                } else if (meta->flags & CURLWS_CONT) {
+                    if (message.empty()) continue;
+                    message.append(buffer.data(), received);
+                } else {
+                    continue;
+                }
+                if (meta->bytesleft > 0) continue;
 
-                const std::string message(buffer.data(), received);
                 json parsed;
                 try {
                     parsed = json::parse(message);
                 } catch (...) {
+                    message.clear();
                     continue;
                 }
                 const std::string type = parsed.value("type", "");
@@ -169,8 +181,10 @@ void DeviceWebSocket::Worker() {
                     if (onMessage) onMessage(message);
                 } else if (type == "revoke") {
                     if (onRevoke) onRevoke(parsed.value("reason", ""));
+                    message.clear();
                     break;
                 }
+                message.clear();
             }
         }
 

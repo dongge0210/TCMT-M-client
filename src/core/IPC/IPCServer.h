@@ -105,6 +105,9 @@ private:
 #endif
 
     mutable std::mutex mutex_;
+    // Serializes schema writes to pipes/sockets: a handshake and a publish can
+    // otherwise interleave two payloads on the same peer.
+    std::mutex writeMutex_;
 
     // Current schema
     SchemaHeader schemaHeader_;

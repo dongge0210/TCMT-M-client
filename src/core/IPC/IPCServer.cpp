@@ -202,12 +202,24 @@ void IPCServer::ServerLoop() {
 
         // Build-control message: peek without consuming, then act. A normal
         // client's HELLO stays in the pipe for the schema exchange below.
+        // ConnectNamedPipe only means the peer called Connect(); the four-byte
+        // request usually arrives a moment later, so give it a bounded wait
+        // before treating the pipe as a normal client.
         {
             BYTE head[PIPE_MSG_HEADER_SIZE] = {};
-            DWORD peeked = 0, avail = 0;
-            if (PeekNamedPipe(hPipe, head, sizeof(head), &peeked, &avail, nullptr) &&
-                peeked >= PIPE_MSG_HEADER_SIZE &&
-                head[0] == static_cast<BYTE>(PipeMsgType::QuitRequest)) {
+            bool quitRequest = false;
+            for (int waited = 0; waited < 300; waited += 10) {
+                DWORD peeked = 0, avail = 0;
+                if (!PeekNamedPipe(hPipe, head, sizeof(head), &peeked, &avail, nullptr))
+                    break;
+                if (peeked >= PIPE_MSG_HEADER_SIZE) {
+                    quitRequest =
+                        head[0] == static_cast<BYTE>(PipeMsgType::QuitRequest);
+                    break;
+                }
+                Sleep(10);
+            }
+            if (quitRequest) {
                 PipeMessage msg{};
                 DWORD n = 0;
                 ReadFile(hPipe, &msg, PIPE_MSG_HEADER_SIZE, &n, nullptr);
@@ -347,6 +359,9 @@ void IPCServer::SendSchemaToPeer(void* peerHandle) {
     if (data.empty()) { Logger::Warn("IPC: SendSchemaToPeer — schema data is EMPTY!"); return; }
     Logger::Debug("IPC: SendSchemaToPeer — sending " + std::to_string(data.size()) + " bytes (" +
                   std::to_string(schemaFields_.size()) + " fields)");
+    // A publish can run at the same time as a new client's handshake; both
+    // write the same pipe, so serialize the payloads.
+    std::lock_guard<std::mutex> writeLock(writeMutex_);
 #ifdef _WIN32
     DWORD written = 0;
     WriteFile(static_cast<HANDLE>(peerHandle), data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
@@ -385,6 +400,7 @@ void IPCServer::UpdateSchema(const SchemaHeader& header, const std::vector<Field
 
     // Broadcast to all connected clients
     std::lock_guard<std::mutex> lock(clientsMutex_);
+    std::lock_guard<std::mutex> writeLock(writeMutex_);
 #ifdef _WIN32
     for (auto it = clients_.begin(); it != clients_.end(); ) {
         DWORD written = 0;

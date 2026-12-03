@@ -20,7 +20,7 @@
 class ServerProbe {
 public:
     ServerProbe() = default;
-    ~ServerProbe() { Stop(); }
+    ~ServerProbe() { StopAndJoin(); }
 
     // Start sending to given server URL. Cross-device friendly:
     //   "http://127.0.0.1:8080"          (local)
@@ -33,6 +33,10 @@ public:
     bool Start(const std::string& serverUrl);
 
     void Stop();
+    // Shutdown path: unlike Stop(), waits for the probe thread to leave the
+    // object before its destructor runs. Network calls are bounded by the
+    // HttpClient timeout, so this is slow only when the server is unreachable.
+    void StopAndJoin();
 
     // Skip TLS certificate verification (self-signed / internal CAs).
     // Only meaningful with https URLs. Use at your own risk.

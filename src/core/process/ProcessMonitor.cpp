@@ -6,11 +6,13 @@
 #include <winternl.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <sddl.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cwchar>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -22,6 +24,11 @@
 #endif
 
 namespace {
+
+// LookupAccountSidW can block on a domain controller; the same SID appears on
+// hundreds of processes, so resolve each one once.
+std::mutex g_userCacheMutex;
+std::unordered_map<std::wstring, std::string> g_userCache;
 
 using NtQuerySystemInformationFn =
     NTSTATUS (NTAPI *)(SYSTEM_INFORMATION_CLASS, PVOID, ULONG, PULONG);
@@ -111,14 +118,31 @@ std::string ProcessUserUtf8(DWORD pid) {
             std::vector<BYTE> buf(needed);
             if (::GetTokenInformation(token, TokenUser, buf.data(), needed, &needed)) {
                 auto* user = reinterpret_cast<TOKEN_USER*>(buf.data());
-                WCHAR name[256] = {};
-                WCHAR domain[256] = {};
-                DWORD nameLen = 256;
-                DWORD domainLen = 256;
-                SID_NAME_USE use{};
-                if (::LookupAccountSidW(nullptr, user->User.Sid, name, &nameLen,
-                                        domain, &domainLen, &use)) {
-                    result = WideToUtf8(name, static_cast<int>(nameLen));
+                LPWSTR sidText = nullptr;
+                std::wstring cacheKey;
+                if (::ConvertSidToStringSidW(user->User.Sid, &sidText)) {
+                    cacheKey.assign(sidText);
+                    ::LocalFree(sidText);
+                }
+                if (!cacheKey.empty()) {
+                    std::lock_guard<std::mutex> lock(g_userCacheMutex);
+                    const auto it = g_userCache.find(cacheKey);
+                    if (it != g_userCache.end()) result = it->second;
+                }
+                if (result.empty()) {
+                    WCHAR name[256] = {};
+                    WCHAR domain[256] = {};
+                    DWORD nameLen = 256;
+                    DWORD domainLen = 256;
+                    SID_NAME_USE use{};
+                    if (::LookupAccountSidW(nullptr, user->User.Sid, name, &nameLen,
+                                            domain, &domainLen, &use)) {
+                        result = WideToUtf8(name, static_cast<int>(nameLen));
+                        if (!cacheKey.empty() && !result.empty()) {
+                            std::lock_guard<std::mutex> lock(g_userCacheMutex);
+                            g_userCache.emplace(cacheKey, result);
+                        }
+                    }
                 }
             }
         }
