@@ -140,3 +140,9 @@ enc_temp_folder/
 # tcmt-server runtime state (device registry, snapshots)
 server/data/
 plan.md
+
+# GitHub metadata is maintained outside this checkout
+.github/**
+
+# Old Avalonia five-screen views, already merged into the overview
+AvaloniaUI/_archive/

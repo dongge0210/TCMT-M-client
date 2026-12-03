@@ -241,15 +241,9 @@ void IPCServer::ServerLoop() {
             }
         }
 
-        {
-            std::lock_guard<std::mutex> lock(clientsMutex_);
-            clients_.push_back({hPipe, ClientType::Avalonia});
-        }
-
-        Logger::Info("IPC: client connected (pipe), " +
-                     std::to_string(GetClientCount()) + " client(s) total");
-
-        SendSchemaToPeer(hPipe);
+        // The client thread owns the HELLO handshake, schema, config snapshot
+        // and the ConfigSet keep-alive loop. ServerLoop only accepts.
+        std::thread([this, hPipe] { HandlePipeClient(hPipe); }).detach();
     }
 #endif
 }
@@ -291,9 +285,11 @@ void IPCServer::HandlePipeClient(void* hPipe) {
             if (tb <= 2) ct = static_cast<ClientType>(tb);
         }
         std::lock_guard<std::mutex> lock(clientsMutex_);
+        bool found = false;
         for (auto& c : clients_) {
-            if (c.hPipe == hPipe) { c.type = ct; break; }
+            if (c.hPipe == hPipe) { c.type = ct; found = true; break; }
         }
+        if (!found) clients_.push_back({hPipe, ct});
         int cc = static_cast<int>(clients_.size());
         const char* ts = ct == ClientType::Avalonia ? "Avalonia" : ct == ClientType::MCP ? "MCP" : "Unknown";
         Logger::Info(std::string("IPC: ") + ts + " client connected (pipe), " +
