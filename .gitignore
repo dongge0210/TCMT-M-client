@@ -141,8 +141,8 @@ enc_temp_folder/
 server/data/
 plan.md
 
-# GitHub metadata is maintained outside this checkout
-.github/**
+# Local-only agent personas
+.github/agents/
 
 # Old Avalonia five-screen views, already merged into the overview
 AvaloniaUI/_archive/
