@@ -471,6 +471,19 @@ if(TCMT_MACOS OR TCMT_LINUX)
 
         target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
         target_link_libraries(TCMTCore PRIVATE TCMT::OpenSSL_SSL TCMT::OpenSSL_Crypto)
+        # FindOpenSSL may short-circuit on the imported targets above and leave
+        # OPENSSL_VERSION empty, which makes curl's >= 3.0 gate fail. Read the
+        # version from the submodule directly.
+        file(READ "${_ossl_src}/VERSION.dat" _ossl_version_data)
+        string(REGEX MATCH "MAJOR=([0-9]+)" _ossl_major "${_ossl_version_data}")
+        set(OPENSSL_VERSION_MAJOR "${CMAKE_MATCH_1}")
+        string(REGEX MATCH "MINOR=([0-9]+)" _ossl_minor "${_ossl_version_data}")
+        set(OPENSSL_VERSION_MINOR "${CMAKE_MATCH_1}")
+        string(REGEX MATCH "PATCH=([0-9]+)" _ossl_patch "${_ossl_version_data}")
+        set(OPENSSL_VERSION_PATCH "${CMAKE_MATCH_1}")
+        set(OPENSSL_VERSION
+            "${OPENSSL_VERSION_MAJOR}.${OPENSSL_VERSION_MINOR}.${OPENSSL_VERSION_PATCH}")
+        set(OPENSSL_FOUND TRUE)
         set(TCMT_OPENSSL_BUNDLED TRUE)
         message(STATUS "OpenSSL: using bundled src/third_party/openssl")
     else()
@@ -579,6 +592,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
         add_dependencies(libcurl_static tcmt_openssl)
     endif()
     add_dependencies(libcurl_static libzstd_static psl)
+    target_compile_definitions(libcurl_static PRIVATE PSL_STATIC)
     target_link_libraries(TCMTCore PRIVATE libcurl_static)
     message(STATUS "libcurl: bundled static build (WebSocket enabled)")
 endif()

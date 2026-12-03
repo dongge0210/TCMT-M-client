@@ -41,6 +41,7 @@ target_include_directories(psl PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(psl PRIVATE
     ENABLE_BUILTIN
+    PSL_STATIC
     PACKAGE_VERSION="${PSL_VERSION}")
 if(MSVC)
     target_compile_definitions(psl PRIVATE _CRT_SECURE_NO_WARNINGS)
