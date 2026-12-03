@@ -68,7 +68,7 @@ public:
 private:
 #ifdef _WIN32
     void ServerLoop();      // Windows: NamedPipe accept loop
-    void HandlePipeClient(void* hPipe);  // Windows: handle named pipe client
+    void HandlePipeClient(void* hPipe, bool helloPresent);  // Windows: handle named pipe client
 #else
     void AcceptLoop();      // macOS/Linux: UDS accept loop
     void HandleClient(int clientFd);     // macOS/Linux: handle UDS client

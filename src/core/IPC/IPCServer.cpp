@@ -208,6 +208,7 @@ void IPCServer::ServerLoop() {
         {
             BYTE head[PIPE_MSG_HEADER_SIZE] = {};
             bool quitRequest = false;
+            bool helloPresent = false;
             for (int waited = 0; waited < 300; waited += 10) {
                 DWORD peeked = 0, avail = 0;
                 if (!PeekNamedPipe(hPipe, head, sizeof(head), &peeked, &avail, nullptr))
@@ -215,6 +216,8 @@ void IPCServer::ServerLoop() {
                 if (peeked >= PIPE_MSG_HEADER_SIZE) {
                     quitRequest =
                         head[0] == static_cast<BYTE>(PipeMsgType::QuitRequest);
+                    helloPresent =
+                        head[0] == static_cast<BYTE>(PipeMsgType::Hello);
                     break;
                 }
                 Sleep(10);
@@ -243,18 +246,37 @@ void IPCServer::ServerLoop() {
 
         // The client thread owns the HELLO handshake, schema, config snapshot
         // and the ConfigSet keep-alive loop. ServerLoop only accepts.
-        std::thread([this, hPipe] { HandlePipeClient(hPipe); }).detach();
+        std::thread([this, hPipe, helloPresent] {
+            HandlePipeClient(hPipe, helloPresent);
+        }).detach();
     }
 #endif
 }
 
 // ── Windows: Handle a single named pipe client (handshake + keep-alive) ──
 // Uses PeekNamedPipe + Sleep to avoid spinning on byte-mode pipes.
-void IPCServer::HandlePipeClient(void* hPipe) {
+void IPCServer::HandlePipeClient(void* hPipe, bool helloPresent) {
 #ifdef _WIN32
     HANDLE h = static_cast<HANDLE>(hPipe);
     PipeMessage msg;
     DWORD n = 0;
+
+    // The Avalonia Windows client is fire-and-forget: it waits for the schema
+    // without sending HELLO. Keep that path working while the C++ MCP client
+    // still gets the full HELLO/ACK handshake.
+    if (!helloPresent) {
+        {
+            std::lock_guard<std::mutex> lock(clientsMutex_);
+            bool found = false;
+            for (auto& c : clients_) {
+                if (c.hPipe == hPipe) { c.type = ClientType::Avalonia; found = true; break; }
+            }
+            if (!found) clients_.push_back({hPipe, ClientType::Avalonia});
+        }
+        Logger::Info("IPC: Avalonia client connected (pipe, legacy schema path)");
+        SendSchemaToPeer(h);
+        goto keepalive;
+    }
 
     // --- Phase 1: Wait for HELLO (blocking ReadFile, PIPE_WAIT mode) ---
     if (!ReadFile(h, &msg, PIPE_MSG_HEADER_SIZE, &n, nullptr) || n < PIPE_MSG_HEADER_SIZE) {
@@ -315,6 +337,7 @@ void IPCServer::HandlePipeClient(void* hPipe) {
     // 客户端刚拿到 schema，顺手把当前配置也推过去（与 macOS 那段同理）
     SendConfigSnapshotToPeer(h);
 
+keepalive:
     // --- Phase 4: Keep-alive loop ---
     while (running_) {
         DWORD avail = 0;
@@ -328,7 +351,13 @@ void IPCServer::HandlePipeClient(void* hPipe) {
                 DWORD w = 0;
                 WriteFile(h, &pong, PIPE_MSG_HEADER_SIZE, &w, nullptr);
             } else if (msg.type == static_cast<uint8_t>(PipeMsgType::ConfigSet)) {
-                HandleConfigSetPayload(h, msg.payloadSize);
+                ULONG cpid = 0;
+                GetNamedPipeClientProcessId(h, &cpid);
+                if (!WinSameUser(cpid)) {
+                    Logger::Warn("IPC: ConfigSet from another user, refused");
+                } else {
+                    HandleConfigSetPayload(h, msg.payloadSize);
+                }
             } else if (msg.type == static_cast<uint8_t>(PipeMsgType::Bye)) {
                 break;
             }
@@ -844,6 +873,20 @@ int PeerPid(int fd) {
 #endif
 }
 
+int PeerUid(int fd) {
+#ifdef __APPLE__
+    struct xucred cred{};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &cred, &len) != 0) return -1;
+    return static_cast<int>(cred.cr_uid);
+#else
+    struct ucred cred {};
+    socklen_t len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return -1;
+    return static_cast<int>(cred.uid);
+#endif
+}
+
 } // namespace
 
 void IPCServer::HandleClient(int clientFd) {
@@ -969,7 +1012,12 @@ void IPCServer::HandleClient(int clientFd) {
             pong.type = static_cast<uint8_t>(PipeMsgType::Pong);
             write(clientFd, &pong, PIPE_MSG_HEADER_SIZE);
         } else if (msg.type == static_cast<uint8_t>(PipeMsgType::ConfigSet)) {
-            HandleConfigSetPayload(reinterpret_cast<void*>(static_cast<intptr_t>(clientFd)), msg.payloadSize);
+            const int uid = PeerUid(clientFd);
+            if (uid != getuid() && uid != 0) {
+                Logger::Warn("IPC: ConfigSet from another user, refused");
+            } else {
+                HandleConfigSetPayload(reinterpret_cast<void*>(static_cast<intptr_t>(clientFd)), msg.payloadSize);
+            }
         } else if (msg.type == static_cast<uint8_t>(PipeMsgType::Bye)) {
             Logger::Info("IPC: client sent BYE, disconnecting");
             break;

@@ -118,6 +118,9 @@ public partial class ProcessesViewModel : ViewModelBase
         }
 
         RebuildRows();
+        // SyncInto reuses the selected ProcessRow, so OnSelectedChanged does
+        // not fire when only its numbers change. Refresh the sparkline here.
+        ReloadTrend();
     }
 
     private string GlyphFor(string key) => SortKey == key ? (SortDescending ? "▾" : "▴") : string.Empty;
