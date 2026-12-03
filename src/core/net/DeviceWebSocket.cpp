@@ -156,17 +156,17 @@ void DeviceWebSocket::Worker() {
                     curl_ws_send(handle, buffer.data(), received, &sent, 0, CURLWS_PONG);
                     continue;
                 }
-                // A message can arrive as a TEXT frame followed by CONT
-                // frames. Accumulate until libcurl says no bytes are left in
-                // the current message; parsing each chunk drops large configs.
-                if (meta->flags & CURLWS_TEXT) {
-                    message.assign(buffer.data(), received);
-                } else if (meta->flags & CURLWS_CONT) {
-                    if (message.empty()) continue;
-                    message.append(buffer.data(), received);
-                } else {
+                // libcurl sets CURLWS_TEXT on every fragment and CURLWS_CONT
+                // on every fragment except the last. Accumulate until the
+                // final fragment has no bytes left; parsing each chunk drops
+                // large configs.
+                if (meta->flags & CURLWS_BINARY) {
+                    message.clear();
                     continue;
                 }
+                if (!(meta->flags & CURLWS_TEXT)) continue;
+                message.append(buffer.data(), received);
+                if (meta->flags & CURLWS_CONT) continue;
                 if (meta->bytesleft > 0) continue;
 
                 json parsed;
