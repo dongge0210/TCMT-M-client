@@ -431,7 +431,13 @@ static int RunExitWatchdog(DWORD ppid, const std::wstring& logPath) {
     CloseHandle(proc);
 
     const std::wstring reason = DescribeExitCode(code);
-    const std::wstring last = LastLogLine(logPath);
+    std::wstring last = LastLogLine(logPath);
+    // The body buffer is fixed; a long log line (a JSON dump, a path list)
+    // must not make swprintf_s hit the invalid-parameter handler.
+    if (last.size() > 512) {
+        last.resize(512);
+        last += L"...";
+    }
 
     SYSTEMTIME st{};
     GetLocalTime(&st);
