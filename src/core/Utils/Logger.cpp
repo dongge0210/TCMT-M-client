@@ -1,10 +1,8 @@
 #include "Logger.h"
 
 #if defined(TCMT_MACOS) || defined(TCMT_LINUX) || defined(_WIN32)
-#include "../../tui/LogBuffer.h"
+#include "LogBuffer.h"
 #endif
-
-#include <filesystem>
 
 std::ofstream Logger::logFile;
 std::mutex Logger::logMutex;
@@ -42,6 +40,7 @@ void Logger::WorkerThreadFunc() {
         for (const auto& entry : localQueue) {
             logFile.write(entry.c_str(), entry.size());
         }
+        logFile.flush();  // low-volume logs would otherwise sit in the stream buffer
         localQueue.clear();
 
         if (shutdownFlag.load()) {
@@ -86,14 +85,11 @@ namespace {
 #include <vector>
 
 void Logger::Initialize(const std::string& logFilePath) {
-    // Rotate log if it exceeds ~10 MB
-    std::error_code ec;
-    auto fileSize = std::filesystem::file_size(logFilePath, ec);
-    if (!ec && fileSize > 10 * 1024 * 1024) {
-        std::filesystem::rename(logFilePath, logFilePath + ".old", ec);
-        (void)ec;
-    }
-    logFile.open(logFilePath, std::ios::binary | std::ios::app);
+    // Every run starts a fresh file: appending mixed this run's lines with the
+    // previous run's, and the only way to read a single run was to delete the
+    // file first. The 10 MB rotation this replaces is moot once the file is
+    // truncated at startup.
+    logFile.open(logFilePath, std::ios::binary | std::ios::trunc);
     if (!logFile.is_open()) {
         throw std::runtime_error("Cannot open log file");
     }
@@ -207,14 +203,9 @@ static bool IsTTY() {
 }
 
 void Logger::Initialize(const std::string& logFilePath) {
-    // Rotate log if it exceeds ~10 MB
-    std::error_code ec;
-    auto fileSize = std::filesystem::file_size(logFilePath, ec);
-    if (!ec && fileSize > 10 * 1024 * 1024) {
-        std::filesystem::rename(logFilePath, logFilePath + ".old", ec);
-        (void)ec;
-    }
-    logFile.open(logFilePath, std::ios::binary | std::ios::app);
+    // Every run starts a fresh file (see the Windows block above): appending
+    // mixed runs together and forced a manual delete before each test.
+    logFile.open(logFilePath, std::ios::binary | std::ios::trunc);
     if (!logFile.is_open()) {
         throw std::runtime_error("Cannot open log file: " + logFilePath);
     }
@@ -307,14 +298,11 @@ void Logger::Fatal(const std::string& message)    { WriteLog("FATAL",   message,
 #include <iostream>
 
 void Logger::Initialize(const std::string& logFilePath) {
-    // Rotate log if it exceeds ~10 MB
-    std::error_code ec;
-    auto fileSize = std::filesystem::file_size(logFilePath, ec);
-    if (!ec && fileSize > 10 * 1024 * 1024) {
-        std::filesystem::rename(logFilePath, logFilePath + ".old", ec);
-        (void)ec;
-    }
-    logFile.open(logFilePath, std::ios::binary | std::ios::app);
+    // Every run starts a fresh file: appending mixed this run's lines with the
+    // previous run's, and the only way to read a single run was to delete the
+    // file first. The 10 MB rotation this replaces is moot once the file is
+    // truncated at startup.
+    logFile.open(logFilePath, std::ios::binary | std::ios::trunc);
     if (!logFile.is_open()) {
         throw std::runtime_error("Cannot open log file");
     }

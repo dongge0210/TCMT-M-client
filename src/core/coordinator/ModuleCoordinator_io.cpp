@@ -5,7 +5,10 @@
 #include "Utils/Logger.h"
 
 #ifdef TCMT_WINDOWS
-#include "Utils/WmiManager.h"
+#include "Utils/WMIManager.h"
+#endif
+
+#ifdef TCMT_LINUX
 #endif
 
 // ============================================================================
@@ -21,6 +24,13 @@ void ModuleCoordinator::DiskLoop(tcmt::compat::StopToken st) {
             diskInfo.Refresh();
             auto disks = diskInfo.GetDisks();
 
+#ifdef TCMT_LINUX
+            // CollectSmartData (called every 60 s from the entry point) reads
+            // the latest /proc/diskstats delta. Sampling here every 5 s keeps
+            // that delta short instead of averaging over a minute.
+            (void)tcmt::linux::SampleDiskStats();
+#endif
+
             {
                 std::lock_guard<std::mutex> lock(data_.diskMutex);
                 data_.disks = std::move(disks);
@@ -31,9 +41,11 @@ void ModuleCoordinator::DiskLoop(tcmt::compat::StopToken st) {
             Logger::Error("DiskLoop: unknown exception");
         }
 
-        // Skip sleep if a system event triggered a re-scan
+        data_.readyMask.fetch_or(kReadyDisk, std::memory_order_relaxed);
+
+        // Skip sleep if a system event triggered a re-scan；平时 10× 采样基周期，下限 2000ms
         if (!data_.diskDirty.exchange(false)) {
-            SleepFor(st, 5000);
+            SleepFor(st, ScaledSampleIntervalMs(data_, 10, 2000));
         }
     }
 
@@ -79,6 +91,14 @@ void ModuleCoordinator::NetworkLoop(tcmt::compat::StopToken st) {
                     ns.name  = a.name;
                     ns.ip    = a.ip;
                     ns.mac   = a.mac;
+#ifdef TCMT_MACOS
+                    // macOS 取不到当前链路地址（系统按"责任进程"的签名状态限制），保持为空。
+                    // 不拿硬件地址冒充 —— 那两个值其实是不同的，只是我们读不到。
+                    ns.currentMac = a.currentMac;
+#else
+                    // Windows / Linux 上本就相同，没填就与硬件地址同值
+                    ns.currentMac = a.currentMac.empty() ? a.mac : a.currentMac;
+#endif
                     ns.type  = a.adapterType;
                     ns.speed = a.speed;
                     ns.dl    = a.downloadSpeed;
@@ -94,9 +114,11 @@ void ModuleCoordinator::NetworkLoop(tcmt::compat::StopToken st) {
             Logger::Error("NetworkLoop: unknown exception");
         }
 
-        // Skip sleep if a system/ETW event triggered a re-scan
+        data_.readyMask.fetch_or(kReadyNetwork, std::memory_order_relaxed);
+
+        // Skip sleep if a system/ETW event triggered a re-scan；平时 2× 采样基周期，下限 500ms
         if (!data_.networkDirty.exchange(false)) {
-            SleepFor(st, 1000);
+            SleepFor(st, ScaledSampleIntervalMs(data_, 2, 500));
         }
     }
 

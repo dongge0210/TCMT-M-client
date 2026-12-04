@@ -68,23 +68,6 @@ function(tcmt_find_windows_dependencies)
         message(FATAL_ERROR "wbemuuid library not found")
     endif()
 
-    # CUDA check (if enabled)
-    if(TCMT_ENABLE_CUDA)
-        find_package(CUDAToolkit QUIET)
-        if(CUDAToolkit_FOUND)
-            message(STATUS "    CUDA found: ${CUDAToolkit_VERSION}")
-            check_library_exists(nvml nvmlInit "" HAVE_NVML)
-            if(HAVE_NVML)
-                message(STATUS "    NVML found")
-            else()
-                message(WARNING "NVML not found - NVIDIA GPU monitoring may not work")
-            endif()
-        else()
-            message(WARNING "CUDA not found - NVIDIA GPU monitoring disabled")
-            set(TCMT_ENABLE_CUDA OFF CACHE BOOL "Enable CUDA support" FORCE)
-        endif()
-    endif()
-
     message(STATUS "  Windows dependencies OK")
 endfunction()
 
@@ -161,6 +144,20 @@ function(tcmt_find_linux_dependencies)
         message(FATAL_ERROR "ncurses not found - install libncurses-dev")
     endif()
 
+    # libdbus-1 is optional. WiFi and Bluetooth use it to talk to NetworkManager
+    # and BlueZ when those services are present; without it they fall back to
+    # /proc and sysfs. Never make it required — a machine without D-Bus must
+    # still build and run.
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(DBUS QUIET dbus-1)
+    endif()
+    if(DBUS_FOUND)
+        message(STATUS "    libdbus-1 found: ${DBUS_VERSION}")
+    else()
+        message(STATUS "    libdbus-1 not found - WiFi/Bluetooth D-Bus detection disabled")
+    endif()
+
     message(STATUS "  Linux dependencies OK")
 endfunction()
 
@@ -171,11 +168,6 @@ function(tcmt_check_third_party_libs)
     # Check if third-party directory exists
     if(EXISTS "${CMAKE_SOURCE_DIR}/src/third_party")
         message(STATUS "    Third-party directory exists")
-
-        # 检查LibreHardwareMonitor（仅Windows）
-        if(TCMT_WINDOWS AND EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/LibreHardwareMonitor")
-            message(STATUS "    LibreHardwareMonitor found")
-        endif()
 
         # Check other third-party libraries
         if(EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/curl")
@@ -189,11 +181,11 @@ function(tcmt_check_third_party_libs)
         message(WARNING "Third-party directory not found - some features may be unavailable")
     endif()
 
-    # 检查CPP-parsers子模块
-    if(EXISTS "${CMAKE_SOURCE_DIR}/src/CPP-parsers")
-        message(STATUS "    CPP-parsers found")
+    # 检查 nlohmann/json 子模块
+    if(EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/json/single_include/nlohmann/json.hpp")
+        message(STATUS "    nlohmann/json found")
     else()
-        message(WARNING "CPP-parsers not found - may need to initialize submodules")
+        message(WARNING "nlohmann/json not found - may need to initialize submodules")
     endif()
 
     message(STATUS "  Third-party libraries check completed")
@@ -209,13 +201,6 @@ function(tcmt_print_dependencies_summary)
 
     if(TCMT_WINDOWS)
         message(STATUS "Windows SDK: ${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
-        if(TCMT_ENABLE_CUDA)
-            if(CUDAToolkit_FOUND)
-                message(STATUS "CUDA: ${CUDAToolkit_VERSION}")
-            else()
-                message(STATUS "CUDA: Not found")
-            endif()
-        endif()
     elseif(TCMT_MACOS)
         message(STATUS "macOS frameworks: IOKit, CoreFoundation")
     elseif(TCMT_LINUX)

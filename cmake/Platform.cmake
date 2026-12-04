@@ -1,6 +1,11 @@
 # Platform detection and configuration for TCMT Client
 # Platform detection and configuration module
 
+# Deprecated, kept as a no-op so existing build scripts that pass
+# -DTCMT_ALLOW_UNSUPPORTED_LINUX=ON keep working (CMake warns about command-line
+# variables that no CMakeLists mentions). Linux is a supported target now.
+option(TCMT_ALLOW_UNSUPPORTED_LINUX "Deprecated no-op; Linux is a supported target" OFF)
+
 function(tcmt_detect_platform)
     message(STATUS "Detecting platform...")
 
@@ -27,15 +32,27 @@ function(tcmt_detect_platform)
         set(TCMT_PLATFORM "macos" CACHE STRING "Platform identifier")
         add_definitions(-DTCMT_MACOS)
 
+        # macOS deployment target & architectures set in root CMakeLists.txt (before project())
+        message(STATUS "  Minimum deployment target: macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        message(STATUS "  Architectures: ${CMAKE_OSX_ARCHITECTURES}")
+
         # macOS version detection
         execute_process(
             COMMAND sw_vers -productVersion
             OUTPUT_VARIABLE MACOS_VERSION
             OUTPUT_STRIP_TRAILING_WHITESPACE
         )
-        message(STATUS "  Target: macOS ${MACOS_VERSION}")
+        message(STATUS "  Build host: macOS ${MACOS_VERSION}")
 
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Linux is a supported target. The platform code lives in Platform_Linux.cpp
+        # and SharedMemoryManager_Linux.cpp, both pulled in by their parents' #include,
+        # so they are not registered as standalone sources.
+        if(TCMT_ALLOW_UNSUPPORTED_LINUX)
+            message(STATUS
+                "TCMT_ALLOW_UNSUPPORTED_LINUX is deprecated and ignored: "
+                "Linux is a supported target now.")
+        endif()
         set(TCMT_LINUX ON CACHE BOOL "Building for Linux platform")
         set(TCMT_PLATFORM_NAME "Linux" CACHE STRING "Platform name")
         set(TCMT_PLATFORM "linux" CACHE STRING "Platform identifier")

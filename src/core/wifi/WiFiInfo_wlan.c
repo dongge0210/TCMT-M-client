@@ -11,14 +11,20 @@
 #include <wlanapi.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #pragma comment(lib, "wlanapi.lib")
 
-// dot11TxRate was removed from WLAN_ASSOCIATION_ATTRIBUTES in SDK 10.0.26100+.
-// Use a simple thunk so the build works across all SDK versions.
-static ULONG GetTxRate(const PWLAN_CONNECTION_ATTRIBUTES pConn) {
+// dot11TxRate was replaced by ulTxRate/ulRxRate (in Kbps) in the Windows 10
+// 2004 SDK, which is also the point where the old 500 kbps field started
+// disappearing from the headers. Both paths return Mbps; older SDKs report 0.
+static double GetTxRateMbps(const PWLAN_CONNECTION_ATTRIBUTES pConn) {
+#if defined(NTDDI_WIN10_VB) && (NTDDI_VERSION >= NTDDI_WIN10_VB)
+    return pConn->wlanAssociationAttributes.ulTxRate / 1000.0;
+#else
     (void)pConn;
-    return 0;
+    return 0.0;
+#endif
 }
 
 bool WlanDetect(WlanData* out) {
@@ -40,11 +46,47 @@ bool WlanDetect(WlanData* out) {
 
     const PWLAN_INTERFACE_INFO pIfInfo = &pIfList->InterfaceInfo[0];
     const GUID* pGuid = &pIfInfo->InterfaceGuid;
+    // The interface stays enumerated while the radio is off, so this is the
+    // "there is a Wi-Fi card in this machine" signal; powerOn is the state.
+    out->hasAdapter = true;
+
+    /* The driver description names the radio itself ("Intel(R) Wi-Fi 6 AX200
+       160MHz"), which is the closest thing Windows gives us to a chip model. */
+    WideCharToMultiByte(CP_UTF8, 0, pIfInfo->strInterfaceDescription, -1,
+                        out->chipset, WLAN_CHIPSET_MAX_LEN, NULL, NULL);
 
     out->powerOn = (pIfInfo->isState != wlan_interface_state_not_ready);
 
+    // Radio state is the authoritative "off" signal. Docs: a PHY's radio
+    // is off if EITHER its software or hardware radio state is off —
+    // hardware switch / airplane mode leave isState at not_ready, while a
+    // powered-but-unassociated radio must NOT read as off.
+    {
+        PWLAN_RADIO_STATE pRadio = NULL;
+        WLAN_OPCODE_VALUE_TYPE radioType = wlan_opcode_value_type_query_only;
+        DWORD radioSize = 0;
+        dwResult = WlanQueryInterface(
+            hClient, pGuid,
+            wlan_intf_opcode_radio_state,
+            NULL, &radioSize,
+            (PVOID*)&pRadio, &radioType);
+        if (dwResult == ERROR_SUCCESS && pRadio && pRadio->dwNumberOfPhys > 0) {
+            BOOL anyOff = FALSE;
+            for (DWORD i = 0; i < pRadio->dwNumberOfPhys; i++) {
+                if (pRadio->PhyRadioState[i].dot11SoftwareRadioState == dot11_radio_state_off ||
+                    pRadio->PhyRadioState[i].dot11HardwareRadioState == dot11_radio_state_off) {
+                    anyOff = TRUE;
+                    break;
+                }
+            }
+            if (anyOff) out->powerOn = FALSE;
+        }
+        if (pRadio) WlanFreeMemory(pRadio);
+    }
+
     // --- Current connection (SSID, BSSID, security, tx rate) ---
     PWLAN_CONNECTION_ATTRIBUTES pConn = NULL;
+    ULONG signalQuality = 0;    // copied out before pConn is freed
     WLAN_OPCODE_VALUE_TYPE opCode = wlan_opcode_value_type_query_only;
     DWORD connSize = 0;
 
@@ -77,8 +119,8 @@ bool WlanDetect(WlanData* out) {
                      pConn->wlanAssociationAttributes.dot11Bssid[4],
                      pConn->wlanAssociationAttributes.dot11Bssid[5]);
 
-            // Tx rate (500 bps units -> Mbps); field absent in newer SDKs
-            out->txRate = GetTxRate(pConn) / 2000.0;
+            out->txRate = GetTxRateMbps(pConn);
+            signalQuality = pConn->wlanAssociationAttributes.wlanSignalQuality;
 
             // Security
             switch (pConn->wlanSecurityAttributes.dot11AuthAlgorithm) {
@@ -90,16 +132,17 @@ bool WlanDetect(WlanData* out) {
             case DOT11_AUTH_ALGO_RSNA:             snprintf(out->security, WLAN_SECURITY_MAX_LEN, "WPA2-Enterprise"); break;
             case DOT11_AUTH_ALGO_RSNA_PSK:         snprintf(out->security, WLAN_SECURITY_MAX_LEN, "WPA2-Personal"); break;
             // DOT11_AUTH_ALGO_WPA3 and DOT11_AUTH_ALGO_WPA3_SAE may share the
-            // same value in newer SDKs (see wlantypes.h); handle with one case.
-#if DOT11_AUTH_ALGO_WPA3 != DOT11_AUTH_ALGO_WPA3_SAE
-            case DOT11_AUTH_ALGO_WPA3:
-#endif
+            // same value in newer SDKs (see wlantypes.h), so they cannot be
+            // two case labels. SAE takes the case, plain WPA3 the comparison.
             case DOT11_AUTH_ALGO_WPA3_SAE:         snprintf(out->security, WLAN_SECURITY_MAX_LEN, "WPA3-SAE"); break;
             case DOT11_AUTH_ALGO_WPA3_ENT_192:     snprintf(out->security, WLAN_SECURITY_MAX_LEN, "WPA3-Enterprise-192"); break;
             case DOT11_AUTH_ALGO_OWE:              snprintf(out->security, WLAN_SECURITY_MAX_LEN, "OWE"); break;
             default:
-                snprintf(out->security, WLAN_SECURITY_MAX_LEN, "Auth-0x%X",
-                         pConn->wlanSecurityAttributes.dot11AuthAlgorithm);
+                if (pConn->wlanSecurityAttributes.dot11AuthAlgorithm == DOT11_AUTH_ALGO_WPA3)
+                    snprintf(out->security, WLAN_SECURITY_MAX_LEN, "WPA3");
+                else
+                    snprintf(out->security, WLAN_SECURITY_MAX_LEN, "Auth-0x%X",
+                             pConn->wlanSecurityAttributes.dot11AuthAlgorithm);
                 break;
             }
 
@@ -138,9 +181,8 @@ bool WlanDetect(WlanData* out) {
         }
         if (pRssi) WlanFreeMemory(pRssi);
         // Fallback: use wlanSignalQuality (0-100%) from connection attributes
-        if (out->rssi == 0 && out->isConnected && pConn) {
-            ULONG sq = pConn->wlanAssociationAttributes.wlanSignalQuality;
-            if (sq <= 100) out->rssi = -100 + (int32_t)sq * 70 / 100;
+        if (out->rssi == 0 && out->isConnected && signalQuality <= 100) {
+            out->rssi = -100 + (int32_t)signalQuality * 70 / 100;
         }
     }
 
@@ -217,9 +259,5 @@ bool WlanDetect(WlanData* out) {
 }
 
 #else
-// Stub for non-Windows
-bool WlanDetect(WlanData* out) {
-    (void)out;
-    return false;
-}
+#error "WiFiInfo_wlan.c is Windows-only (registered in TCMT.vcxproj, not CMake); there is no non-Windows implementation. Do not add a stub."
 #endif

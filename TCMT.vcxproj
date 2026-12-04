@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -17,7 +17,7 @@
     <RootNamespace>TCMT</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
-    <WindowsTargetPlatformMinVersion>10.0.26100.0</WindowsTargetPlatformMinVersion>
+    <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
@@ -58,30 +58,39 @@
     <IncludePath>$(IncludePath)</IncludePath>
     <LibraryPath>$(WindowsSDK_LibraryPath_x64);$(LibraryPath)</LibraryPath>
     <ExcludePath>$(WindowsSDK_MetadataPath);$(ExcludePath)</ExcludePath>
-    <ExternalIncludePath>$(CUDA_PATH)\include;$(ExternalIncludePath)</ExternalIncludePath>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ManagedAssembly>false</ManagedAssembly>
     <CLRSupport>false</CLRSupport>
-    <IncludePath>$(CUDA_PATH)\include;$(IncludePath)</IncludePath>
+    <IncludePath>$(IncludePath)</IncludePath>
     <LibraryPath>$(WindowsSDK_LibraryPath_x64);$(LibraryPath)</LibraryPath>
     <ExcludePath>$(WindowsSDK_MetadataPath);$(ExcludePath)</ExcludePath>
-    <ExternalIncludePath>$(CUDA_PATH)\include;$(ExternalIncludePath)</ExternalIncludePath>
+    <ExternalIncludePath>$(ExternalIncludePath)</ExternalIncludePath>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level2</WarningLevel>
       <SDLCheck>true</SDLCheck>
+      <!-- LinkIncremental=false conflicts with Debug's default /ZI — the
+           linker warns LNK4075. Keep the project's non-incremental linking
+           and drop EditAndContinue. -->
+      <EditAndContinue>false</EditAndContinue>
+      <!-- EditAndContinue=false alone still left Debug's default /ZI in the
+           command line on newer toolsets, so ConfigManager.obj was built for
+           EnC and the linker kept warning LNK4075. Pin the format. -->
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;WIN32_LEAN_AND_MEAN;TCMT_WINDOWS;
 NOMINMAX;
+PDC_NCMOUSE;
+CURL_STATICLIB;
 _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <CompileAsManaged>false</CompileAsManaged>
       <CompileAsWinRT>false</CompileAsWinRT>
       <MultiProcessorCompilation>false</MultiProcessorCompilation>
-      <AdditionalIncludeDirectories>GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)src\core\Utils;$(WindowsSDK_MetadataPath);$(ProjectDir)src\core;$(ProjectDir)src;$(CUDA_PATH)\include;$(ProjectDir)src\third_party\PDCurses;$(ProjectDir)src\third_party\PDCurses\wincon;$(ProjectDir)\GeneratedFiles;$(ProjectDir)src\CPP-parsers\include;$(ProjectDir)src\CPP-parsers\src;$(ProjectDir)src\CPP-parsers\extern\json\single_include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>GeneratedFiles\$(ConfigurationName);GeneratedFiles;$(ProjectDir)src\core\Utils;$(WindowsSDK_MetadataPath);$(ProjectDir)src\core;$(ProjectDir)src;$(ProjectDir)src\third_party\PDCurses;$(ProjectDir)src\third_party\PDCurses\wincon;$(ProjectDir)\GeneratedFiles;$(ProjectDir)src\third_party\json\single_include;$(ProjectDir)src\third_party\USBMonitor-cpp\include;$(ProjectDir)src\third_party\sqlite-amalgamation;$(ProjectDir)src\third_party\curl\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalUsingDirectories>$(WindowsSDK_MetadataPath);$(FrameworkPathOverride);$(DOTNET_ReferenceAssemblyPath_472);C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2;%(AdditionalUsingDirectories)</AdditionalUsingDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
@@ -96,14 +105,44 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <EnableUAC>false</EnableUAC>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrtd.lib;ucrtd.lib;vcruntimed.lib;tbs.lib;wlanapi.lib;tdh.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\zstd-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrtd.lib;ucrtd.lib;vcruntimed.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;zstd_static.lib;psl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
       <Command>
       </Command>
     </PostBuildEvent>
+    <PreBuildEvent>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='$(SolutionDir)build\'; $procs=@(Get-Process -Name 'TCMT-M' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); $procs | ForEach-Object { Write-Host ('[tcmt] running build instance: PID ' + $_.Id + '  ' + $_.Path) }; if ($procs.Count -gt 0) { try { $c=New-Object System.IO.Pipes.NamedPipeClientStream('.','TCMT_IPC_Pipe',[System.IO.Pipes.PipeDirection]::InOut); try { $c.Connect(1500); $b=[byte[]](12,1,0,0); $c.Write($b,0,4); $c.Flush() } finally { try { $c.Dispose() } catch {} } } catch {}; foreach ($pr in $procs) { try { [void]$pr.WaitForExit(5000) } catch {} }; $procs | Where-Object { -not $_.HasExited } | ForEach-Object { Write-Host ('[tcmt] still running after the quit request: PID ' + $_.Id + '  ' + $_.Path); try { $ev=[System.Threading.EventWaitHandle]::OpenExisting(('Local\TCMT-M-watchdog-' + $_.Id)); $ev.Set(); $ev.Dispose() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }; exit 0"
+set "ZSTD_BUILD=$(SolutionDir)build\zstd-$(Platform)-$(Configuration)"
+cmake -S "$(ProjectDir)src\third_party\zstd" -B "%ZSTD_BUILD%" -A $(Platform) -T $(PlatformToolset) -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_TESTS=OFF -DZSTD_LEGACY_SUPPORT=OFF "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%ZSTD_BUILD%\lib"
+if errorlevel 1 exit /b 1
+cmake --build "%ZSTD_BUILD%" --config $(Configuration) --target libzstd_static
+if errorlevel 1 exit /b 1
+set "ZSTD_LIB=%ZSTD_BUILD%\lib\$(Configuration)\zstd_static.lib"
+set "PSL_BUILD=$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)"
+cmake -S "$(ProjectDir)cmake\libpsl" -B "%PSL_BUILD%" -A $(Platform) -T $(PlatformToolset) "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%PSL_BUILD%\lib"
+if errorlevel 1 exit /b 1
+cmake --build "%PSL_BUILD%" --config $(Configuration) --target psl
+if errorlevel 1 exit /b 1
+set "PSL_LIB=%PSL_BUILD%\lib\$(Configuration)\psl.lib"
+set "CURL_BUILD=$(SolutionDir)build\curl-$(Platform)-$(Configuration)"
+set "CURL_STAMP=%CURL_BUILD%\.tcmt-toolset"
+set "CURL_WANT=$(PlatformToolset)-$(VisualStudioVersion)"
+set "CURL_HAVE="
+if exist "%CURL_STAMP%" set /p CURL_HAVE=&lt;"%CURL_STAMP%"
+if /I not "%CURL_HAVE%"=="%CURL_WANT%" (
+  if exist "%CURL_BUILD%" rmdir /s /q "%CURL_BUILD%"
+  mkdir "%CURL_BUILD%" 2>nul
+  >"%CURL_STAMP%" echo %CURL_WANT%
+)
+cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=ON -DZSTD_INCLUDE_DIR="$(ProjectDir)src\third_party\zstd\lib" -DZSTD_LIBRARY="%ZSTD_LIB%" -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=ON -DLIBPSL_INCLUDE_DIR="%PSL_BUILD%\include" -DLIBPSL_LIBRARY="%PSL_LIB%" -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=ON -DCURL_STATIC_CRT=OFF "-DCMAKE_C_FLAGS=/DPSL_STATIC" "-DCMAKE_DEBUG_POSTFIX="
+if errorlevel 1 exit /b 1
+cmake --build "$(SolutionDir)build\curl-$(Platform)-$(Configuration)" --config $(Configuration) --target libcurl_static
+if errorlevel 1 exit /b 1</Command>
+    </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -113,24 +152,55 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;WIN32_LEAN_AND_MEAN;TCMT_WINDOWS;
 NOMINMAX;
+PDC_NCMOUSE;
+CURL_STATICLIB;
 _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ExceptionHandling>Async</ExceptionHandling>
       <AdditionalOptions>/Zc:__cplusplus /wd4005 /wd4244 /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <CLRSupport>false</CLRSupport>
-      <AdditionalIncludeDirectories>$(ProjectDir)src\core\Utils;$(ProjectDir)src\core\Platform;$(WindowsSDK_MetadataPath);$(ProjectDir)src\core;$(ProjectDir)src;$(CUDA_PATH)\include;$(ProjectDir)src\third_party\PDCurses;$(ProjectDir)src\third_party\PDCurses\wincon;$(ProjectDir)src\CPP-parsers\include;$(ProjectDir)src\CPP-parsers\src;$(ProjectDir)src\CPP-parsers\extern\json\single_include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)src\core\Utils;$(ProjectDir)src\core\Platform;$(WindowsSDK_MetadataPath);$(ProjectDir)src\core;$(ProjectDir)src;$(ProjectDir)src\third_party\PDCurses;$(ProjectDir)src\third_party\PDCurses\wincon;$(ProjectDir)src\third_party\json\single_include;$(ProjectDir)src\third_party\USBMonitor-cpp\include;$(ProjectDir)src\third_party\sqlite-amalgamation;$(ProjectDir)src\third_party\curl\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <EnableUAC>false</EnableUAC>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(CUDA_PATH)/lib/x64;$(SolutionDir)$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrt.lib;ucrt.lib;vcruntime.lib;tbs.lib;wlanapi.lib;tdh.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(WindowsSdkDir)\Lib\$(UCRTVersion)\ucrt\x64;$(WindowsSdkDir)\Lib\$(WindowsSDKVersion)\um\x64;$(SolutionDir)$(Platform)\$(Configuration);$(SolutionDir)build\curl-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\zstd-$(Platform)-$(Configuration)\lib\$(Configuration);$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;dxgi.lib;wbemuuid.lib;pdcurses.lib;setupapi.lib;cfgmgr32.lib;msvcrt.lib;ucrt.lib;vcruntime.lib;tbs.lib;wlanapi.lib;tdh.lib;ws2_32.lib;libcurl.lib;zstd_static.lib;psl.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PreBuildEvent>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$p='$(SolutionDir)build\'; $procs=@(Get-Process -Name 'TCMT-M' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }); $procs | ForEach-Object { Write-Host ('[tcmt] running build instance: PID ' + $_.Id + '  ' + $_.Path) }; if ($procs.Count -gt 0) { try { $c=New-Object System.IO.Pipes.NamedPipeClientStream('.','TCMT_IPC_Pipe',[System.IO.Pipes.PipeDirection]::InOut); try { $c.Connect(1500); $b=[byte[]](12,1,0,0); $c.Write($b,0,4); $c.Flush() } finally { try { $c.Dispose() } catch {} } } catch {}; foreach ($pr in $procs) { try { [void]$pr.WaitForExit(5000) } catch {} }; $procs | Where-Object { -not $_.HasExited } | ForEach-Object { Write-Host ('[tcmt] still running after the quit request: PID ' + $_.Id + '  ' + $_.Path); try { $ev=[System.Threading.EventWaitHandle]::OpenExisting(('Local\TCMT-M-watchdog-' + $_.Id)); $ev.Set(); $ev.Dispose() } catch {}; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }; exit 0"
+set "ZSTD_BUILD=$(SolutionDir)build\zstd-$(Platform)-$(Configuration)"
+cmake -S "$(ProjectDir)src\third_party\zstd" -B "%ZSTD_BUILD%" -A $(Platform) -T $(PlatformToolset) -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_TESTS=OFF -DZSTD_LEGACY_SUPPORT=OFF "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%ZSTD_BUILD%\lib"
+if errorlevel 1 exit /b 1
+cmake --build "%ZSTD_BUILD%" --config $(Configuration) --target libzstd_static
+if errorlevel 1 exit /b 1
+set "ZSTD_LIB=%ZSTD_BUILD%\lib\$(Configuration)\zstd_static.lib"
+set "PSL_BUILD=$(SolutionDir)build\libpsl-$(Platform)-$(Configuration)"
+cmake -S "$(ProjectDir)cmake\libpsl" -B "%PSL_BUILD%" -A $(Platform) -T $(PlatformToolset) "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=%PSL_BUILD%\lib"
+if errorlevel 1 exit /b 1
+cmake --build "%PSL_BUILD%" --config $(Configuration) --target psl
+if errorlevel 1 exit /b 1
+set "PSL_LIB=%PSL_BUILD%\lib\$(Configuration)\psl.lib"
+set "CURL_BUILD=$(SolutionDir)build\curl-$(Platform)-$(Configuration)"
+set "CURL_STAMP=%CURL_BUILD%\.tcmt-toolset"
+set "CURL_WANT=$(PlatformToolset)-$(VisualStudioVersion)"
+set "CURL_HAVE="
+if exist "%CURL_STAMP%" set /p CURL_HAVE=&lt;"%CURL_STAMP%"
+if /I not "%CURL_HAVE%"=="%CURL_WANT%" (
+  if exist "%CURL_BUILD%" rmdir /s /q "%CURL_BUILD%"
+  mkdir "%CURL_BUILD%" 2>nul
+  >"%CURL_STAMP%" echo %CURL_WANT%
+)
+cmake -S "$(ProjectDir)src\third_party\curl" -B "%CURL_BUILD%" -A $(Platform) -T $(PlatformToolset) -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF -DCURL_ENABLE_SSL=ON -DCURL_USE_SCHANNEL=ON -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=ON -DZSTD_INCLUDE_DIR="$(ProjectDir)src\third_party\zstd\lib" -DZSTD_LIBRARY="%ZSTD_LIB%" -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=ON -DLIBPSL_INCLUDE_DIR="%PSL_BUILD%\include" -DLIBPSL_LIBRARY="%PSL_LIB%" -DUSE_NGHTTP2=OFF -DUSE_NGTCP2=OFF -DPICKY_COMPILER=ON -DCURL_STATIC_CRT=OFF "-DCMAKE_C_FLAGS=/DPSL_STATIC" "-DCMAKE_DEBUG_POSTFIX="
+if errorlevel 1 exit /b 1
+cmake --build "$(SolutionDir)build\curl-$(Platform)-$(Configuration)" --config $(Configuration) --target libcurl_static
+if errorlevel 1 exit /b 1</Command>
+    </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="src\core\Config\ConfigManager.h" />
@@ -143,15 +213,22 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClInclude Include="src\core\memory\PawnIOWrapper.h" />
     <ClInclude Include="src\core\memory\MemoryTempReader.h" />
     <ClInclude Include="src\core\cpu\CpuTempReader.h" />
+    <ClInclude Include="src\core\cpu\CpuPowerReader.h" />
     <ClInclude Include="src\core\cpu\RyzenSmuReader.h" />
     <ClInclude Include="src\core\temperature\BoardTempReader.h" />
+    <ClInclude Include="src\core\temperature\AcpiThermalZoneReader.h" />
     <ClInclude Include="src\core\temperature\IntelOobmsmReader.h" />
     <ClInclude Include="src\core\temperature\IntelMchbarReader.h" />
     <ClInclude Include="src\core\network\NetworkAdapter.h" />
     <ClInclude Include="src\core\power\PowerInfo.h" />
     <ClInclude Include="src\core\power\PowerMonitor.h" />
+    <ClInclude Include="src\core\process\ProcessMonitor.h" />
     <ClInclude Include="src\core\os\OSInfo.h" />
     <ClInclude Include="src\core\temperature\TemperatureWrapper.h" />
+    <ClInclude Include="src\core\ServerProbe.h" />
+    <ClInclude Include="src\core\net\HttpClient.h" />
+    <ClInclude Include="src\core\net\DeviceWebSocket.h" />
+    <ClInclude Include="src\core\Updater.h" />
     <ClInclude Include="src\core\Utils\Logger.h" />
     <ClInclude Include="src\core\Utils\stdafx.h" />
     <ClInclude Include="src\core\Utils\TimeUtils.h" />
@@ -167,7 +244,8 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClInclude Include="src\core\Utils\JThreadCompat.h" />
     <ClInclude Include="src\core\etw\EtwMonitor.h" />
     <ClInclude Include="src\tui\TuiApp.h" />
-    <ClInclude Include="src\tui\LogBuffer.h" />
+    <ClInclude Include="src\core\Utils\LogBuffer.h" />
+    <ClInclude Include="src\tui\LogWindow.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\core\Config\ConfigManager.cpp" />
@@ -179,6 +257,12 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClCompile Include="src\core\disk\SmartReader.cpp" />
     <ClCompile Include="src\core\gpu\GpuInfo.cpp" />
     <ClCompile Include="src\core\history\HistoryLogger.cpp" />
+    <ClCompile Include="src\third_party\sqlite-amalgamation\sqlite3.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>SQLITE_ENABLE_DBSTAT_VTAB;SQLITE_ENABLE_FTS5;SQLITE_ENABLE_JSON1;SQLITE_ENABLE_RTREE;SQLITE_THREADSAFE=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="src\core\IPC\IPCClient.cpp" />
     <ClCompile Include="src\core\IPC\IPCServer.cpp" />
     <ClCompile Include="src\core\MCP\MCPServer.cpp" />
@@ -186,14 +270,17 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClCompile Include="src\core\memory\PawnIOWrapper.cpp" />
     <ClCompile Include="src\core\memory\MemoryTempReader.cpp" />
     <ClCompile Include="src\core\cpu\CpuTempReader.cpp" />
+    <ClCompile Include="src\core\cpu\CpuPowerReader.cpp" />
     <ClCompile Include="src\core\cpu\RyzenSmuReader.cpp" />
     <ClCompile Include="src\core\temperature\BoardTempReader.cpp" />
+    <ClCompile Include="src\core\temperature\AcpiThermalZoneReader.cpp" />
     <ClCompile Include="src\core\temperature\IntelOobmsmReader.cpp" />
     <ClCompile Include="src\core\temperature\IntelMchbarReader.cpp" />
     <ResourceCompile Include="src\resources.rc" />
     <ClCompile Include="src\core\network\NetworkAdapter.cpp" />
     <ClCompile Include="src\core\power\PowerInfo.cpp" />
     <ClCompile Include="src\core\power\PowerMonitor.cpp" />
+    <ClCompile Include="src\core\process\ProcessMonitor.cpp" />
     <ClCompile Include="src\core\os\OSInfo.cpp" />
     <ClCompile Include="src\core\Platform\Platform_Windows.cpp" />
     <ClCompile Include="src\core\bluetooth\BluetoothInfo.cpp" />
@@ -206,6 +293,11 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClCompile Include="src\core\coordinator\ModuleCoordinator_cpu.cpp" />
     <ClCompile Include="src\core\coordinator\ModuleCoordinator_io.cpp" />
     <ClCompile Include="src\core\temperature\TemperatureWrapper.cpp" />
+    <ClCompile Include="src\core\I18n.cpp" />
+    <ClCompile Include="src\core\ServerProbe.cpp" />
+    <ClCompile Include="src\core\net\HttpClient.cpp" />
+    <ClCompile Include="src\core\net\DeviceWebSocket.cpp" />
+    <ClCompile Include="src\core\Updater.cpp" />
     <ClCompile Include="src\core\Utils\ComInitializationHelper.cpp" />
     <ClCompile Include="src\core\Utils\Logger.cpp" />
     <ClCompile Include="src\core\Utils\TimeUtils.cpp" />
@@ -214,7 +306,11 @@ _WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefiniti
     <ClCompile Include="src\core\Utils\TpmBridge.cpp" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\tui\TuiApp.cpp" />
+    <ClCompile Include="src\tui\LogWindow.cpp" />
     <ClCompile Include="src\core\etw\EtwMonitor.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="src\tcmt.manifest" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="mscorlib">

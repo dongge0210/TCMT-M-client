@@ -28,7 +28,7 @@ MemoryInfo::MemoryInfo() : ramSpeed(0) {
         hr = pLoc->ConnectServer(_bstr_t(L"root\\cimv2"), nullptr, nullptr, nullptr,
             0, nullptr, nullptr, &pSvc);
         if (SUCCEEDED(hr) && pSvc) {
-            CoSetProxyBlanket(pSvc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+            (void)CoSetProxyBlanket(pSvc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
 
             hr = pSvc->ExecQuery(_bstr_t("WQL"),
@@ -41,8 +41,10 @@ MemoryInfo::MemoryInfo() : ramSpeed(0) {
                 ULONG uReturn = 0;
                 uint32_t minSpeed = 0xFFFFFFFF;
                 int minType = 0;
+                int moduleCount = 0;
 
                 while (pEnum->Next(WBEM_INFINITE, 1, &pObj, &uReturn) == S_OK) {
+                    ++moduleCount;
                     VARIANT vt;
                     VariantInit(&vt);
 
@@ -60,6 +62,30 @@ MemoryInfo::MemoryInfo() : ramSpeed(0) {
                     pObj->Release();
                 }
                 if (minSpeed != 0xFFFFFFFF) ramSpeed = minSpeed;
+                ramSlotsUsed = moduleCount;
+
+                // Total slots live in the SMBIOS physical memory array
+                // (Type 16); Win32_PhysicalMemory only lists installed sticks,
+                // so an empty slot is invisible there.
+                IEnumWbemClassObject* pArr = nullptr;
+                if (SUCCEEDED(pSvc->ExecQuery(_bstr_t(L"WQL"),
+                        _bstr_t("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray"),
+                        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                        nullptr, &pArr)) && pArr) {
+                    IWbemClassObject* pSlot = nullptr;
+                    ULONG retSlot = 0;
+                    while (pArr->Next(WBEM_INFINITE, 1, &pSlot, &retSlot) == S_OK) {
+                        VARIANT v;
+                        VariantInit(&v);
+                        if (SUCCEEDED(pSlot->Get(L"MemoryDevices", 0, &v, 0, 0))) {
+                            if (v.vt == VT_I4) ramSlotsTotal += v.intVal;
+                            else if (v.vt == VT_UI4) ramSlotsTotal += static_cast<int>(v.uintVal);
+                        }
+                        VariantClear(&v);
+                        pSlot->Release();
+                    }
+                    pArr->Release();
+                }
 
                 switch (minType) {
                 case 24: ramType = "DDR3"; break;
@@ -85,6 +111,8 @@ uint64_t MemoryInfo::GetAvailablePhysical() const  { return memStatus.ullAvailPh
 uint64_t MemoryInfo::GetTotalVirtual() const       { return memStatus.ullTotalVirtual; }
 uint32_t MemoryInfo::GetRamSpeed() const           { return ramSpeed; }
 std::string MemoryInfo::GetRamType() const         { return ramType; }
+int MemoryInfo::GetRamSlotsTotal() const           { return ramSlotsTotal; }
+int MemoryInfo::GetRamSlotsUsed() const            { return ramSlotsUsed; }
 
 #elif defined(TCMT_MACOS)
 // ======================== macOS Implementation ========================
@@ -149,46 +177,85 @@ uint64_t MemoryInfo::GetAvailablePhysical() const  { return availablePhysical; }
 uint64_t MemoryInfo::GetTotalVirtual() const       { return totalVirtual; }
 uint32_t MemoryInfo::GetRamSpeed() const           { return ramSpeed; }
 std::string MemoryInfo::GetRamType() const         { return ramType; }
+// Soldered unified memory: there are no slots to count.
+int MemoryInfo::GetRamSlotsTotal() const           { return 0; }
+int MemoryInfo::GetRamSlotsUsed() const            { return 0; }
 
 #elif defined(TCMT_LINUX)
 // ======================== Linux Implementation ========================
+#include "../Utils/Sysfs.h"
+#include <atomic>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
 
+namespace {
+
+// /proc/meminfo values are kB. Returns 0 when the key is absent.
+uint64_t MeminfoKb(const std::string& line, const char* key) {
+    const size_t keyLen = std::strlen(key);
+    if (line.compare(0, keyLen, key) != 0) return 0;
+    std::istringstream ss(line.substr(keyLen));
+    uint64_t kb = 0;
+    if (!(ss >> kb)) return 0;
+    return kb;
+}
+
+}  // namespace
+
 MemoryInfo::MemoryInfo()
     : totalPhysical(0), availablePhysical(0), totalVirtual(0),
       swapTotal(0), swapFree(0), ramSpeed(0) {
+    uint64_t memFree = 0, buffers = 0, cached = 0, sReclaimable = 0;
+    bool haveAvailable = false;
+
     std::ifstream meminfo("/proc/meminfo");
     if (meminfo.is_open()) {
         std::string line;
         while (std::getline(meminfo, line)) {
-            if (line.substr(0, 9) == "MemTotal:") {
-                unsigned long kb = 0;
-                std::sscanf(line.c_str(), "MemTotal: %lu kB", &kb);
-                totalPhysical = static_cast<uint64_t>(kb) * 1024;
-            } else if (line.substr(0, 13) == "MemAvailable:") {
-                unsigned long kb = 0;
-                std::sscanf(line.c_str(), "MemAvailable: %lu kB", &kb);
-                availablePhysical = static_cast<uint64_t>(kb) * 1024;
-            } else if (line.substr(0, 10) == "SwapTotal:") {
-                unsigned long kb = 0;
-                std::sscanf(line.c_str(), "SwapTotal: %lu kB", &kb);
-                swapTotal = static_cast<uint64_t>(kb) * 1024;
-            } else if (line.substr(0, 9) == "SwapFree:") {
-                unsigned long kb = 0;
-                std::sscanf(line.c_str(), "SwapFree: %lu kB", &kb);
-                swapFree = static_cast<uint64_t>(kb) * 1024;
+            if (line.compare(0, 9, "MemTotal:") == 0) {
+                totalPhysical = MeminfoKb(line, "MemTotal:") * 1024ULL;
+            } else if (line.compare(0, 13, "MemAvailable:") == 0) {
+                // MemAvailable already accounts for reclaimable page cache
+                // and slab; it is the value "free"-style tools report.
+                availablePhysical = MeminfoKb(line, "MemAvailable:") * 1024ULL;
+                haveAvailable = true;
+            } else if (line.compare(0, 8, "MemFree:") == 0) {
+                memFree = MeminfoKb(line, "MemFree:") * 1024ULL;
+            } else if (line.compare(0, 8, "Buffers:") == 0) {
+                buffers = MeminfoKb(line, "Buffers:") * 1024ULL;
+            } else if (line.compare(0, 7, "Cached:") == 0) {
+                cached = MeminfoKb(line, "Cached:") * 1024ULL;
+            } else if (line.compare(0, 14, "SReclaimable:") == 0) {
+                sReclaimable = MeminfoKb(line, "SReclaimable:") * 1024ULL;
+            } else if (line.compare(0, 10, "SwapTotal:") == 0) {
+                swapTotal = MeminfoKb(line, "SwapTotal:") * 1024ULL;
+            } else if (line.compare(0, 9, "SwapFree:") == 0) {
+                swapFree = MeminfoKb(line, "SwapFree:") * 1024ULL;
             }
         }
-        meminfo.close();
     } else {
-        Logger::Error("Cannot open /proc/meminfo");
+        // MemoryLoop constructs a MemoryInfo every second; one line is enough.
+        static std::atomic<bool> logged{false};
+        tcmt::linux::LogOnce(logged,
+                             "MemoryInfo: /proc/meminfo unreadable; memory stats unavailable",
+                             true);
     }
 
+    // Kernels before 3.14 have no MemAvailable. Approximate it the same way
+    // the kernel does: free + reclaimable cache/slab.
+    if (!haveAvailable) {
+        availablePhysical = memFree + buffers + cached + sReclaimable;
+    }
+    if (availablePhysical > totalPhysical) availablePhysical = totalPhysical;
+
     totalVirtual = totalPhysical + swapTotal;
+    // RAM type/speed live in DMI (root-only on most distributions). There is
+    // no unprivileged sysfs equivalent, so leave them empty instead of
+    // guessing from the CPU model.
     ramSpeed = 0;
-    ramType = "Unknown";
+    ramType.clear();
 }
 
 uint64_t MemoryInfo::GetTotalPhysical() const     { return totalPhysical; }
@@ -196,6 +263,8 @@ uint64_t MemoryInfo::GetAvailablePhysical() const  { return availablePhysical; }
 uint64_t MemoryInfo::GetTotalVirtual() const       { return totalVirtual; }
 uint32_t MemoryInfo::GetRamSpeed() const           { return ramSpeed; }
 std::string MemoryInfo::GetRamType() const         { return ramType; }
+int MemoryInfo::GetRamSlotsTotal() const           { return 0; }
+int MemoryInfo::GetRamSlotsUsed() const            { return 0; }
 
 #else
 #error "Unsupported platform"

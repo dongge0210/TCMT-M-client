@@ -59,6 +59,9 @@ bld/
 *.out
 *.app
 
+# Project notes (autonomous agent journal)
+/.notes/
+
 # Prerequisites
 *.d
 
@@ -114,7 +117,6 @@ litho.docs
 litho.toml
 litho.toml.bak
 src/third_party/sqlite3/sqlite-amalgamation.zip
-docs/API.txt
 docs/docs_architecture_and_protocol_plan_v0.14_full_Version11.md
 .traces
 .remember/tmp/save-session.pid
@@ -124,3 +126,23 @@ tools/ioreport/ioreport_dump
 gha-creds-*.json
 .github/commands/
 .codegraph/daemon.pid
+/data
+/extensions
+/build_err.txt
+/build_out.txt
+
+# IDE encoding tool temp folder
+enc_temp_folder/
+
+# Avalonia build server artifacts
+**/BuildServices/
+
+# tcmt-server runtime state (device registry, snapshots)
+server/data/
+plan.md
+
+# Local-only agent personas
+.github/agents/
+
+# Old Avalonia five-screen views, already merged into the overview
+AvaloniaUI/_archive/

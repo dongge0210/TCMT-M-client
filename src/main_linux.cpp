@@ -4,21 +4,28 @@
 #error "This file should only be compiled for Linux (TCMT_LINUX defined)"
 #endif
 
-#include <chrono>
-#include <iostream>
-#include <sstream>
-#include <iomanip>
-#include <thread>
+#include <algorithm>
 #include <atomic>
-#include <cstring>
+#include <chrono>
+#include <cmath>
 #include <csignal>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/sysinfo.h>
-#include <dirent.h>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+#include <dirent.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include "core/cpu/CpuInfo.h"
 #include "core/gpu/GpuInfo.h"
@@ -29,7 +36,6 @@
 #include "core/disk/DiskInfo.h"
 #include "core/history/HistoryLogger.h"
 #include "core/usb/UsbInfo.h"
-#include "core/notifications/DeviceChangeNotifier.h"
 #include "core/notifications/UserNotifier.h"
 #include "core/MCP/MCPServer.h"
 #include "core/IPC/IPCClient.h"
@@ -37,6 +43,8 @@
 #include "core/temperature/TemperatureWrapper.h"
 #include "core/coordinator/ModuleCoordinator.h"
 #include "core/Utils/Logger.h"
+#include "core/Utils/UserIdentity.h"
+#include "core/Utils/WinUtils.h"
 #include "tui/TuiApp.h"
 
 #include "core/Config/ConfigManager.h"
@@ -94,6 +102,10 @@ int main(int argc, char* argv[]) {
     try {
         Logger::Initialize("system_monitor.log");
         Logger::EnableConsoleOutput(false);
+        // Start at INFO, not WARN: the in-app log page is a diagnostic surface,
+        // and a WARN-only gate meant INFO never reached g_tuiLogBuffer at all —
+        // the page looked permanently empty. config logging.level (below) and
+        // --debug/--verbose refine the level from here.
         Logger::SetLogLevel(LOG_INFO);
         Logger::Info("TCMT Linux Client starting (TUI mode)...");
     } catch (const std::exception& e) {
@@ -110,6 +122,10 @@ int main(int argc, char* argv[]) {
                 Logger::SetLogLevel(LOG_DEBUG);
             else if (logLevel == "warning")
                 Logger::SetLogLevel(LOG_WARNING);
+            else if (logLevel == "error")
+                Logger::SetLogLevel(LOG_ERROR);
+            else
+                Logger::SetLogLevel(LOG_INFO);   // "info", or an unrecognised value
         } else {
             Logger::Warn("No config file found, using defaults");
         }
@@ -122,6 +138,8 @@ int main(int argc, char* argv[]) {
             jsonMode = true;
             break;
         }
+        else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
+        else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
     }
 
     if (jsonMode) {
@@ -156,8 +174,7 @@ int main(int argc, char* argv[]) {
             auto gpu = std::make_unique<GpuInfo>();
             const auto& gpus = gpu->GetGpuData();
             if (!gpus.empty()) {
-                cfg.SetString("gpu.name",
-                    std::string(gpus[0].name.begin(), gpus[0].name.end()));
+                cfg.SetString("gpu.name", WinUtils::WstringToUtf8(gpus[0].name));
                 cfg.SetUint64("gpu.dedicatedMemory", gpus[0].dedicatedMemory);
                 cfg.SetDouble("gpu.usage", gpus[0].usage);
             }
@@ -196,6 +213,7 @@ int main(int argc, char* argv[]) {
             auto temps = TemperatureWrapper::GetTemperatures();
             nlohmann::json tempObj = nlohmann::json::object();
             for (const auto& t : temps) {
+                if (!std::isfinite(t.second)) continue;
                 tempObj[t.first] = t.second;
             }
             cfg.SetJson("temperatures", std::move(tempObj));
@@ -231,7 +249,7 @@ int main(int argc, char* argv[]) {
             Logger::Info("MCP: connected to running TCMT-M via IPC");
             ipc.ClosePipe();
         } else {
-            Logger::Info("MCP: IPC unavailable, using direct hardware reads");
+            Logger::Debug("MCP: IPC unavailable, using direct hardware reads");
         }
 
         server.RegisterTool("get_cpu_status", "CPU usage, cores, frequency, temperature",
@@ -239,13 +257,13 @@ int main(int argc, char* argv[]) {
             nlohmann::json j;
             if (useIpc) {
                 j["name"]    = ipc.ReadString("cpu/name").value_or("");
-                j["usage"]   = ipc.ReadFloat64("cpu/usage").value_or(0.0);
+                j["usage"]   = ipc.ReadFloat("cpu/usage").value_or(0.0);
                 j["cores"]["physical"]    = ipc.ReadInt32("cpu/cores/physical").value_or(0);
                 j["cores"]["performance"] = ipc.ReadInt32("cpu/cores/performance").value_or(0);
                 j["cores"]["efficiency"]  = ipc.ReadInt32("cpu/cores/efficiency").value_or(0);
-                j["frequencies"]["pCore"] = ipc.ReadFloat64("cpu/freq/pCore").value_or(0.0);
-                j["frequencies"]["eCore"] = ipc.ReadFloat64("cpu/freq/eCore").value_or(0.0);
-                j["temperature"] = ipc.ReadFloat64("cpu/temperature").value_or(0.0);
+                j["frequencies"]["pCore"] = ipc.ReadFloat("cpu/freq/pCore").value_or(0.0);
+                j["frequencies"]["eCore"] = ipc.ReadFloat("cpu/freq/eCore").value_or(0.0);
+                j["temperature"] = ipc.ReadFloat("cpu/temperature").value_or(0.0);
             } else {
                 CpuInfo cpu;
                 j["name"] = cpu.GetName();
@@ -256,9 +274,11 @@ int main(int argc, char* argv[]) {
                 j["frequencies"]["pCore"] = cpu.GetLargeCoreSpeed();
                 j["frequencies"]["eCore"] = cpu.GetSmallCoreSpeed();
                 auto temps = TemperatureWrapper::GetTemperatures();
-                for (const auto& [n, t] : temps)
+                for (const auto& [n, t] : temps) {
+                    if (!std::isfinite(t)) continue;
                     if (n.find("CPU") != std::string::npos || n.find("cpu") != std::string::npos)
                         { j["temperature"] = t; break; }
+                }
             }
             return j;
         });
@@ -285,21 +305,23 @@ int main(int argc, char* argv[]) {
             nlohmann::json j;
             if (useIpc) {
                 j["name"]  = ipc.ReadString("gpu/0/name").value_or("");
-                j["usage"] = ipc.ReadFloat64("gpu/0/usage").value_or(0.0);
+                j["usage"] = ipc.ReadFloat("gpu/0/usage").value_or(0.0);
                 j["memory"] = ipc.ReadUInt64("gpu/0/memory").value_or(0);
-                j["temperature"] = ipc.ReadFloat64("gpu/0/temperature").value_or(0.0);
+                j["temperature"] = ipc.ReadFloat("gpu/0/temperature").value_or(0.0);
             } else {
                 GpuInfo gpu;
                 const auto& gpus = gpu.GetGpuData();
                 if (!gpus.empty()) {
-                    j["name"] = std::string(gpus[0].name.begin(), gpus[0].name.end());
+                    j["name"] = WinUtils::WstringToUtf8(gpus[0].name);
                     j["usage"] = gpus[0].usage;
                     j["memory"] = gpus[0].dedicatedMemory;
                 }
                 auto temps = TemperatureWrapper::GetTemperatures();
-                for (const auto& [n, t] : temps)
+                for (const auto& [n, t] : temps) {
+                    if (!std::isfinite(t)) continue;
                     if (n.find("GPU") != std::string::npos || n.find("gpu") != std::string::npos)
                         { j["temperature"] = t; break; }
+                }
             }
             return j;
         });
@@ -386,15 +408,21 @@ int main(int argc, char* argv[]) {
         [&ipc, useIpc]() -> nlohmann::json {
             nlohmann::json j;
             if (useIpc) {
-                for (int i = 0; i < 10; i++) {
-                    auto name = ipc.ReadString("sensor/" + std::to_string(i) + "/name");
-                    if (!name || name->empty()) continue;
-                    auto val = ipc.ReadFloat32("sensor/" + std::to_string(i) + "/value");
-                    if (val) j["sensors"].push_back({{"name", *name}, {"value", *val}});
+                // sensors/json 是整份打包好的数组，形状与下面本地分支一致。
+                // 解析失败就当没有，保持和以前"读不到就不放 sensors 键"一样的行为 ——
+                // 这是给 AI 消费的工具，宁可少给也不能给个形状不对的东西。
+                const std::string raw = ipc.ReadString("sensors/json").value_or("");
+                if (!raw.empty()) {
+                    auto parsed = nlohmann::json::parse(raw, nullptr, false);
+                    if (!parsed.is_discarded() && parsed.is_array()) {
+                        j["sensors"] = std::move(parsed);
+                    }
                 }
             } else {
-                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures())
+                for (const auto& [name, value] : TemperatureWrapper::GetTemperatures()) {
+                    if (!std::isfinite(value)) continue;
                     j["sensors"].push_back({{"name", name}, {"value", value}});
+                }
             }
             return j;
         });
@@ -443,7 +471,7 @@ int main(int argc, char* argv[]) {
     try {
         gpuInfo = std::make_unique<GpuInfo>();
         for (const auto& gpu : gpuInfo->GetGpuData()) {
-            std::string gname(gpu.name.begin(), gpu.name.end());
+            const std::string gname = WinUtils::WstringToUtf8(gpu.name);
             Logger::Debug("GPU: " + gname + " mem=" + FormatSize(gpu.dedicatedMemory));
         }
     } catch (const std::exception& e) {
@@ -483,25 +511,16 @@ int main(int argc, char* argv[]) {
 
     // Static info caching
     static std::string cachedCpuName;
-    static int cachedTotalCores = 0;
-    static int cachedPCores = 0;
-    static int cachedECores = 0;
-    static bool cachedHT = false;
-    static bool cachedVirt = false;
+    static int cachedPhysicalCores = 0;
     if (cpuInfo) {
         cachedCpuName = cpuInfo->GetName();
-        cachedTotalCores = cpuInfo->GetTotalCores();
-        cachedPCores = cpuInfo->GetLargeCores();
-        cachedECores = cpuInfo->GetSmallCores();
-        cachedHT = cpuInfo->IsHyperThreadingEnabled();
-        cachedVirt = cpuInfo->IsVirtualizationEnabled();
+        // Linux has no P/E split: largeCores holds the physical core count.
+        cachedPhysicalCores = cpuInfo->GetLargeCores();
     }
 
     // Start ModuleCoordinator background collection threads
     ModuleCoordinator coordinator;
     coordinator.Start();
-
-    int loopCounter = 1;
 
     while (!g_shouldExit.load() && tuiApp.IsRunning()) {
         try {
@@ -511,10 +530,17 @@ int main(int argc, char* argv[]) {
             tcmt::TuiData data;
             data.osVersion = os.GetVersion();
             data.hardwareModel = os.GetModel();
+            // Login identity is fixed for the process lifetime.
+            static const tcmt::UserIdentity identity = tcmt::GetUserIdentity();
+            data.loginUser = identity.user;
+            data.processElevated = identity.isRoot;
+            data.elevatedViaSudo = identity.viaSudo;
             data.cpuName = cachedCpuName;
-            data.physicalCores = cachedTotalCores;
-            data.performanceCores = cachedPCores;
-            data.efficiencyCores = cachedECores;
+            // No P/E split on Linux; leave both zero so the TUI renders a
+            // plain "Cores: N" line instead of a misleading "P:N E:0".
+            data.physicalCores = cachedPhysicalCores;
+            data.performanceCores = 0;
+            data.efficiencyCores = 0;
 
             // Coordinator snapshot fills CPU, Memory, Disk, Network, Temperature, Power
             {
@@ -538,10 +564,25 @@ int main(int argc, char* argv[]) {
             if (gpuInfo) {
                 gpuInfo->RefreshUsage();
                 const auto& gpus = gpuInfo->GetGpuData();
+                // Full list for the panel/details; the scalars stay on the
+                // first GPU because IPC and JSON report that one.
+                data.gpus.clear();
+                for (const auto& gpu : gpus) {
+                    tcmt::TuiData::GpuEntry e;
+                    e.name = WinUtils::WstringToUtf8(gpu.name);
+                    e.driver = gpu.driver;
+                    e.usage = gpu.usage;
+                    e.memory = gpu.dedicatedMemory;
+                    e.unified = gpu.isUnified;
+                    e.isVirtual = gpu.isVirtual;
+                    e.coreCount = gpu.coreCount;
+                    e.temperature = static_cast<double>(gpu.temperature);
+                    e.clockMhz = gpu.coreClock;
+                    data.gpus.push_back(e);
+                }
                 for (const auto& gpu : gpus) {
                     if (data.gpuName.empty()) {
-                        std::string gn(gpu.name.begin(), gpu.name.end());
-                        data.gpuName = gn;
+                        data.gpuName = WinUtils::WstringToUtf8(gpu.name);
                         data.gpuMemory = gpu.dedicatedMemory;
                     }
                     if (data.gpuUsage == 0.0 && gpu.usage > 0.0) {
@@ -550,12 +591,11 @@ int main(int argc, char* argv[]) {
                 }
             }
 
-            // USB detection (every 10 seconds)
+            // USB detection (every 10 seconds). DeviceChangeNotifier has no Linux
+            // backend (Poll() always returns true), so polling the counter is both
+            // simpler and avoids rescanning sysfs on every frame.
             static int usbCheckCounter = 0;
             static size_t prevUsbCount = 0;
-            static DeviceChangeNotifier s_usbNotify(DeviceChangeNotifier::USB);
-            static DeviceChangeNotifier s_hubNotify(DeviceChangeNotifier::USB_Hub);
-            if (s_usbNotify.Poll() || s_hubNotify.Poll()) usbCheckCounter = 20;
             if (++usbCheckCounter >= 20) {
                 usbCheckCounter = 0;
                 try {
@@ -584,20 +624,37 @@ int main(int argc, char* argv[]) {
             }
             {
                 const auto& wd = s_wifi.GetData();
-                data.hasWiFi = wd.powerOn || wd.isConnected;
+                data.hasWiFi = wd.hasAdapter;
+                data.wifiPowerOn = wd.powerOn;
+                data.wifiConnected = wd.isConnected;
                 data.wifiSSID = wd.ssid;
                 data.wifiBSSID = wd.bssid;
                 data.wifiRSSI = wd.rssi;
                 data.wifiChannel = wd.channel;
                 data.wifiSecurity = wd.security;
                 data.wifiBand = wd.band;
+                data.wifiGen = wd.wifiGen;
                 data.wifiTxRate = wd.txRate;
             }
             {
                 const auto& bd = s_bt.GetData();
                 data.hasBluetooth = bd.adapter.detected;
                 data.btPowerOn = bd.adapter.powerOn;
-                data.btDeviceCount = static_cast<int>(bd.devices.size());
+                data.btDevices.clear();
+                {
+                    int btConnected = 0;
+                    for (const auto& dev : bd.devices) {
+                        tcmt::TuiData::BtDeviceInfo d;
+                        d.name = dev.name;
+                        d.type = dev.type;
+                        d.battery = CompactBatteryText(dev);
+                        d.rssi = dev.rssi;
+                        d.connected = dev.connected;
+                        if (dev.connected) ++btConnected;
+                        data.btDevices.push_back(std::move(d));
+                    }
+                    data.btDeviceCount = btConnected;
+                }
             }
 
             // System uptime / load / process count
@@ -690,8 +747,10 @@ int main(int argc, char* argv[]) {
             int loopMs = (int)std::chrono::duration_cast<std::chrono::milliseconds>(
                 loopEnd - loopStart).count();
             int sleepMs = std::max(500 - loopMs, 50);
-            for (int s = 0; s < 10 && !g_shouldExit.load(); ++s) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            while (sleepMs > 0 && !g_shouldExit.load()) {
+                const int chunk = std::min(sleepMs, 50);
+                std::this_thread::sleep_for(std::chrono::milliseconds(chunk));
+                sleepMs -= chunk;
             }
 
             // Push sensor snapshots to history logger
@@ -712,8 +771,6 @@ int main(int argc, char* argv[]) {
                 }
                 historyLogger.WriteBatch(snapshots);
             }
-
-            loopCounter++;
         }
         catch (const std::exception& e) {
             Logger::Error("Loop error: " + std::string(e.what()));

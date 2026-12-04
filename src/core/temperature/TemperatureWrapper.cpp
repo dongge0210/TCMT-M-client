@@ -1,6 +1,23 @@
 #include "TemperatureWrapper.h"
 #include "../Utils/Logger.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <mutex>
+
+// Super I/O fan tachometers, refreshed by the board reader inside the same
+// temperature pass (the tachs sit behind the same banked window). Static
+// because the temperature thread writes it while the UI thread reads it.
+static std::vector<std::pair<std::string, int>> g_boardFans;
+static std::mutex g_boardFansMutex;
+
+std::vector<std::pair<std::string, int>> TemperatureWrapper::GetFans() {
+    std::lock_guard<std::mutex> lk(g_boardFansMutex);
+    return g_boardFans;
+}
+
 #ifdef TCMT_WINDOWS
 #include "../memory/MemoryTempReader.h"
 #include "../cpu/CpuTempReader.h"
@@ -9,6 +26,7 @@
 #include "BoardTempReader.h"
 #include "IntelOobmsmReader.h"
 #include "IntelMchbarReader.h"
+#include "AcpiThermalZoneReader.h"
 
 bool TemperatureWrapper::initialized = false;
 
@@ -18,14 +36,14 @@ void TemperatureWrapper::Initialize() {
     if (MemoryTempReader::IsAvailable())
         Logger::Info("PawnIO: installed, DIMM/SMBus temperature reading enabled");
     else
-        Logger::Info("PawnIO: not installed, DIMM temperature unavailable");
+        Logger::Debug("PawnIO: not installed, DIMM temperature unavailable");
 }
 
 void TemperatureWrapper::Cleanup() {
     initialized = false;
 }
 
-std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures() {
+std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesImpl() {
     std::vector<std::pair<std::string, double>> temps;
     if (!initialized) return temps;
 
@@ -60,9 +78,16 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
 
     // Motherboard temperature via PawnIO LpcIO (NCT6798D Super I/O)
     try {
-        auto boardTemps = BoardTempReader::ReadAll();
+        std::vector<BoardFan> fans;
+        auto boardTemps = BoardTempReader::ReadAll(&fans);
         for (const auto& bt : boardTemps)
             temps.push_back({bt.name, bt.temperature});
+        {
+            std::lock_guard<std::mutex> lk(g_boardFansMutex);
+            g_boardFans.clear();
+            for (const auto& f : fans)
+                g_boardFans.push_back({f.name, f.rpm});
+        }
     } catch (...) {
         Logger::Debug("BoardTempReader: exception");
     }
@@ -94,6 +119,17 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
         Logger::Debug("RyzenSmuReader: exception");
     }
 
+    // ACPI 热区 —— 上面那几条全都要 PawnIO（要装驱动），这条不要。
+    // 覆盖很一般（常常只有一两个区，台式机可能一个都没有，非管理员也可能拿不到），
+    // 但它是没装 PawnIO 的机器上唯一还能多出来的来源。
+    try {
+        auto zones = AcpiThermalZoneReader::ReadAll();
+        for (const auto& z : zones)
+            temps.push_back({z.name, z.temperature});
+    } catch (...) {
+        Logger::Debug("AcpiThermalZoneReader: exception");
+    }
+
     return temps;
 }
 
@@ -115,8 +151,12 @@ bool TemperatureWrapper::IsInitialized() { return initialized; }
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
+#include <chrono>
 #include <vector>
 #include <string>
+#include <mutex>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
@@ -292,7 +332,7 @@ static bool probe_smc(void) {
 
     kern_return_t kr = open_smc_service(&g_smc_conn);
     if (kr != kIOReturnSuccess) {
-        Logger::Info("TemperatureWrapper: AppleSMC not accessible (kr=0x"
+        Logger::Debug("TemperatureWrapper: AppleSMC not accessible (kr=0x"
                      + std::to_string(kr) + ")");
         return false;
     }
@@ -870,6 +910,10 @@ static std::mutex  g_pm_mutex;
 static std::atomic<bool> g_pm_running{false};
 static std::atomic<bool> g_pm_available{false};
 static std::thread g_pm_thread;
+// Interruptible stop for the powermetrics thread (wake from its idle sleep
+// immediately on shutdown instead of blocking quit for up to 30s).
+static std::mutex g_pm_stop_mutex;
+static std::condition_variable g_pm_stop_cv;
 std::atomic<double> g_pm_pCoreFreq{0.0};
 std::atomic<double> g_pm_eCoreFreq{0.0};
 std::atomic<double> g_pm_gpuFreq{0.0};
@@ -943,10 +987,10 @@ static void powermetrics_thread_func(void) {
     // Warm up: wait 5s before first run so system settles
     std::this_thread::sleep_for(std::chrono::seconds(5));
 
-    // SIGALRM timeout helper: interrupt a blocking read
-    // Signal is process-wide but safe since only this thread uses it
+    // SIGALRM timeout helper: interrupt a blocking read. Keep the no-op
+    // handler installed for the whole thread lifetime — restoring the
+    // default handler would make alarm(15) kill the process on timeout.
     sig_t oldAlrm = signal(SIGALRM, [](int) {});
-    signal(SIGALRM, oldAlrm);  // restore; just want to test signal works
 
     while (g_pm_running.load()) {
         // Run powermetrics with default samplers (includes frequency + power on AS)
@@ -978,13 +1022,17 @@ static void powermetrics_thread_func(void) {
                 if (v > 0) g_pm_gpuFreq.store(v);
             }
             // Power: "CPU Power: 941 mW" / "GPU Power: 591 mW" / "ANE Power: 0 mW"
+            // Power values are milliwatts. They go to the power atomics only:
+            // pushing them into `batch` put "CPU Power" / "GPU Power" rows in
+            // the temperature list, so the Temps panel printed e.g. 3274.0 C
+            // (the wattage in mW) under sudo, where powermetrics actually runs.
             else if (std::strstr(line, "CPU Power:")) {
                 double v = parse_number_line(line);
-                if (v > 0) { g_pm_cpuPower.store(v); batch.push_back({"CPU Power", v}); }
+                if (v > 0) g_pm_cpuPower.store(v);
             }
             else if (std::strstr(line, "GPU Power:")) {
                 double v = parse_number_line(line);
-                if (v > 0) { g_pm_gpuPower.store(v); batch.push_back({"GPU Power", v}); }
+                if (v > 0) g_pm_gpuPower.store(v);
             }
             else if (std::strstr(line, "ANE Power:")) {
                 double v = parse_number_line(line);
@@ -1012,9 +1060,14 @@ static void powermetrics_thread_func(void) {
         }
 
         if (g_pm_running.load()) {
-            std::this_thread::sleep_for(std::chrono::seconds(30));
+            // Sleep between samples, but wake immediately when Cleanup()
+            // signals shutdown so quit is not blocked for up to 30s.
+            std::unique_lock<std::mutex> lk(g_pm_stop_mutex);
+            g_pm_stop_cv.wait_for(lk, std::chrono::seconds(30),
+                                  [] { return !g_pm_running.load(); });
         }
     }
+    signal(SIGALRM, oldAlrm);
     Logger::Debug("TemperatureWrapper: powermetrics thread stopped");
 }
 
@@ -1033,7 +1086,7 @@ static void start_powermetrics_thread(void) {
         checked = true;
     }
     if (!available) {
-        Logger::Info("TemperatureWrapper: powermetrics not available (needs root)");
+        Logger::Debug("TemperatureWrapper: powermetrics not available (needs root)");
         return;
     }
 
@@ -1225,6 +1278,7 @@ void TemperatureWrapper::Cleanup() {
     // Stop powermetrics thread
     if (g_pm_running.load()) {
         g_pm_running = false;
+        g_pm_stop_cv.notify_all();
         if (g_pm_thread.joinable()) g_pm_thread.join();
     }
 
@@ -1249,7 +1303,7 @@ void TemperatureWrapper::Cleanup() {
     initialized = false;
 }
 
-std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures() {
+std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesImpl() {
     std::vector<std::pair<std::string, double>> temps;
 
     if (!initialized) return temps;
@@ -1352,7 +1406,7 @@ static std::string ReadLine(const std::string& path) {
     return val;
 }
 
-std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures() {
+std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesImpl() {
     std::vector<std::pair<std::string, double>> temps;
     if (!initialized) return temps;
 
@@ -1368,7 +1422,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
             if (type.empty()) continue;
 
             double temp = ReadTempMillideg(base + "/temp");
-            if (temp <= 0.0 || temp > 200.0) continue;
+            if (temp <= 0.0 || temp > 150.0) continue;
 
             temps.push_back({type, temp});
         }
@@ -1395,7 +1449,10 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
             struct dirent* hwentry;
             while ((hwentry = readdir(hwEntryDir)) != nullptr) {
                 std::string fname(hwentry->d_name);
-                if (fname.find("temp") != 0) continue;
+                // Only temperature channels belong here. Fans live in
+                // fan*_input (RPM) and are collected separately into
+                // SystemInfo::fans by the coordinator.
+                if (fname.compare(0, 4, "temp") != 0) continue;
 
                 std::string rest = fname.substr(4);
                 size_t usPos = rest.find('_');
@@ -1419,7 +1476,8 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
             for (const auto& input : inputs) {
                 int idx = input.first;
                 double val = input.second;
-                if (val <= 0.0 || val > 200.0) continue;
+                // Reject sensor glitches and unconnected channels.
+                if (val <= 0.0 || val > 150.0) continue;
 
                 std::string label;
                 auto lit = labels.find(idx);
@@ -1434,18 +1492,16 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
         closedir(hwDir);
     }
 
+    // De-duplicate by label, not by value: a package and its first core can
+    // legitimately read the same temperature, and dropping one by value used
+    // to hide real sensors.
+    std::set<std::string> seenLabels;
     std::vector<std::pair<std::string, double>> deduped;
     for (const auto& t : temps) {
-        bool dup = false;
-        for (const auto& d : deduped) {
-            if (std::abs(t.second - d.second) < 0.5) {
-                dup = true;
-                break;
-            }
-        }
-        if (!dup)
-            deduped.push_back(t);
+        if (seenLabels.insert(t.first).second) deduped.push_back(t);
     }
+    std::sort(deduped.begin(), deduped.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
 
     return deduped;
 }
@@ -1462,3 +1518,41 @@ double GetPmAnePower() { return 0.0; }
 #else
 #error "Unsupported platform"
 #endif
+
+// Shared throttling cache: hardware temperature reads are slow and the
+// PawnIO/SMC paths are not thread-safe — multiple callers (TUI sampling
+// loop, snapshot upload) must share ONE read cadence. Serializes on a
+// mutex and refreshes at most once per TTL window.
+std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures() {
+    static std::mutex m;
+    static std::vector<std::pair<std::string, double>> cache;
+    static std::vector<std::string> known;
+    static std::chrono::steady_clock::time_point last = {};
+    static bool first = true;
+    std::lock_guard<std::mutex> lk(m);
+    const auto now = std::chrono::steady_clock::now();
+    if (first || now - last > std::chrono::seconds(2)) {
+        // Every reader enumerates whatever channels the chip exposes, and an
+        // absent channel reports 0, a negative sentinel, or 0xFF. A name that
+        // has produced a good reading stays in the list; when its channel goes
+        // quiet it is reported as N/A instead of silently disappearing.
+        std::map<std::string, double> fresh;
+        for (const auto& s : GetTemperaturesImpl()) {
+            if (!std::isfinite(s.second) || s.second <= 0.0 || s.second >= 125.0)
+                continue;
+            if (std::find(known.begin(), known.end(), s.first) == known.end())
+                known.push_back(s.first);
+            fresh[s.first] = s.second;
+        }
+        constexpr double na = std::numeric_limits<double>::quiet_NaN();
+        cache.clear();
+        cache.reserve(known.size());
+        for (const auto& name : known) {
+            const auto it = fresh.find(name);
+            cache.push_back({name, it == fresh.end() ? na : it->second});
+        }
+        last = now;
+        first = false;
+    }
+    return cache;
+}
