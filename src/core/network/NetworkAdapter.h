@@ -53,9 +53,9 @@ public:
         std::string ip;
         std::string description;
         std::string adapterType; // Wireless/Ethernet
-        bool isEnabled;
-        bool isConnected;
-        uint64_t speed;
+        bool isEnabled = false;
+        bool isConnected = false;
+        uint64_t speed = 0;
         uint64_t downloadSpeed = 0;
         uint64_t uploadSpeed = 0;
         std::string speedString;

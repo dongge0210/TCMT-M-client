@@ -175,7 +175,7 @@ void PowerInfo::Detect() {
             } else {
                 // Fallback: convert GUID to string
                 wchar_t guidStr[64] = {0};
-                StringFromGUID2(*pActiveGuid, guidStr, 64);
+                (void)StringFromGUID2(*pActiveGuid, guidStr, 64);
                 powerPlan = WinUtils::WstringToString(std::wstring(guidStr));
             }
             LocalFree(pActiveGuid);

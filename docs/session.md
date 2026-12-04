@@ -1,5 +1,11 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-04 — PR 134 安全检查与 review 反馈处理
+
+- 复核确认进程趋势刷新和保存字体大小已由后续提交修好，关闭对应的两个未解决 Graphify review thread。
+- 修复 PREfast 对 32 位 tick、未初始化网卡字段、忽略 COM/GUID/CRT 返回值的告警；MSVC SARIF 合并步骤排除 `third_party/` 与 `build/` 的上游及生成代码告警。
+- 本机 `cmake -S .` 配置和 `cmake --build build/macos -j8` 均已通过。
+
 ## 2026-08-12 — 前后端分离：server / viewer 移出 client 仓库
 
 - 结构变更：本仓库的 `server/`（Node 中转）提升为独立仓库/目录 `TCMT-M-server`

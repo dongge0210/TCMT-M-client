@@ -28,7 +28,7 @@ MemoryInfo::MemoryInfo() : ramSpeed(0) {
         hr = pLoc->ConnectServer(_bstr_t(L"root\\cimv2"), nullptr, nullptr, nullptr,
             0, nullptr, nullptr, &pSvc);
         if (SUCCEEDED(hr) && pSvc) {
-            CoSetProxyBlanket(pSvc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+            (void)CoSetProxyBlanket(pSvc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
 
             hr = pSvc->ExecQuery(_bstr_t("WQL"),

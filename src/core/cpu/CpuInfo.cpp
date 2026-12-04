@@ -232,9 +232,9 @@ void CpuInfo::UpdateCoreSpeeds() {
 double CpuInfo::updateUsage() {
     if (!counterInitialized) return cpuUsage;
 
-    static DWORD lastCollectTime = 0;
-    DWORD currentTime = GetTickCount();
-    DWORD delta = currentTime - lastCollectTime;
+    static ULONGLONG lastCollectTime = 0;
+    const ULONGLONG currentTime = GetTickCount64();
+    const ULONGLONG delta = currentTime - lastCollectTime;
     if (delta < 1000) return cpuUsage;
     lastCollectTime = currentTime;
 

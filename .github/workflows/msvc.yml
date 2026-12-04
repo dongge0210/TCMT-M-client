@@ -96,6 +96,16 @@ jobs:
                   merged.results.push(copy);
                 }
               }
+              // Vendor and generated sources are not maintained in this repository.
+              // Analyze application code only; third-party implementations have
+              // their own upstream quality and security processes.
+              merged.results = merged.results.filter((result) => {
+                const locations = result.locations || [];
+                return !locations.some((location) =>
+                  typeof location.physicalLocation?.artifactLocation?.uri === "string" &&
+                  /(^|\/)(third_party|build)(\/|$)/.test(location.physicalLocation.artifactLocation.uri)
+                );
+              });
               merged.tool.driver.rules = rules;
               sarif.runs = [merged];
               fs.writeFileSync(p, JSON.stringify(sarif));

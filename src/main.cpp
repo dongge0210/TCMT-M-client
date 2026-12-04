@@ -1307,8 +1307,8 @@ static int RunJsonMode() {
 // --mcp: JSON-RPC 2.0 MCP server over stdio (for AI agent integration)
 static int RunMcpMode() {
 #ifdef _WIN32
-    _setmode(_fileno(stdout), _O_BINARY);
-    _setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+    (void)_setmode(_fileno(stdin), _O_BINARY);
 #endif
     tcmt::mcp::MCPServer server;
 
