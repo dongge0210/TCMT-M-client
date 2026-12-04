@@ -1717,7 +1717,19 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 Logger::Info("Program is running stable");
             }
             
-            SystemInfo sysInfo{};
+            std::unique_ptr<SystemInfo> sysInfoStorage;
+            try {
+                sysInfoStorage = std::make_unique<SystemInfo>();
+            }
+            catch (const std::exception& e) {
+                Logger::Error("SystemInfo allocation failed: " + std::string(e.what()));
+                continue;
+            }
+            catch (...) {
+                Logger::Error("SystemInfo allocation failed - unknown exception");
+                continue;
+            }
+            SystemInfo& sysInfo = *sysInfoStorage;
             // compressedMemory populated by ModuleCoordinator (PDH \Memory\Modified Page List Bytes)
 
             try {
@@ -1985,8 +1997,10 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     std::thread([wmi]() {
                         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                         bool comInit = SUCCEEDED(hr);
-                        SystemInfo tmp;
+                        std::unique_ptr<SystemInfo> tmpStorage;
                         try {
+                            tmpStorage = std::make_unique<SystemInfo>();
+                            SystemInfo& tmp = *tmpStorage;
                             // Phase 1: fast single-query WMI disk list — publish immediately
                             // so the TUI shows physical disks even if a SMART read hangs.
                             DiskInfo::CollectPhysicalDiskInfo(*wmi, tmp);
