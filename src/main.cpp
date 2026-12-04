@@ -2000,17 +2000,17 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                 auto disks = tmp.physicalDisks;
                                 for (const auto& d : disks) {
                                     if (d.physicalIndex < 0) continue;
-                                    std::thread([d]() {
-                                        PhysicalDiskSmartData out = d;
+                                    auto out = std::make_unique<PhysicalDiskSmartData>(d);
+                                    std::thread([out = std::move(out)]() {
                                         bool ok = false;
                                         try {
-                                            ok = SmartReader::Read(out.physicalIndex, out);
+                                            ok = SmartReader::Read(out->physicalIndex, *out);
                                         } catch (...) {}
                                         if (ok) {
                                             std::lock_guard<std::mutex> lock(*physDiskMutex);
                                             for (auto& e : *cachedPhysDisks) {
-                                                if (e.physicalIndex == out.physicalIndex) {
-                                                    e = out;
+                                                if (e.physicalIndex == out->physicalIndex) {
+                                                    e = *out;
                                                     break;
                                                 }
                                             }

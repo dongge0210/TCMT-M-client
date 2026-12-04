@@ -2059,8 +2059,9 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
             uiOptions_ = draftUiOptions_;
             if (uiOptionsHandler_) uiOptionsHandler_(draftUiOptions_);
             {
-                std::lock_guard<std::mutex> lock(dataMutex_);
+                std::unique_lock<std::mutex> settingsLock(dataMutex_);
                 serverSettings_ = draftSettings_;
+                settingsLock.unlock();
             }
             g_lang = draftLang_;   // keep the language chosen in this form
             if (languageHandler_) languageHandler_(draftLang_);   // let main persist it
@@ -2179,17 +2180,20 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
               draftUiOptions_.tempNaWarn ? " ON " : " OFF ");
 
     // Status + hints
+    std::string status;
     {
-        std::lock_guard<std::mutex> lock(dataMutex_);
+        std::unique_lock<std::mutex> statusLock(dataMutex_);
         // Prefer the live status from the monitor loop (data_ is refreshed
         // every frame); fall back to the last-saved settings value.
-        const std::string st = !data_.serverStatus.empty() ? data_.serverStatus
+        status = !data_.serverStatus.empty() ? data_.serverStatus
             : (serverSettings_.status.empty()
                 ? (serverSettings_.enabled ? "starting..." : "disabled")
                 : serverSettings_.status);
-        const std::string stLine = std::string(" ") + Tr("settings.status") + st;
-        mvwprintw(stdscr, y0 + 12, x0 + 2, "%s", utf8_truncate(stLine, W - 4).c_str());
+        statusLock.unlock();
     }
+    const std::string statusLine = std::string(" ") + Tr("settings.status") + status;
+    mvwprintw(stdscr, y0 + 12, x0 + 2, "%s",
+              utf8_truncate(statusLine, W - 4).c_str());
     mvwprintw(stdscr, y0 + 13, x0 + 2, " %s",
               utf8_truncate(Tr("settings.hint1"), W - 4).c_str());
     mvwprintw(stdscr, y0 + 14, x0 + 2, " %s",
