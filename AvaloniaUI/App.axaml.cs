@@ -44,9 +44,10 @@ public partial class App : Application
                 // Listen for font changes from Settings
                 var fontService = Services.GetRequiredService<IFontService>();
                 var cjkFallback = fontService.GetCjkFallbackFont();
-                Action<string, double> onFontChanged = (family, _) =>
+                Action<string, double> onFontChanged = (family, size) =>
                 {
                     mainWindow.FontFamily = new FontFamily($"{family}, {cjkFallback}");
+                    mainWindow.FontSize = size;
                 };
                 fontService.FontChanged += onFontChanged;
 
