@@ -10,6 +10,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>   // PDH_MORE_DATA / PDH_CSTATUS_*: not pulled in by pdh.h here
 #include <cwctype>
+#include <memory>
 #pragma comment(lib, "wbemuuid.lib")
 #pragma comment(lib, "pdh.lib")
 
@@ -125,7 +126,8 @@ void DiskInfo::CollectPhysicalDiskInfo(WmiManager& wmi, SystemInfo& sysInfo) {
             if (SUCCEEDED(obj->Get(L"Index", 0, &vIndex, 0, 0))
                 && (vIndex.vt == VT_I4 || vIndex.vt == VT_UI4)) {
                 int idx = (vIndex.vt == VT_I4) ? vIndex.intVal : static_cast<int>(vIndex.uintVal);
-                PhysicalDiskSmartData data{};
+                auto dataPtr = std::make_unique<PhysicalDiskSmartData>();
+                PhysicalDiskSmartData& data = *dataPtr;
                 data.physicalIndex = idx;
                 if (SUCCEEDED(obj->Get(L"Model", 0, &vModel, 0, 0)) && vModel.vt == VT_BSTR)
                     wcsncpy_s(data.model, vModel.bstrVal, _TRUNCATE);
@@ -363,7 +365,8 @@ void DiskInfo::CollectPhysicalDisks(WmiManager& wmi, const std::vector<DiskData>
             if (SUCCEEDED(obj->Get(L"Index", 0, &vIndex, 0, 0))
                 && (vIndex.vt == VT_I4 || vIndex.vt == VT_UI4)) {
                 int idx = (vIndex.vt == VT_I4) ? vIndex.intVal : static_cast<int>(vIndex.uintVal);
-                PhysicalDiskSmartData data{};
+                auto dataPtr = std::make_unique<PhysicalDiskSmartData>();
+                PhysicalDiskSmartData& data = *dataPtr;
                 data.physicalIndex = idx;
                 if (SUCCEEDED(obj->Get(L"Model", 0, &vModel, 0, 0)) && vModel.vt == VT_BSTR)
                     wcsncpy_s(data.model, vModel.bstrVal, _TRUNCATE);

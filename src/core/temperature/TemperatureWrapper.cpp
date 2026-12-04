@@ -1544,7 +1544,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
                 known.push_back(s.first);
             fresh[s.first] = s.second;
         }
-        const double na = std::numeric_limits<double>::quiet_NaN();
+        constexpr double na = std::numeric_limits<double>::quiet_NaN();
         cache.clear();
         cache.reserve(known.size());
         for (const auto& name : known) {

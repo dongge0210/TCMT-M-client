@@ -453,9 +453,9 @@ static double DerivePowerMw(nvmlDevice_t dev, int slot) {
     if (NVML_SUCCESS != s.api->getTotalEnergy(dev, &mj)) return -1;
 
     struct Sample {
-        unsigned long long mj;
-        std::chrono::steady_clock::time_point at;
-        bool valid;
+        unsigned long long mj = 0;
+        std::chrono::steady_clock::time_point at{};
+        bool valid = false;
     };
     static Sample samples[16] = {};
     Sample& st = samples[slot];
