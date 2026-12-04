@@ -4,7 +4,7 @@
 
 - 复核确认进程趋势刷新和保存字体大小已由后续提交修好，关闭对应的两个未解决 Graphify review thread。
 - 修复 PREfast 对 32 位 tick、未初始化网卡字段、忽略 COM/GUID/CRT 返回值的告警；MSVC SARIF 合并步骤排除 `third_party/` 与 `build/` 的上游及生成代码告警。
-- 继续处理后续 PREfast 的 8 条告警：SMART worker 的大结构改为堆分配，设置页锁改为显式解锁并缩短持锁区间；去掉物理盘 SMART 快照的重复深拷贝，处理复查后剩余的栈用量告警。
+- 继续处理后续 PREfast 的 8 条告警：SMART worker 的大结构改为堆分配，设置页锁改为显式解锁并缩短持锁区间；针对复查仍出现的栈用量告警，改为交换物理盘缓存快照、再为 SMART worker 单独建堆副本。
 - 本机 `cmake -S .` 配置和 `cmake --build build/macos -j8` 均已通过。
 
 ## 2026-08-12 — 前后端分离：server / viewer 移出 client 仓库

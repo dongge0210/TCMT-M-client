@@ -1991,15 +1991,21 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             // so the TUI shows physical disks even if a SMART read hangs.
                             DiskInfo::CollectPhysicalDiskInfo(*wmi, tmp);
                             if (!tmp.physicalDisks.empty()) {
+                                std::vector<std::unique_ptr<PhysicalDiskSmartData>> smartReads;
+                                smartReads.reserve(tmp.physicalDisks.size());
+                                for (const auto& disk : tmp.physicalDisks) {
+                                    if (disk.physicalIndex >= 0) {
+                                        smartReads.push_back(
+                                            std::make_unique<PhysicalDiskSmartData>(disk));
+                                    }
+                                }
                                 {
                                     std::lock_guard<std::mutex> lock(*physDiskMutex);
-                                    *cachedPhysDisks = tmp.physicalDisks;
+                                    cachedPhysDisks->swap(tmp.physicalDisks);
                                 }
                                 // Phase 2: SMART per disk on its own thread — a hung drive
                                 // never blocks the list or the other disks.
-                                for (const auto& d : tmp.physicalDisks) {
-                                    if (d.physicalIndex < 0) continue;
-                                    auto out = std::make_unique<PhysicalDiskSmartData>(d);
+                                for (auto& out : smartReads) {
                                     std::thread([out = std::move(out)]() {
                                         bool ok = false;
                                         try {
