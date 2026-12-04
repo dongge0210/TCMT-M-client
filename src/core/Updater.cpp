@@ -20,6 +20,8 @@
 #include <netdb.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <cerrno>
 #endif
 
 #ifndef _WIN32
@@ -49,6 +51,41 @@ void SetStatus(Updater::State s, std::string text, std::atomic<int>* state,
     std::lock_guard<std::mutex> lk(*m);
     *status = std::move(text);
 }
+
+#ifdef TCMT_USE_TLS
+// The release script ships one executable inside a .tar.gz. Extract only the
+// known member; the archive has already been checked against the signed
+// manifest hash before this runs.
+bool ExtractTarGzBinary(const std::string& archivePath, const std::string& destPath) {
+    std::string dir = destPath + ".unpack-XXXXXX";
+    if (!mkdtemp(dir.data())) return false;
+
+    const char* tar = access("/usr/bin/tar", X_OK) == 0 ? "/usr/bin/tar" : "/bin/tar";
+    const pid_t pid = fork();
+    if (pid == 0) {
+        execl(tar, "tar", "-xzf", archivePath.c_str(), "-C", dir.c_str(),
+              "TCMT-M", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (pid < 0) {
+        rmdir(dir.c_str());
+        return false;
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    const std::string member = dir + "/TCMT-M";
+    struct stat st {};
+    bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+              lstat(member.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+    if (ok) {
+        ok = rename(member.c_str(), destPath.c_str()) == 0;
+        if (ok) chmod(destPath.c_str(), 0755);
+    }
+    rmdir(dir.c_str());
+    return ok;
+}
+#endif
 
 // "0.2.1" style numeric-dotted comparison; missing parts count as 0.
 int CompareVersions(const std::string& a, const std::string& b) {
@@ -320,7 +357,29 @@ void Updater::DownloadThread() {
     // (On Unix a running executable can be replaced in place; the new
     // binary takes effect on next launch.)
     std::string tmp = exePath_ + ".new";
-    {
+    const bool gzip = data.size() >= 2 &&
+        static_cast<unsigned char>(data[0]) == 0x1f &&
+        static_cast<unsigned char>(data[1]) == 0x8b;
+    if (gzip) {
+        // Releases are tar.gz archives; the executable inside must be
+        // extracted before it can replace the current one.
+        const std::string archive = exePath_ + ".update.tar.gz";
+        {
+            std::ofstream f(archive, std::ios::binary | std::ios::trunc);
+            if (!f) {
+                SetStatus(State::Failed, tcmt::Tr("update.fail.tmp"), &state_, &mutex_, &status_);
+                return;
+            }
+            f.write(data.data(), (std::streamsize)data.size());
+        }
+        const bool extracted = ExtractTarGzBinary(archive, tmp);
+        unlink(archive.c_str());
+        if (!extracted) {
+            unlink(tmp.c_str());
+            SetStatus(State::Failed, tcmt::Tr("update.fail.bin"), &state_, &mutex_, &status_);
+            return;
+        }
+    } else {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) {
             SetStatus(State::Failed, tcmt::Tr("update.fail.tmp"), &state_, &mutex_, &status_);
