@@ -4219,8 +4219,15 @@ void TuiApp::CyclePanelFocus(int dir) {
 // it moved the dashboard selection from behind the page the user was reading.
 int TuiApp::MapMouseEvent(int rows, int cols) {
 #ifdef KEY_MOUSE
+    auto readMouse = [](MEVENT* ev) {
+#ifdef __PDCURSES__
+        return nc_getmouse(ev);
+#else
+        return getmouse(ev);
+#endif
+    };
     MEVENT mev;
-    if (getmouse(&mev) != OK) return ERR;
+    if (readMouse(&mev) != OK) return ERR;
     (void)cols;
 
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
@@ -4237,7 +4244,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             if (nx == ERR) break;
             if (nx == KEY_MOUSE) {
                 MEVENT m2;
-                if (getmouse(&m2) == OK) {
+                if (readMouse(&m2) == OK) {
                     // Any report carries a position; accept it even when a
                     // button is held, so a drag keeps the cue under the
                     // pointer instead of freezing it at the press point.
@@ -4268,7 +4275,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             if (nx == ERR) break;
             if (nx == KEY_MOUSE) {
                 MEVENT m2;
-                if (getmouse(&m2) == OK &&
+                if (readMouse(&m2) == OK &&
                     (m2.bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED))) {
                     steps += (m2.bstate & BUTTON4_PRESSED) ? -1 : 1;
                     continue;
