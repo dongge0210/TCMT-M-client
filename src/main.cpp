@@ -1997,8 +1997,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                 }
                                 // Phase 2: SMART per disk on its own thread — a hung drive
                                 // never blocks the list or the other disks.
-                                auto disks = tmp.physicalDisks;
-                                for (const auto& d : disks) {
+                                for (const auto& d : tmp.physicalDisks) {
                                     if (d.physicalIndex < 0) continue;
                                     auto out = std::make_unique<PhysicalDiskSmartData>(d);
                                     std::thread([out = std::move(out)]() {
