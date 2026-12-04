@@ -1798,8 +1798,8 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
 
             // Coordinator snapshot fills CPU, Memory, Temperature, Power, Disk
             {
-                tcmt::TuiData tempTui;
-                coordinator.Snapshot(sysInfo, tempTui);
+                auto tempTui = std::make_unique<tcmt::TuiData>();
+                coordinator.Snapshot(sysInfo, *tempTui);
             }
 
             if (!gpuCache.IsInitialized()) {
@@ -2177,7 +2177,8 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
             
             // Update TUI with current data
             try {
-                tcmt::TuiData tuiData;
+                auto tuiDataStorage = std::make_unique<tcmt::TuiData>();
+                tcmt::TuiData& tuiData = *tuiDataStorage;
                 // Login identity is fixed for the process lifetime.
                 static const tcmt::UserIdentity identity = tcmt::GetUserIdentity();
                 tuiData.loginUser = identity.user;
