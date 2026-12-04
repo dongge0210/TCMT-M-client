@@ -205,10 +205,10 @@ void IPCServer::ServerLoop() {
         // ConnectNamedPipe only means the peer called Connect(); the four-byte
         // request usually arrives a moment later, so give it a bounded wait
         // before treating the pipe as a normal client.
+        bool helloPresent = false;
         {
             BYTE head[PIPE_MSG_HEADER_SIZE] = {};
             bool quitRequest = false;
-            bool helloPresent = false;
             for (int waited = 0; waited < 300; waited += 10) {
                 DWORD peeked = 0, avail = 0;
                 if (!PeekNamedPipe(hPipe, head, sizeof(head), &peeked, &avail, nullptr))
