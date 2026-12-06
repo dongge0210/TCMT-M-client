@@ -1,14 +1,12 @@
 # TCMT Repository Directory
 
-332 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+322 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
 |-- .codegraph/
 |   |-- .gitignore
 |-- .github/
-|   |-- agents/
-|   |   |-- tcmt-dev.agent.md
 |   |-- workflows/
 |   |   |-- build.yml    -- CI build (Windows + macOS)
 |   |   |-- msvc.yml
@@ -86,25 +84,6 @@
 |   |   |-- ProcessesView.axaml.cs
 |   |   |-- SettingsView.axaml
 |   |   |-- SettingsView.axaml.cs
-|   |-- _archive/
-|   |   |-- ViewModels/
-|   |   |   |-- CpuViewModel.cs
-|   |   |   |-- GpuViewModel.cs
-|   |   |   |-- MemoryViewModel.cs
-|   |   |   |-- StorageViewModel.cs
-|   |   |   |-- TemperaturesViewModel.cs
-|   |   |-- Views/
-|   |   |   |-- CpuView.axaml
-|   |   |   |-- CpuView.axaml.cs
-|   |   |   |-- GpuView.axaml
-|   |   |   |-- GpuView.axaml.cs
-|   |   |   |-- MemoryView.axaml
-|   |   |   |-- MemoryView.axaml.cs
-|   |   |   |-- StorageView.axaml
-|   |   |   |-- StorageView.axaml.cs
-|   |   |   |-- TemperaturesView.axaml
-|   |   |   |-- TemperaturesView.axaml.cs
-|   |   |-- README.md    -- Project overview (zh)
 |   |-- designs/
 |   |   |-- README.md    -- Project overview (zh)
 |   |   |-- design-prototype.html
@@ -116,10 +95,13 @@
 |   |-- design-notes.md
 |   |-- global.json    -- .NET SDK pinning
 |-- cmake/
+|   |-- libpsl/
+|   |   |-- CMakeLists.txt    -- Core library + executable build
 |   |-- Dependencies.cmake    -- find_package resolution
 |   |-- Options.cmake    -- Compile options and flags
 |   |-- PDCurses.vcxproj    -- PDCurses VS project
 |   |-- Platform.cmake    -- Win32 vs macOS detection
+|   |-- QuitRunningInstance.cmake
 |-- designs/
 |   |-- vendor/
 |   |   |-- three/
@@ -272,6 +254,11 @@
 |   |   |   |-- MemoryTempReader.h
 |   |   |   |-- PawnIOWrapper.cpp
 |   |   |   |-- PawnIOWrapper.h
+|   |   |-- net/
+|   |   |   |-- DeviceWebSocket.cpp
+|   |   |   |-- DeviceWebSocket.h
+|   |   |   |-- HttpClient.cpp
+|   |   |   |-- HttpClient.h
 |   |   |-- network/
 |   |   |   |-- NetworkAdapter.cpp    -- GetAdaptersAddresses / getifaddrs + throughput
 |   |   |   |-- NetworkAdapter.h    -- NIC info header
@@ -368,11 +355,12 @@
 |   |   |-- USBMonitor-cpp
 |   |   |-- curl
 |   |   |-- json
+|   |   |-- libpsl
 |   |   |-- libusb_scsi_command
 |   |   |-- openssl
 |   |   |-- sqlite
 |   |   |-- tpm2-tss
-|   |   |-- zlib
+|   |   |-- zstd
 |   |-- tools/
 |   |   |-- sensor_recorder.mm
 |   |-- tui/

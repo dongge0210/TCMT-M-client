@@ -4,7 +4,7 @@ public static class AppConstants
 {
     public const string AppName = "TCMT";
     public const string AppDisplayName = "系统硬件监视器";
-    // 版本串带阶段标记：ALPHA_0.0.79。
+    // 版本串带阶段标记：ALPHA_0.0.80。
     //
     // 改版本时这六处一起改（没有单一来源，靠人记住 —— 已经漂过两次，见 CLAUDE.md）：
     //   CMakeLists.txt                        project(VERSION) + TCMT_VERSION_DISPLAY
@@ -16,7 +16,7 @@ public static class AppConstants
     //
     // C++ 侧正常构建时由 CMake 注入，DataStruct.h 那个只是兜底 —— 但兜底也要跟着改，
     // 否则不经过 CMake 的构建（比如 Windows 的 vcxproj）会显示旧号。
-    public const string AppVersion = "ALPHA_0.0.79";
+    public const string AppVersion = "ALPHA_0.0.80";
     
     // UI Constants
     /// <summary>Sidebar width. MainWindow.axaml currently hardcodes 200 in its column definition —

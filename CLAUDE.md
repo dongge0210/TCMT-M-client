@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Cross-platform hardware monitoring tool (ALPHA_0.0.79, GPL-3.0). Monitors CPU, GPU, memory, disk, network, WiFi, Bluetooth, OS, and temperature data, exposing results via shared memory IPC for a desktop UI or TUI.
+Cross-platform hardware monitoring tool (ALPHA_0.0.80, GPL-3.0). Monitors CPU, GPU, memory, disk, network, WiFi, Bluetooth, OS, and temperature data, exposing results via shared memory IPC for a desktop UI or TUI.
 
 **Version.** One string, `ALPHA_<主>.<次>.<修订>` — the stage marker stays in front because
 everything shipped so far is alpha and the wire format is not frozen. Six places carry a copy:
 
 | 位置 | 值 | 备注 |
 |---|---|---|
-| `CMakeLists.txt` | `project(VERSION 0.0.79)` + `TCMT_VERSION_DISPLAY` | `project()` 只吃数字，`ALPHA_` 在 `TCMT_VERSION_DISPLAY` 里拼 |
+| `CMakeLists.txt` | `project(VERSION 0.0.80)` + `TCMT_VERSION_DISPLAY` | `project()` 只吃数字，`ALPHA_` 在 `TCMT_VERSION_DISPLAY` 里拼 |
 | `src/core/DataStruct/DataStruct.h` | `TCMT_VERSION_STR` | 兜底值；CMake 正常构建时会覆盖它，但 vcxproj 那条路会用到 |
 | `AvaloniaUI/Core/Constants.cs` | `AppConstants.AppVersion` | 界面离线时显示的那个 |
 | `AvaloniaUI/TCMT.Avalonia.csproj` | `<AssemblyVersion>` | 同样只能填数字，不带 `ALPHA_` |
@@ -21,8 +21,8 @@ everything shipped so far is alpha and the wire format is not frozen. Six places
 They have drifted twice already — that is how `alpha-0.2` (2026-05-11, only two files touched)
 and `2.0.0` (2026-06-17 merge) got in. There is no single source; change all six together.
 
-`ALPHA_0.0.79` is 11 characters and fits `appVersion[16]`. **Adding a git suffix would not** —
-`ALPHA_0.0.79-129ead3a` is 20 and would be truncated at 15; that change needs the field widened
+`ALPHA_0.0.80` is 11 characters and fits `appVersion[16]`. **Adding a git suffix would not** —
+`ALPHA_0.0.80-129ead3a` is 20 and would be truncated at 15; that change needs the field widened
 first.
 
 **Two separate build systems co-exist:**

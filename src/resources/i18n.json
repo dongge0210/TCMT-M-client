@@ -939,6 +939,7 @@
   "band.mode": { "en": "   Mode: ", "zh-Hans": "   模式 " },
   "band.connections": { "en": " Connections ", "zh-Hans": " 连接 " },
   "band.system": { "en": " System ", "zh-Hans": " 系统 " },
+  "band.version": { "en": " Version ", "zh-Hans": " 版本 " },
   "band.list": { "en": "   [c=list]", "zh-Hans": "   [c=列表]" },
   "cpu.cores": { "en": "Cores:", "zh-Hans": "核心：" },
   "mem.used": { "en": "Used:", "zh-Hans": "已用：" },

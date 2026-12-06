@@ -9,8 +9,18 @@
 extern "C" bool pdc_ansi;
 #endif
 #include "TuiApp.h"
+#include "core/DataStruct/DataStruct.h"
 #include "core/I18n.h"
 #include "core/Utils/Logger.h"   // log page header shows the active level
+#if defined(_MSC_VER) && !defined(TCMT_GIT_SHA) && __has_include("TCMTBuildInfo.generated.h")
+#include "TCMTBuildInfo.generated.h"
+#endif
+#ifndef TCMT_GIT_SHA
+#define TCMT_GIT_SHA "nogit"
+#endif
+#ifndef TCMT_VERSION_LABEL
+#define TCMT_VERSION_LABEL TCMT_VERSION_STR
+#endif
 #include <ctime>
 #include <cstring>
 #include <cstdio>
@@ -4376,7 +4386,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             return ERR;   // handled — the next frame paints the selection
         }
         // Click on the bottom Connections status row -> client list ('c').
-        if (mev.y == rows - 3 && mev.x >= 1 && mev.x < cols - 1) {
+        if (mev.y == rows - 4 && mev.x >= 1 && mev.x < cols - 1) {
             connListPage_ = true;
             clear();
             return ERR;
@@ -4904,10 +4914,9 @@ void TuiApp::Run() {
         // under the top border just doubled the chrome.)
 
         // Vertical divider — confined to the panel content area; the rows
-        // below (Connections/System/bottom border) are reserved bands.
-        // Divider runs alongside the content area, which now extends two
-        // rows deeper (the bottom status rows are compact, tier-1 chrome).
-        int maxContentRow = rows - 6;
+        // below (status bands and bottom border) are reserved.
+        // Keep the divider above the expanded status footer.
+        int maxContentRow = rows - 7;
         for (int r = 2; r <= maxContentRow; r++) {
             mvwprintw(stdscr, r, divCol, "|");
         }
@@ -4984,8 +4993,8 @@ void TuiApp::Run() {
         }
 
         // === Left panels (CPU + GPU + Memory + processes) ===
-        // The bottom band is rows-4..rows-2, with a separator rule on rows-5;
-        // content may reach rows-6 and anything below is wiped.
+        // The bottom band is rows-5..rows-2, with a separator rule on rows-6;
+        // content may reach rows-7 and anything below is wiped.
         //
         // Layout rule (compact mode). Below kCompactRows rows the full stack
         // does not fit: on an 80x24 terminal the process list lost every
@@ -4997,7 +5006,7 @@ void TuiApp::Run() {
         //     left, and the pinned region is wiped first so a panel that
         //     overran cannot leave fragments under the list.
         //   - The two blank spacer rows before the list are dropped.
-        int maxY = rows - 5;
+        int maxY = rows - 6;
         const bool compact = (rows < kCompactRows);
         panelHits_.clear();   // rebuilt below: only panels drawn this frame are focusable
         int ly = 2;
@@ -5123,17 +5132,18 @@ void TuiApp::Run() {
 
         // === Bottom status rows (GUI tier-1) ===
         // The old framed Connections + System bands (6 rows incl. two
-        // separators) collapse into three compact rows, giving the panels
-        // two extra rows while keeping every piece of information:
-        //   rows-5  separator rule
-        //   rows-4  verdict | uptime | load | procs (plain)
-        //   rows-3  [Connections] clients · push (single severity color)
-        //   rows-2  [System] OS ······ battery   (battery keeps its color)
-        // Content may run down to rows-6; anything below is wiped and
+        // separators) collapse into four compact rows, giving the panels
+        // one extra row while keeping every piece of information:
+        //   rows-6  separator rule
+        //   rows-5  verdict | uptime | load | procs (plain)
+        //   rows-4  [Connections] clients · push (single severity color)
+        //   rows-3  [System] OS ······ battery   (battery keeps its color)
+        //   rows-2  [Version] app version | Git commit
+        // Content may run down to rows-7; anything below is wiped and
         // these rows repaint on top, so panel overrun can never corrupt them.
         int contentEnd = ly > ry ? ly : ry;
-        if (contentEnd >= rows - 5) contentEnd = rows - 6;
-        for (int r = rows - 5; r <= rows - 2; ++r) {
+        if (contentEnd >= rows - 6) contentEnd = rows - 7;
+        for (int r = rows - 6; r <= rows - 2; ++r) {
             mvhline(r, 0, ' ', cols);
             // The wipe also erased the side borders on these rows; put them
             // back so the frame stays closed down to the bottom rule.
@@ -5142,11 +5152,11 @@ void TuiApp::Run() {
         }
         // Rule between the panels and the status band, drawn after the wipe
         // so a panel that overran cannot leave fragments on it.
-        mvhline(rows - 5, 1, '-', cols - 2);
-        mvwaddch(stdscr, rows - 5, 0, '+');
-        mvwaddch(stdscr, rows - 5, cols - 1, '+');
+        mvhline(rows - 6, 1, '-', cols - 2);
+        mvwaddch(stdscr, rows - 6, 0, '+');
+        mvwaddch(stdscr, rows - 6, cols - 1, '+');
 
-        // Row rows-4: uptime | load | processes | login user (was System line 2).
+        // Row rows-5: uptime | load | processes | login user (was System line 2).
         // The user is last so a narrow terminal truncates it before the
         // machine-wide numbers; under sudo it is the only place the login
         // account is visible without leaving the dashboard.
@@ -5177,17 +5187,17 @@ void TuiApp::Run() {
             if (!consoleMode_.empty()) {
                 sysStr += Tr("band.mode") + consoleMode_;
             }
-            const int verdictW = DrawVerdict(stdscr, data, rows - 4, 2);
+            const int verdictW = DrawVerdict(stdscr, data, rows - 5, 2);
             const int statusX = (verdictW > 0) ? (2 + verdictW + 3) : 2;
             if (verdictW > 0) {
                 // Keep the verdict visually separate from the system line.
-                mvwaddch(stdscr, rows - 4, 2 + verdictW + 1, '|');
+                mvwaddch(stdscr, rows - 5, 2 + verdictW + 1, '|');
             }
-            mvwprintw(stdscr, rows - 4, statusX, "%s",
+            mvwprintw(stdscr, rows - 5, statusX, "%s",
                       TrimRight(sysStr, cols - statusX - 2).c_str());
         }
 
-        // Row rows-3: Connections + server push on one line. One severity
+        // Row rows-4: Connections + server push on one line. One severity
         // color for the whole row: red on push error, yellow while
         // connecting, green when clients are attached or uploading.
         if (data.connectionCount >= 0) {
@@ -5237,39 +5247,52 @@ void TuiApp::Run() {
             line += Tr("band.list");   // 'c' expands this chip into the client list
             // The whole row is clickable (opens the client list), so any
             // pointer position on it bolds the chip.
-            const chtype connHov = (g_hoverEnabled && g_hoverY == rows - 3) ? A_BOLD : 0;
+            const chtype connHov = (g_hoverEnabled && g_hoverY == rows - 4) ? A_BOLD : 0;
             const std::string connChip = Tr("band.connections");
             wattron(stdscr, A_REVERSE | connHov);
-            mvwprintw(stdscr, rows - 3, 1, "%s", connChip.c_str());
+            mvwprintw(stdscr, rows - 4, 1, "%s", connChip.c_str());
             wattroff(stdscr, A_REVERSE | connHov);
             const int chipEnd = 1 + utf8_display_width(connChip);
             const int availW = (cols > chipEnd + 1) ? (cols - chipEnd - 1) : 1;
             if (color >= 0) wattron(stdscr, SeverityAttr(color));
-            mvwprintw(stdscr, rows - 3, chipEnd, "%s",
+            mvwprintw(stdscr, rows - 4, chipEnd, "%s",
                       TrimRight(line, availW).c_str());
             if (color >= 0) wattroff(stdscr, SeverityAttr(color));
         }
 
-        // Row rows-2: [System] OS · battery (battery keeps its severity color).
+        // Row rows-3: [System] OS · battery (battery keeps its severity color).
         const std::string sysChip = Tr("band.system");
         const int sysEnd = 1 + utf8_display_width(sysChip);
         wattron(stdscr, A_REVERSE);
-        mvwprintw(stdscr, rows - 2, 1, "%s", sysChip.c_str());
+        mvwprintw(stdscr, rows - 3, 1, "%s", sysChip.c_str());
         wattroff(stdscr, A_REVERSE);
         if (!data.osVersion.empty()) {
             const std::string os = TrimRight(data.osVersion, (cols > sysEnd + 30) ? cols - sysEnd - 26 : 12);
-            mvwprintw(stdscr, rows - 2, sysEnd, "%s", os.c_str());
+            mvwprintw(stdscr, rows - 3, sysEnd, "%s", os.c_str());
         } else {
-            mvwprintw(stdscr, rows - 2, sysEnd, "%s",
+            mvwprintw(stdscr, rows - 3, sysEnd, "%s",
                       utf8_truncate(Tr("sys.unknown_os"), cols - sysEnd - 2).c_str());
         }
         if (data.batteryPercent >= 0 && data.batteryPercent <= 100) {
             auto batStr = (data.acOnline ? "AC" : "BAT") + std::string(" ") + std::to_string(data.batteryPercent) + "%";
             const int color = LowIsWorsePair(data.batteryPercent, kBattWarn, kBattCrit);
             if (color >= 0) wattron(stdscr, SeverityAttr(color));
-            mvwprintw(stdscr, rows - 2, cols - static_cast<int>(batStr.size()) - 2, "%s", batStr.c_str());
+            mvwprintw(stdscr, rows - 3, cols - static_cast<int>(batStr.size()) - 2, "%s", batStr.c_str());
             if (color >= 0) wattroff(stdscr, SeverityAttr(color));
         }
+
+        // Row rows-2: version and the first seven characters of the Git hash.
+        const std::string versionLabel = TCMT_VERSION_LABEL;
+        const std::string gitSha = TCMT_GIT_SHA;
+        const std::string shortSha = gitSha.substr(0, 7);
+        const std::string versionChip = Tr("band.version");
+        const int versionEnd = 1 + utf8_display_width(versionChip);
+        wattron(stdscr, A_REVERSE);
+        mvwprintw(stdscr, rows - 2, 1, "%s", versionChip.c_str());
+        wattroff(stdscr, A_REVERSE);
+        const std::string buildInfo = versionLabel + " | Git " + shortSha;
+        mvwprintw(stdscr, rows - 2, versionEnd, "%s",
+                  TrimRight(buildInfo, cols - versionEnd - 2).c_str());
 
         // Bottom border — repainted last so panel overflow can never leave
         // stray cells on it after the band wipe above.

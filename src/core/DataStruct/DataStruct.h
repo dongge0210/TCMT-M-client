@@ -11,7 +11,7 @@
 // 兜底值，正常构建时由 CMake 用根 CMakeLists 的 TCMT_VERSION_DISPLAY 覆盖。
 // 改版本时六处一起改，清单见 AvaloniaUI/Core/Constants.cs 上面。
 #ifndef TCMT_VERSION_STR
-#define TCMT_VERSION_STR "ALPHA_0.0.79"
+#define TCMT_VERSION_STR "ALPHA_0.0.80"
 #endif
 
 // Platform abstraction

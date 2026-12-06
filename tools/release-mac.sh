@@ -12,14 +12,14 @@ cd "$REPO_ROOT"
 
 # 版本串 = 阶段标记 + 数字，两段都在根 CMakeLists 里，跟 CMake 自己用的是同一处：
 #   set(TCMT_VERSION_DISPLAY "ALPHA_${PROJECT_VERSION}")   → ALPHA_
-#   project(TCMT-M VERSION 0.0.79)                         → 0.0.79
+#   project(TCMT-M VERSION 0.0.80)                         → 0.0.80
 # 不带 git 短 SHA：那是给「同一个版本号的不同构建」区分的，发布包跟版本对齐就够了。
 VERSION_PREFIX="$(sed -n 's/^set(TCMT_VERSION_DISPLAY "\([A-Za-z_]*\)\${PROJECT_VERSION}.*/\1/p' CMakeLists.txt | head -1)"
 VERSION_NUMBER="$(sed -n '/^project(TCMT-M/,/^)/p' CMakeLists.txt | sed -n 's/^ *VERSION \([0-9.]*\).*/\1/p' | head -1)"
 VERSION="${1:-${VERSION_PREFIX}${VERSION_NUMBER}}"
 if [ -z "$VERSION" ]; then echo "无法确定版本号，请显式传入"; exit 1; fi
 
-# tag 只放数字（v0.0.79）—— 它是标识符，ALPHA_ 那个阶段标记是给人看的，
+# tag 只放数字（v0.0.80）—— 它是标识符，ALPHA_ 那个阶段标记是给人看的，
 # 放在 release 标题、manifest 和文件名里就够了。更新器比的是 manifest 里的 version，
 # tag 长什么样不影响它。
 TAG="v${VERSION#${VERSION_PREFIX}}"

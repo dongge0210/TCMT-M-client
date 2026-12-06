@@ -742,9 +742,13 @@ elseif(TCMT_LINUX)
     )
 endif()
 
-# 注入的是带阶段标记的那份（ALPHA_0.0.79），不是 PROJECT_VERSION —— 见根 CMakeLists 里
+# 注入的是带阶段标记的那份（ALPHA_0.0.80），不是 PROJECT_VERSION —— 见根 CMakeLists 里
 # TCMT_VERSION_DISPLAY 的说明。界面和 MCP 显示的就是这个串。
-target_compile_definitions(TCMTCore PUBLIC TCMT_VERSION_STR="${TCMT_VERSION_DISPLAY}")
+target_compile_definitions(TCMTCore PUBLIC
+    TCMT_VERSION_STR="${TCMT_VERSION_DISPLAY}"
+    TCMT_GIT_SHA="${TCMT_GIT_SHA}"
+    TCMT_VERSION_LABEL="ALPHA_${PROJECT_VERSION}"
+)
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 

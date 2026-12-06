@@ -1,5 +1,9 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-06 — 版本更新
+
+- 当前版本更新为 `ALPHA_0.0.80`，同步 CMake、C++ 兜底值、Avalonia、MCP 和项目说明。
+
 ## 2026-12-04 — PR 134 安全检查与 review 反馈处理
 
 - 复核确认进程趋势刷新和保存字体大小已由后续提交修好，关闭对应的两个未解决 Graphify review thread。
