@@ -749,11 +749,17 @@ int main(int argc, char* argv[]) {
     for (int sig : {SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL})
         std::signal(sig, FatalSignalHandler);
 
+    bool mcpMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--mcp") == 0) mcpMode = true;
+    }
+    const char* logPath = mcpMode ? "system_monitor-mcp.log" : "system_monitor.log";
+
     try {
-        Logger::Initialize("system_monitor.log");
+        Logger::Initialize(logPath);
         // Direct descriptor for the signal and crash handlers: the Logger queue
         // is not safe to touch there, but the final line still has to land.
-        g_exitLogFd = open("system_monitor.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+        g_exitLogFd = open(logPath, O_WRONLY | O_APPEND | O_CREAT, 0644);
         Logger::EnableConsoleOutput(false);  // TUI takes over console
         // Start at INFO, not WARN: the in-app log page is a diagnostic surface,
         // and a WARN-only gate meant INFO never reached g_tuiLogBuffer at all —
@@ -949,13 +955,6 @@ int main(int argc, char* argv[]) {
     }
 
     // ======================== --mcp Mode ========================
-    bool mcpMode = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--mcp") {
-            mcpMode = true;
-            break;
-        }
-    }
     if (mcpMode) {
         tcmt::mcp::MCPServer server;
 

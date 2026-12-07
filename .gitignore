@@ -141,6 +141,10 @@ enc_temp_folder/
 server/data/
 plan.md
 
+# CodeQL database and query artifacts
+cpp-database/
+cpp-results.sarif
+
 # Local-only agent personas
 .github/agents/
 

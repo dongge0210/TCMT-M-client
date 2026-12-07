@@ -27,17 +27,31 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DOC = join(ROOT, "docs", "repo-directory.md");
 
-const KNOWN_EXT =
-  "h|cpp|mm|c|cs|axaml|md|json|cmake|yml|txt|sln|vcxproj|filters|sh|mjs|manifest|ico|py";
-
-/** 旧文档里能对上的「文件名 -- 说明」照抄，其余留空 —— 编出来的说明比没有更坏。 */
+/** 旧文档里能对上的「仓库相对路径 -- 说明」照抄，其余留空 —— 编出来的说明比没有更坏。 */
 function carryOverDescriptions() {
   if (!existsSync(DOC)) return new Map();
   const text = readFileSync(DOC, "utf8");
-  const re = new RegExp(`([A-Za-z0-9_./-]+\\.(?:${KNOWN_EXT}))\\s+--\\s+(.+)`, "g");
   const known = new Map();
-  for (const m of text.matchAll(re)) {
-    known.set(m[1].split("/").pop(), m[2].trim());
+  const stack = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^((?:\|   )*)\|-- (.+)$/);
+    if (!m) continue;
+    const depth = m[1].length / 4;
+    let rest = m[2];
+    let desc = "";
+    const sep = rest.search(/\s{4}--\s+/);
+    if (sep >= 0) {
+      desc = rest.slice(sep).replace(/^\s{4}--\s+/, "").trim();
+      rest = rest.slice(0, sep).trim();
+    } else {
+      rest = rest.trim();
+    }
+    stack.length = depth;
+    if (rest.endsWith("/")) {
+      stack[depth] = rest;
+    } else {
+      known.set(stack.slice(0, depth).join("") + rest, desc);
+    }
   }
   return known;
 }
@@ -57,14 +71,14 @@ function buildTree(files) {
   return tree;
 }
 
-function render(node, known, prefix, out) {
+function render(node, known, prefix, rel, out) {
   for (const [key, value] of node) {
     if (key === "__files__") continue;
     out.push(`${prefix}|-- ${key}/`);
-    render(value, known, `${prefix}|   `, out);
+    render(value, known, `${prefix}|   `, `${rel}${key}/`, out);
   }
   for (const f of node.get("__files__") ?? []) {
-    const desc = known.get(f);
+    const desc = known.get(`${rel}${f}`);
     out.push(`${prefix}|-- ${f}${desc ? `    -- ${desc}` : ""}`);
   }
 }
@@ -81,7 +95,7 @@ const out = [
   "",
   "```",
 ];
-render(buildTree(files), carryOverDescriptions(), "", out);
+render(buildTree(files), carryOverDescriptions(), "", "", out);
 out.push("```");
 
 writeFileSync(DOC, out.join("\n") + "\n", "utf8");

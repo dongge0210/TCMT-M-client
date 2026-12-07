@@ -99,8 +99,14 @@ int main(int argc, char* argv[]) {
     std::signal(SIGINT, SignalHandler);
     std::signal(SIGTERM, SignalHandler);
 
+    bool mcpMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--mcp") mcpMode = true;
+    }
+    const char* logPath = mcpMode ? "system_monitor-mcp.log" : "system_monitor.log";
+
     try {
-        Logger::Initialize("system_monitor.log");
+        Logger::Initialize(logPath);
         Logger::EnableConsoleOutput(false);
         // Start at INFO, not WARN: the in-app log page is a diagnostic surface,
         // and a WARN-only gate meant INFO never reached g_tuiLogBuffer at all —
@@ -233,13 +239,6 @@ int main(int argc, char* argv[]) {
     }
 
     // ======================== --mcp Mode ========================
-    bool mcpMode = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--mcp") {
-            mcpMode = true;
-            break;
-        }
-    }
     if (mcpMode) {
         tcmt::mcp::MCPServer server;
 

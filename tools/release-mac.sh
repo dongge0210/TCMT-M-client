@@ -28,9 +28,11 @@ KEY="$HOME/.tcmt/updater/update_key.pem"
 if [ ! -f "$KEY" ]; then echo "缺少签名私钥: $KEY"; exit 1; fi
 
 echo "==> 构建 Release ($VERSION)"
+cmake -S . -B build/macos -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build/macos -j8 >/dev/null
 
-BIN="build/macos/src/TCMT-M"
+APP="build/macos/src/TCMT-M.app"
+BIN="$APP/Contents/MacOS/TCMT-M"
 
 # 构建出来的二进制里那个版本串必须和要发的版本对得上 —— 不然发出去的是一个
 # 自称别的版本的包，更新器拿到会拿去跟自己比，结果没人说得清。这条链从来没跑通过，
@@ -45,7 +47,7 @@ echo "    二进制自报版本: $BUILT_VERSION"
 
 TARBALL="TCMT-M-$VERSION.tar.gz"
 rm -f "$TARBALL"
-tar -czf "$TARBALL" -C "$(dirname "$BIN")" "$(basename "$BIN")"
+tar -czf "$TARBALL" -C "$(dirname "$APP")" "$(basename "$APP")"
 
 SHA=$(shasum -a 256 "$TARBALL" | awk '{print $1}')
 

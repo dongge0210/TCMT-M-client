@@ -2939,13 +2939,19 @@ int main(int argc, char* argv[]) {
     
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
+    const bool earlyMcp = argc > 1 && std::string(argv[1]) == "--mcp";
+    const bool earlyJson = argc > 1 && std::string(argv[1]) == "--json";
+    const std::string logName = earlyMcp ? "system_monitor-mcp.log"
+                              : earlyJson ? "system_monitor-json.log"
+                                          : "system_monitor.log";
+
     try {
         try {
             Logger::EnableConsoleOutput(true);
             // Absolute path next to the exe — the process may be auto-elevated
             // (ShellExecuteEx runas) which changes the working directory, so a
             // relative "system_monitor.log" would land in System32 or elsewhere.
-            Logger::Initialize(WinUtils::GetExecutableDirectory() + "\\system_monitor.log");
+            Logger::Initialize(WinUtils::GetExecutableDirectory() + "\\" + logName);
             Logger::SetLogLevel(LOG_INFO);      // default: INFO+ (matches main_mac/main_linux); --debug lowers it
             Logger::Info("Program started");
         }

@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <cerrno>
+#include <filesystem>
 #endif
 
 #ifndef _WIN32
@@ -81,6 +82,50 @@ bool ExtractTarGzBinary(const std::string& archivePath, const std::string& destP
     if (ok) {
         ok = rename(member.c_str(), destPath.c_str()) == 0;
         if (ok) chmod(destPath.c_str(), 0755);
+    }
+    rmdir(dir.c_str());
+    return ok;
+}
+
+std::string BundlePathFromExe(const std::string& exe) {
+    const size_t p = exe.find(".app/Contents/MacOS/");
+    return p == std::string::npos ? std::string() : exe.substr(0, p + 4);
+}
+
+// Replace the whole signed bundle, not just the Mach-O inside it. The running
+// process keeps using the old inode until the next launch.
+bool ExtractTarGzBundle(const std::string& archivePath, const std::string& bundlePath) {
+    std::string dir = bundlePath + ".unpack-XXXXXX";
+    if (!mkdtemp(dir.data())) return false;
+
+    const char* tar = access("/usr/bin/tar", X_OK) == 0 ? "/usr/bin/tar" : "/bin/tar";
+    const pid_t pid = fork();
+    if (pid == 0) {
+        execl(tar, "tar", "-xzf", archivePath.c_str(), "-C", dir.c_str(),
+              "TCMT-M.app", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    if (pid < 0) {
+        rmdir(dir.c_str());
+        return false;
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    const std::string member = dir + "/TCMT-M.app";
+    struct stat st {};
+    bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+              lstat(member.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    if (ok) {
+        const std::string old = bundlePath + ".old";
+        std::error_code ec;
+        std::filesystem::remove_all(old, ec);
+        ok = rename(bundlePath.c_str(), old.c_str()) == 0;
+        if (ok) {
+            ok = rename(member.c_str(), bundlePath.c_str()) == 0;
+            if (!ok) rename(old.c_str(), bundlePath.c_str());
+        }
+        if (ok) std::filesystem::remove_all(old, ec);
     }
     rmdir(dir.c_str());
     return ok;
@@ -360,9 +405,11 @@ void Updater::DownloadThread() {
     const bool gzip = data.size() >= 2 &&
         static_cast<unsigned char>(data[0]) == 0x1f &&
         static_cast<unsigned char>(data[1]) == 0x8b;
+    bool bundleInstalled = false;
     if (gzip) {
-        // Releases are tar.gz archives; the executable inside must be
-        // extracted before it can replace the current one.
+        // Releases are tar.gz archives; extract the signed bundle as a unit.
+        // Older releases contain a bare executable, which still falls back to
+        // the single-file path below.
         const std::string archive = exePath_ + ".update.tar.gz";
         {
             std::ofstream f(archive, std::ios::binary | std::ios::trunc);
@@ -372,7 +419,9 @@ void Updater::DownloadThread() {
             }
             f.write(data.data(), (std::streamsize)data.size());
         }
-        const bool extracted = ExtractTarGzBinary(archive, tmp);
+        const std::string bundle = BundlePathFromExe(exePath_);
+        if (!bundle.empty()) bundleInstalled = ExtractTarGzBundle(archive, bundle);
+        bool extracted = bundleInstalled || ExtractTarGzBinary(archive, tmp);
         unlink(archive.c_str());
         if (!extracted) {
             unlink(tmp.c_str());
@@ -389,7 +438,7 @@ void Updater::DownloadThread() {
         f.close();
         chmod(tmp.c_str(), 0755);
     }
-    if (rename(tmp.c_str(), exePath_.c_str()) != 0) {
+    if (!bundleInstalled && rename(tmp.c_str(), exePath_.c_str()) != 0) {
         unlink(tmp.c_str());
         SetStatus(State::Failed, tcmt::Tr("update.fail.bin"), &state_, &mutex_, &status_);
         return;
