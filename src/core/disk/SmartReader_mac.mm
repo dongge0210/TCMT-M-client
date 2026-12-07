@@ -147,45 +147,10 @@ static const WCHAR* GetSmartAttrName(uint8_t id) {
 }
 
 static const WCHAR* GetSmartAttrDesc(uint8_t id) {
-    switch (id) {
-        case 1:   return u"底层数据读取错误率，反映磁盘表面或磁头读取可靠性";
-        case 3:   return u"磁盘电机从静止到达工作转速所需时间";
-        case 15:  return u"SSD/闪存介质数据完整性错误计数，>0 需关注";
-        case 16:  return u"存储的错误信息日志总条目数";
-        case 4:   return u"硬盘磁头启停/加载卸载的累计次数";
-        case 5:   return u"已被映射到备用扇区的坏扇区数量，>0 说明磁盘开始老化";
-        case 7:   return u"磁头定位到目标磁道的错误率";
-        case 9:   return u"磁盘累计通电运行小时数";
-        case 12:  return u"磁盘累计通电/断电循环次数";
-        case 169: return u"SSD 剩余可擦写寿命百分比，100=全新，0=耗尽";
-        case 170: return u"SSD 可用于替换坏块的预留空间百分比";
-        case 171: return u"SSD 编程(写入)操作失败的总次数";
-        case 172: return u"SSD 擦除操作失败的总次数";
-        case 173: return u"SSD 各块的擦写次数均衡程度，数值越低越不均匀";
-        case 174: return u"非正常断电导致磁盘停止工作的次数";
-        case 177: return u"SSD 擦写磨损程度，100=全新，数值越低磨损越严重";
-        case 187: return u"已检测到但无法通过 ECC 纠正的数据错误数";
-        case 188: return u"磁盘命令执行超时的累计次数";
-        case 190: return u"硬盘内部气流温度（摄氏度）";
-        case 192: return u"异常断电后磁头紧急缩回/撤离的次数";
-        case 193: return u"磁头加载/卸载到停泊区的累计次数";
-        case 194: return u"磁盘当前工作温度（摄氏度），过高会缩短寿命";
-        case 196: return u"已被重新分配到备用扇区的扇区事件计数，>0 需关注";
-        case 197: return u"当前已检测到不稳定但尚未重新分配的待处理扇区数";
-        case 198: return u"无法通过 ECC 和重试修复的永久性坏扇区数";
-        case 199: return u"SATA 数据线传输 CRC 校验错误，常由数据线/接口接触不良引起";
-        case 230: return u"SSD 剩余寿命百分比，类似 169/177";
-        case 231: return u"SSD 剩余寿命百分比，100=全新，0=耗尽";
-        case 232: return u"SSD 可用于替换坏块的空间余量百分比";
-        case 233: return u"SSD NAND 闪存累计写入数据量";
-        case 234: return u"SSD 所有块的平均擦写次数";
-        case 235: return u"SSD 单个块的最高擦写次数";
-        case 202: return u"SSD 已消耗的写入寿命百分比，数值越高磨损越严重";
-        case 241: return u"主机通过接口向磁盘累计写入的数据总量";
-        case 242: return u"主机通过接口从磁盘累计读取的数据总量";
-        case 246: return u"SSD 自出厂以来所有块的累计擦写总次数";
-        default:  return u"";
-    }
+    char key[24];
+    snprintf(key, sizeof(key), "smart.desc.%u", static_cast<unsigned>(id));
+    const char* text = tcmt::Tr(key);
+    return (text && *text) ? WideFromUtf8(text) : u"";
 }
 
 // ====================================================================
