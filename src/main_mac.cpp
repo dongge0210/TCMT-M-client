@@ -2087,6 +2087,10 @@ int main(int argc, char* argv[]) {
                         pe.cpuTimeMs = e.cpuTimeMs;
                         pe.state = e.state;
                         pe.user = e.user;
+                        pe.path = e.path;
+                        pe.ppid = e.ppid;
+                        pe.parentName = e.parentName;
+                        pe.parentPath = e.parentPath;
                         data.topProcesses.push_back(pe);
                     }
                 }

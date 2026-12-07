@@ -2281,6 +2281,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                       tcmt::TuiData::ProcessTopEntry pe;
                       pe.pid = e.pid;
                       pe.name = e.name;
+                      pe.path = e.path;
                       pe.memoryBytes = e.memoryBytes;
                       pe.cpuPercent = e.cpuPercent;
                       pe.gpuPercent = e.gpuPercent;
@@ -2289,6 +2290,9 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                       pe.cpuTimeMs = e.cpuTimeMs;
                       pe.state = e.state;
                       pe.user = e.user;
+                      pe.ppid = e.ppid;
+                      pe.parentName = e.parentName;
+                      pe.parentPath = e.parentPath;
                       tuiData.topProcesses.push_back(pe);
 
                       SystemInfo::ProcData sd;

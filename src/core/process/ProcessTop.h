@@ -13,6 +13,9 @@ typedef int pid_t;
 struct ProcessTopEntry {
     pid_t pid = 0;
     std::string name;
+    // Executable path, filled by the sampler when it is already querying the
+    // process; empty when the system refuses it.
+    std::string path;
     uint64_t memoryBytes = 0;  // RSS
     double cpuPercent = 0.0;   // estimated from delta
     // Share of the GPU's busy time, 0..100. Negative means the platform has no
@@ -32,6 +35,10 @@ struct ProcessTopEntry {
     // do not all have a TUI column yet; they are collected so the process
     // details view and IPC consumers do not have to re-query the kernel.
     int ppid = -1;
+    // Parent identity, resolved by the sampler when it already has the parent
+    // handy. Empty when the parent has exited or the system refuses access.
+    std::string parentName;
+    std::string parentPath;
     int handles = -1;
     uint32_t sessionId = 0;
     int basePriority = 0;

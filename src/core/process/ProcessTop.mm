@@ -15,6 +15,25 @@
 // The state word shown next to each process in the list, straight from
 // pbi_status. It stays English by design — status short words are part of the
 // label layer, like stale/FOLLOW/N/A.
+// Parent identity for the details page. The two calls fail independently
+// (the parent may have exited since the row was sampled), so each field is
+// filled on its own and the page renders whatever is missing as N/A.
+static void ResolveParent(int ppid, std::string& name, std::string& path) {
+    if (ppid <= 0) return;
+    char pathBuf[PROC_PIDPATHINFO_MAXSIZE] = {};
+    const int pathLen = proc_pidpath(ppid, pathBuf, sizeof(pathBuf));
+    if (pathLen > 0) path.assign(pathBuf, static_cast<size_t>(pathLen));
+    // PID 1 is launchd on every macOS system; proc_name can be refused for it,
+    // so spell out the name. The path keeps whatever the lookup returned.
+    if (ppid == 1) {
+        name = "launchd";
+        return;
+    }
+    char nameBuf[256] = {};
+    const int nameLen = proc_name(ppid, nameBuf, sizeof(nameBuf));
+    if (nameLen > 0) name.assign(nameBuf, static_cast<size_t>(nameLen));
+}
+
 static const char* ProcStateWord(uint32_t status) {
     switch (status) {
         case 1:  return "idle";    // SIDL
@@ -197,6 +216,8 @@ void ProcessTop::Refresh() {
     std::vector<int> thr(topN, -1);
     std::vector<uint64_t> cpuMs(topN, 0);
     std::vector<std::string> stateOf(topN), userOf(topN);
+    std::vector<int> ppidOf(topN, -1);
+    std::vector<std::string> parentNameOf(topN), parentPathOf(topN);
     for (int i = 0; i < topN; i++) {
         pid_t pid = byMem[i].first;
         proc_taskinfo taskInfo;
@@ -213,6 +234,8 @@ void ProcessTop::Refresh() {
         proc_bsdinfo bi;
         if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) == sizeof(bi)) {
             stateOf[i] = ProcStateWord(bi.pbi_status);
+            ppidOf[i] = static_cast<int>(bi.pbi_ppid);
+            ResolveParent(ppidOf[i], parentNameOf[i], parentPathOf[i]);
             // uid -> name, cached: a handful of uids repeat across the rows and
             // getpwuid_r can block on a directory service (LDAP/AD) on each call.
             static std::unordered_map<uid_t, std::string> uidNames;
@@ -296,6 +319,14 @@ void ProcessTop::Refresh() {
         e.cpuTimeMs = cpuMs[i];
         e.state = stateOf[i];
         e.user = userOf[i];
+        e.ppid = ppidOf[i];
+        e.parentName = parentNameOf[i];
+        e.parentPath = parentPathOf[i];
+        // Executable path of the row itself; the details page shows it above
+        // the parent block. proc_pidpath can fail for other users' processes.
+        char selfPath[PROC_PIDPATHINFO_MAXSIZE] = {};
+        const int selfLen = proc_pidpath(pid, selfPath, sizeof(selfPath));
+        if (selfLen > 0) e.path.assign(selfPath, static_cast<size_t>(selfLen));
         // Get process name
         char nameBuf[PROC_PIDPATHINFO_MAXSIZE] = {};
         int nameLen = proc_name(pid, nameBuf, sizeof(nameBuf));

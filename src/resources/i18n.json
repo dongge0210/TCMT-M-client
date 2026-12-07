@@ -871,6 +871,18 @@
     "en": "PID",
     "zh-Hans": "进程号"
   },
+  "process.path": {
+    "en": "Path",
+    "zh-Hans": "路径"
+  },
+  "process.parent": {
+    "en": "Parent",
+    "zh-Hans": "父进程"
+  },
+  "process.parent_path": {
+    "en": "Parent path",
+    "zh-Hans": "父进程路径"
+  },
   "process.cpu": {
     "en": "CPU",
     "zh-Hans": "CPU 占用"

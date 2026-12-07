@@ -103,6 +103,23 @@ std::string WideToUtf8(const WCHAR* data, int chars) {
     return out;
 }
 
+// Parent executable identity for the process details page. Protected processes
+// refuse PROCESS_QUERY_LIMITED_INFORMATION; both fields then stay empty and the
+// page renders N/A instead of guessing from the image name table.
+void ResolveParentByIdentity(DWORD pid, std::string& name, std::string& path) {
+    if (pid == 0 || pid == static_cast<DWORD>(-1)) return;
+    HANDLE proc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return;
+    std::vector<wchar_t> buf(32768, L'\0');
+    DWORD len = static_cast<DWORD>(buf.size());
+    if (::QueryFullProcessImageNameW(proc, 0, buf.data(), &len) && len > 0) {
+        path = WideToUtf8(buf.data(), static_cast<int>(len));
+        const size_t slash = path.find_last_of("\\/");
+        name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    }
+    ::CloseHandle(proc);
+}
+
 // Owning user of the process, as UTF-8. Empty when the token cannot be read
 // (protected processes); the TUI renders that as N/A.
 std::string ProcessUserUtf8(DWORD pid) {
@@ -413,6 +430,18 @@ void ProcessMonitor::Refresh() {
                 emitted[pid] = true;
                 ordered.push_back(collected[it->second]);
             }
+        }
+        // Parent identity is only read by the details page, and the list is
+        // already capped here, so resolve it after the trim rather than for
+        // every process the kernel reports.
+        for (auto& e : ordered) {
+            if (e.ppid > 0) {
+                ResolveParentByIdentity(static_cast<DWORD>(e.ppid),
+                                        e.parentName, e.parentPath);
+            }
+            // The same query gives the row its own executable path.
+            std::string ignoredName;
+            ResolveParentByIdentity(static_cast<DWORD>(e.pid), ignoredName, e.path);
         }
         entries_ = std::move(ordered);
     }

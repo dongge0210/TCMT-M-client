@@ -3639,6 +3639,22 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
              static_cast<int>(p.pid));
     emit(buf);
 
+    emit(std::string(Tr("process.path")) + ": "
+         + (p.path.empty() ? std::string("N/A") : p.path));
+
+    // Parent identity: name and pid on one line, executable path below. Both
+    // may be unavailable (the parent exited, or the system refuses the query),
+    // and the page says N/A instead of inventing a name.
+    if (p.ppid > 0) {
+        snprintf(buf, sizeof(buf), "%s: %s (%d)", Tr("process.parent"),
+                 p.parentName.empty() ? "N/A" : p.parentName.c_str(), p.ppid);
+        emit(buf);
+        emit(std::string(Tr("process.parent_path")) + ": "
+             + (p.parentPath.empty() ? std::string("N/A") : p.parentPath));
+    } else {
+        emit(std::string(Tr("process.parent")) + ": N/A");
+    }
+
     {
         snprintf(buf, sizeof(buf), "%s: %.1f%%", Tr("process.cpu"), p.cpuPercent);
         const int pair = HighIsWorsePair(p.cpuPercent, kProcCpuWarn, kProcCpuCrit);
@@ -5253,9 +5269,13 @@ void TuiApp::Run() {
             mvwprintw(stdscr, rows - 4, 1, "%s", connChip.c_str());
             wattroff(stdscr, A_REVERSE | connHov);
             const int chipEnd = 1 + utf8_display_width(connChip);
-            const int availW = (cols > chipEnd + 1) ? (cols - chipEnd - 1) : 1;
+            // One blank column outside the reversed chip: its trailing space
+            // is part of the highlighted cell and reads as chip padding, not
+            // as separation from the text that follows.
+            const int textX = chipEnd + 1;
+            const int availW = (cols > textX + 1) ? (cols - textX - 1) : 1;
             if (color >= 0) wattron(stdscr, SeverityAttr(color));
-            mvwprintw(stdscr, rows - 4, chipEnd, "%s",
+            mvwprintw(stdscr, rows - 4, textX, "%s",
                       TrimRight(line, availW).c_str());
             if (color >= 0) wattroff(stdscr, SeverityAttr(color));
         }
@@ -5263,15 +5283,16 @@ void TuiApp::Run() {
         // Row rows-3: [System] OS · battery (battery keeps its severity color).
         const std::string sysChip = Tr("band.system");
         const int sysEnd = 1 + utf8_display_width(sysChip);
+        const int sysX = sysEnd + 1;   // one blank column outside the reversed chip
         wattron(stdscr, A_REVERSE);
         mvwprintw(stdscr, rows - 3, 1, "%s", sysChip.c_str());
         wattroff(stdscr, A_REVERSE);
         if (!data.osVersion.empty()) {
-            const std::string os = TrimRight(data.osVersion, (cols > sysEnd + 30) ? cols - sysEnd - 26 : 12);
-            mvwprintw(stdscr, rows - 3, sysEnd, "%s", os.c_str());
+            const std::string os = TrimRight(data.osVersion, (cols > sysX + 30) ? cols - sysX - 26 : 12);
+            mvwprintw(stdscr, rows - 3, sysX, "%s", os.c_str());
         } else {
-            mvwprintw(stdscr, rows - 3, sysEnd, "%s",
-                      utf8_truncate(Tr("sys.unknown_os"), cols - sysEnd - 2).c_str());
+            mvwprintw(stdscr, rows - 3, sysX, "%s",
+                      utf8_truncate(Tr("sys.unknown_os"), cols - sysX - 2).c_str());
         }
         if (data.batteryPercent >= 0 && data.batteryPercent <= 100) {
             auto batStr = (data.acOnline ? "AC" : "BAT") + std::string(" ") + std::to_string(data.batteryPercent) + "%";
@@ -5287,12 +5308,13 @@ void TuiApp::Run() {
         const std::string shortSha = gitSha.substr(0, 7);
         const std::string versionChip = Tr("band.version");
         const int versionEnd = 1 + utf8_display_width(versionChip);
+        const int versionX = versionEnd + 1;   // one blank column outside the reversed chip
         wattron(stdscr, A_REVERSE);
         mvwprintw(stdscr, rows - 2, 1, "%s", versionChip.c_str());
         wattroff(stdscr, A_REVERSE);
         const std::string buildInfo = versionLabel + " | Git " + shortSha;
-        mvwprintw(stdscr, rows - 2, versionEnd, "%s",
-                  TrimRight(buildInfo, cols - versionEnd - 2).c_str());
+        mvwprintw(stdscr, rows - 2, versionX, "%s",
+                  TrimRight(buildInfo, cols - versionX - 2).c_str());
 
         // Bottom border — repainted last so panel overflow can never leave
         // stray cells on it after the band wipe above.

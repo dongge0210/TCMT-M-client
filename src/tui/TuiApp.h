@@ -386,6 +386,8 @@ struct TuiData {
     struct ProcessTopEntry {
         pid_t pid = 0;
         std::string name;
+        // Executable path; empty when the collector could not read it.
+        std::string path;
         uint64_t memoryBytes = 0;
         double cpuPercent = 0.0;
         // GPU share; -1 when this platform has no per-process source.
@@ -397,6 +399,11 @@ struct TuiData {
         uint64_t cpuTimeMs = 0;
         std::string state;
         std::string user;
+        // Parent process, resolved by the collector while the row is sampled.
+        // Empty names/paths stay empty and the details page renders N/A.
+        int ppid = -1;
+        std::string parentName;
+        std::string parentPath;
     };
     std::vector<ProcessTopEntry> topProcesses;
 
