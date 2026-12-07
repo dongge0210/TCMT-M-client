@@ -42,7 +42,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.1" />
+    <PackageReference Include="Avalonia" Version="12.2.1" />
     <!-- 不用 Avalonia.Desktop：这个元包无条件依赖 Win32、X11、FreeDesktop、Native 四套后端，
          每个平台的产物里都混着另外两套（macOS 的 Release 里就有 Avalonia.Win32/X11/FreeDesktop
          和 Tmds.DBus.Protocol）。按宿主只引一个后端；两个渲染包是 Desktop 原本替我们引的。
