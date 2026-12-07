@@ -69,7 +69,7 @@ struct ModuleData {
     // 静态分析（C26495）会一直报未初始化。运行时多半被 vector 的零初始化盖住了，
     // 但让"结构体自己保证有初值"比依赖调用方怎么构造它更省心。
     struct NetSlot {
-        std::string name, ip, mac, currentMac, type;
+        std::string name, description, ip, mac, currentMac, type;
         uint64_t speed = 0, dl = 0, ul = 0;
     };
     std::vector<NetSlot> adapters;

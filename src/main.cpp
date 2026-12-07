@@ -2355,6 +2355,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     tcmt::TuiData::NetInfo ni;
                     // Convert wchar_t[] arrays to std::string
                     ni.name = WinUtils::WstringToString(adapter.name);
+                    ni.description = WinUtils::WstringToString(adapter.description);
                     ni.ip = WinUtils::WstringToString(adapter.ipAddress);
                     ni.mac = WinUtils::WstringToString(adapter.mac);
                     ni.type = WinUtils::WstringToString(adapter.adapterType);

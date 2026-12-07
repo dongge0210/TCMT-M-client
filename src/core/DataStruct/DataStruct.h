@@ -264,6 +264,9 @@ struct GpuSpec {
 // Network adapter info
 struct NetworkAdapterData {
     WCHAR name[128];    // Adapter name
+    // Driver description (Windows WMI Description); lets the Wi-Fi radio be
+    // matched to its adapter when the friendly name differs ("Wi-Fi").
+    WCHAR description[128];
     WCHAR mac[32];      // 硬件 MAC
     WCHAR macCurrent[32]; // 当前生效的链路地址（Windows 上同 mac）
     WCHAR ipAddress[64]; // IP address

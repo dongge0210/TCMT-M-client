@@ -191,6 +191,9 @@ struct TuiData {
     // Network
     struct NetInfo {
         std::string name;
+        // Driver description, when the platform reports one (Windows). The
+        // Wi-Fi radio is matched against this before the friendly name.
+        std::string description;
         std::string ip;
         std::string mac;         // 硬件 MAC，不随网络变
         std::string currentMac;  // 当前生效的链路地址；macOS 上按 SSID 轮换

@@ -301,6 +301,8 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
             NetworkAdapterData sysAd;
             memset(&sysAd, 0, sizeof(sysAd));
             wcsncpy_s(sysAd.name, WinUtils::StringToWstring(n.name).c_str(), _TRUNCATE);
+            wcsncpy_s(sysAd.description,
+                      WinUtils::StringToWstring(n.description).c_str(), _TRUNCATE);
             wcsncpy_s(sysAd.mac, WinUtils::StringToWstring(n.mac).c_str(), _TRUNCATE);
             wcsncpy_s(sysAd.macCurrent,
                       WinUtils::StringToWstring(n.currentMac.empty() ? n.mac : n.currentMac).c_str(),
@@ -314,6 +316,7 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
 #endif
             tcmt::TuiData::NetInfo ni;
             ni.name = n.name;
+            ni.description = n.description;
             ni.ip = n.ip;
             ni.mac = n.mac;
             ni.currentMac = n.currentMac;

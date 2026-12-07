@@ -3893,15 +3893,19 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     // box widens with the column count instead of squeezing every plot into
     // 82 columns. It used to plot adapter 0 only, which on a wired + wireless
     // machine meant the other NIC never had a chart at all.
-    // Which adapter the Wi-Fi radio belongs to. Windows reports the WLAN
-    // interface with its driver description, which is the same string the
-    // adapter list uses as the name, so that match is exact. macOS describes
-    // the chip instead ("BCM4387"), so fall back to the adapter typed
-    // wireless — there is normally only one.
+    // Which adapter the Wi-Fi radio belongs to. Windows reports the radio's
+    // driver description as the chipset while the adapter's friendly name is
+    // just "Wi-Fi", so the description is matched first and the name second.
+    // macOS describes the chip instead ("BCM4387"), so fall back to the
+    // adapter typed wireless — there is normally only one.
     int wifiAdapter = -1;
     if (data.hasWiFi) {
         for (size_t i = 0; i < data.adapters.size(); ++i) {
-            if (!data.wifiChipset.empty() && data.adapters[i].name == data.wifiChipset) {
+            const auto& a = data.adapters[i];
+            if (data.wifiChipset.empty()) continue;
+            if (a.description == data.wifiChipset || a.name == data.wifiChipset ||
+                (!a.description.empty() &&
+                 a.description.find(data.wifiChipset) != std::string::npos)) {
                 wifiAdapter = static_cast<int>(i);
                 break;
             }

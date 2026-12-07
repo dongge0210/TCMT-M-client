@@ -89,6 +89,7 @@ void ModuleCoordinator::NetworkLoop(tcmt::compat::StopToken st) {
 
                     ModuleData::NetSlot ns;
                     ns.name  = a.name;
+                    ns.description = a.description;
                     ns.ip    = a.ip;
                     ns.mac   = a.mac;
 #ifdef TCMT_MACOS
