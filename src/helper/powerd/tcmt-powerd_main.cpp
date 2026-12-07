@@ -43,7 +43,8 @@ bool SamplePowers(double& cpuW, double& gpuW, double& aneW) {
         else if (sscanf(line, "GPU Power: %llu mW", &v) == 1) { gpuW = double(v); any = true; }
         else if (sscanf(line, "ANE Power: %llu mW", &v) == 1) { aneW = double(v); any = true; }
     }
-    return any && pclose(p) == 0;
+    const int status = pclose(p);
+    return any && status == 0;
 }
 
 }  // namespace

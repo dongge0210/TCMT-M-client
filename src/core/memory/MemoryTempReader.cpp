@@ -72,6 +72,10 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
     // board sensor reader uses; hold the ISA bus mutex for the whole pass so
     // the two cannot interleave.
     tcmt::IsaLock isaLock;
+    if (!isaLock.held()) {
+        Logger::Debug("MemoryTempReader: ISABUS mutex unavailable, skipping read");
+        return result;
+    }
 
     if (!s_probed) {
         s_probed = true;

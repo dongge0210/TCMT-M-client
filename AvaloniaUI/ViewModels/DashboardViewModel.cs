@@ -310,8 +310,9 @@ public partial class DashboardViewModel : ViewModelBase
         _downHistory.Push(adapter?.DownloadSpeed ?? 0);
         _upHistory.Push(adapter?.UploadSpeed ?? 0);
 
-        DownSparkPoints = Sparkline.Points(_downHistory);
-        UpSparkPoints = Sparkline.Points(_upHistory);
+        var sharedPeak = Math.Max(_downHistory.Max(), _upHistory.Max());
+        DownSparkPoints = Sparkline.Points(_downHistory, sharedPeak: sharedPeak);
+        UpSparkPoints = Sparkline.Points(_upHistory, sharedPeak: sharedPeak);
         OnPropertyChanged(nameof(HasTrafficSpark));
         // Both buffers are pushed together, so one emptiness check covers the pair.
         // An empty window is not a reading of zero — say so rather than printing "0 B/s".

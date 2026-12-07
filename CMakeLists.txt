@@ -43,10 +43,32 @@ execute_process(
     ERROR_QUIET)
 if(NOT TCMT_GIT_SHA)
     set(TCMT_GIT_SHA "nogit")
+else()
+    execute_process(COMMAND git rev-parse --git-path HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _git_head OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND git symbolic-ref -q HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _git_ref OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    execute_process(COMMAND git rev-parse --git-path packed-refs
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _git_packed_refs OUTPUT_STRIP_TRAILING_WHITESPACE)
+    get_filename_component(_git_head "${_git_head}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_head}")
+    if(_git_ref)
+        execute_process(COMMAND git rev-parse --git-path "${_git_ref}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _git_ref_path OUTPUT_STRIP_TRAILING_WHITESPACE)
+        get_filename_component(_git_ref_path "${_git_ref_path}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_ref_path}")
+    endif()
+    get_filename_component(_git_packed_refs "${_git_packed_refs}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(EXISTS "${_git_packed_refs}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_git_packed_refs}")
+    endif()
 endif()
 
-# 故意不加 CACHE：SHA 每次提交都在变，缓存住的话第一次 configure 之后它就冻在那儿了，
-# 后面所有构建都会顶着第一个 SHA —— 比不显示还糟，因为它看着是对的。
+# HEAD 或当前分支变化后重新配置，避免仅构建时沿用旧 SHA。
 set(TCMT_VERSION_DISPLAY "ALPHA_${PROJECT_VERSION}-${TCMT_GIT_SHA}")
 
 # Set C++20 standard

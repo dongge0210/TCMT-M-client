@@ -325,6 +325,6 @@ if errorlevel 1 exit /b 1</Command>
   </ImportGroup>
   <Target Name="GenerateTcmtBuildInfo" BeforeTargets="ClCompile">
     <MakeDir Directories="$(IntDir)" />
-    <Exec WorkingDirectory="$(ProjectDir)" Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$sha = git -C '$(ProjectDir)' rev-parse --short=7 HEAD 2&gt;$null; if (-not $sha) { $sha = 'nogit' }; $path = [IO.Path]::GetFullPath('$(IntDir)TCMTBuildInfo.generated.h'); $content = '#define TCMT_GIT_SHA &quot;' + $sha.Trim() + '&quot;' + [Environment]::NewLine; if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -ne $content) { [IO.File]::WriteAllText($path, $content, [Text.Encoding]::ASCII) }&quot;" />
+    <Exec WorkingDirectory="$(ProjectDir)" Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$sha = git -C '$(ProjectDir)' rev-parse --short=7 HEAD 2&gt;$null; if (-not $sha) { $sha = 'nogit' }; $path = [IO.Path]::GetFullPath('$(IntDir)TCMTBuildInfo.generated.h'); $quote = [char]34; $content = '#define TCMT_GIT_SHA ' + $quote + $sha.Trim() + $quote + [Environment]::NewLine; if (!(Test-Path $path) -or [IO.File]::ReadAllText($path) -ne $content) { [IO.File]::WriteAllText($path, $content, [Text.Encoding]::ASCII) }&quot;" />
   </Target>
 </Project>

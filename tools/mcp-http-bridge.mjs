@@ -26,9 +26,16 @@ rl.on('line', line => {
   try {
     const j = JSON.parse(line);
     if (j.id != null && pending.has(j.id)) {
-      const { resolve } = pending.get(j.id);
+      const { resolve, reject } = pending.get(j.id);
       pending.delete(j.id);
-      resolve(j.result ?? j.error);
+      if (j.error) {
+        const error = new Error(j.error.message);
+        error.code = j.error.code;
+        error.data = j.error.data;
+        reject(error);
+      } else {
+        resolve(j.result);
+      }
     }
   } catch (_) {}
 });
@@ -72,9 +79,9 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ jsonrpc: '2.0', id: null, result }));
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -1, message: e.message } }));
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: e.code ?? -1, message: e.message, ...(e.data !== undefined && { data: e.data }) } }));
     }
   });
 });
 
-server.listen(PORT, () => console.error(`[bridge] TCMT MCP → HTTP  on port ${PORT}`));
+server.listen(PORT, '127.0.0.1', () => console.error(`[bridge] TCMT MCP → HTTP  on 127.0.0.1:${PORT}`));

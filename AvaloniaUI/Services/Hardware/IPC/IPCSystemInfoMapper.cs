@@ -16,8 +16,9 @@ public static class IPCSystemInfoMapper
     private static readonly HashSet<string> ReportedFailures = new();
     private static readonly object ReportedLock = new();
 
-    private static void LogFailureOnce(string key, string what, Exception ex)
+    private static void LogFailureOnce(string key, string what, Exception ex, HashSet<string>? failedThisRead = null)
     {
+        failedThisRead?.Add(key);
         lock (ReportedLock)
         {
             if (!ReportedFailures.Add(key)) return;
@@ -25,12 +26,12 @@ public static class IPCSystemInfoMapper
         Log.Warning(ex, "{What} —— 后续同样的失败不再重复上报，恢复后重新计", what);
     }
 
-    /// <summary>整份读成功一次，之前报过的失败就算过去了，下次再坏要能重新报出来。</summary>
-    private static void ClearFailures()
+    /// <summary>清除本次已恢复的失败，持续失败的字段继续去重。</summary>
+    private static void ClearFailures(HashSet<string> failedThisRead)
     {
         lock (ReportedLock)
         {
-            ReportedFailures.Clear();
+            ReportedFailures.IntersectWith(failedThisRead);
         }
     }
 
@@ -42,6 +43,7 @@ public static class IPCSystemInfoMapper
 
         try
         {
+            var failedThisRead = new HashSet<string>();
             var info = new SystemInfo
             {
                 LastUpdate = DateTime.Now
@@ -132,7 +134,7 @@ public static class IPCSystemInfoMapper
                     }
                     catch (Exception ex)
                     {
-                        LogFailureOnce("proc-json", "进程列表 JSON 解析失败", ex);
+                        LogFailureOnce("proc-json", "进程列表 JSON 解析失败", ex, failedThisRead);
                     }
                 }
             }
@@ -180,7 +182,7 @@ public static class IPCSystemInfoMapper
                     }
                     catch (Exception ex)
                     {
-                        LogFailureOnce("cores-json", "逐核传感器 JSON 解析失败", ex);
+                        LogFailureOnce("cores-json", "逐核传感器 JSON 解析失败", ex, failedThisRead);
                     }
                 }
             }
@@ -255,7 +257,7 @@ public static class IPCSystemInfoMapper
                     }
                     catch (Exception ex)
                     {
-                        LogFailureOnce("gpu-json", "GPU 列表 JSON 解析失败", ex);
+                        LogFailureOnce("gpu-json", "GPU 列表 JSON 解析失败", ex, failedThisRead);
                     }
                 }
             }
@@ -394,7 +396,7 @@ public static class IPCSystemInfoMapper
                     }
                     catch (Exception ex)
                     {
-                        LogFailureOnce("sensors-json", "温度传感器 JSON 解析失败", ex);
+                        LogFailureOnce("sensors-json", "温度传感器 JSON 解析失败", ex, failedThisRead);
                     }
                 }
             }
@@ -473,7 +475,7 @@ public static class IPCSystemInfoMapper
                                 }
                             }
                             catch (Exception ex) {
-                                LogFailureOnce("smart-json", "SMART 属性 JSON 解析失败", ex);
+                                LogFailureOnce("smart-json", "SMART 属性 JSON 解析失败", ex, failedThisRead);
                             }
                         }
 
@@ -533,7 +535,7 @@ public static class IPCSystemInfoMapper
             if (!string.IsNullOrEmpty(appVersion))
                 info.Version = appVersion;
 
-            ClearFailures();
+            ClearFailures(failedThisRead);
             return info;
         }
         catch (Exception ex)

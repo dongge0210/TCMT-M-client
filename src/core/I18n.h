@@ -17,6 +17,7 @@
 //     someone picks a language. A non-UTF-8 locale forces en (CJK cannot render).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 
@@ -25,7 +26,7 @@ namespace tcmt {
 enum class Lang { En, ZhHans };
 
 // Single shared language state across translation units (C++17 inline var).
-inline Lang g_lang = Lang::En;
+inline std::atomic<Lang> g_lang{Lang::En};
 
 // Look up a prose string by id. Unknown ids return the id itself (visible in
 // development) rather than crashing or silently rendering empty.

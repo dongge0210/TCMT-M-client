@@ -25,6 +25,7 @@ if [[ ! -x "$SRC" ]]; then
 fi
 
 echo "→ 安装 $SRC → $DST"
+install -d -m 755 "$(dirname "$DST")"
 install -m 755 "$SRC" "$DST"
 echo "→ 安装 launchd plist → $PLIST"
 install -m 644 "$TPL" "$PLIST"

@@ -55,6 +55,6 @@ public static class AppConstants
         public const string Border = "#FF30363D";
         public const string TextPrimary = "#FFE6EDF3";
         public const string TextSecondary = "#FF8B949E";
-        public const string TextMuted = "#FF555555";
+        public const string TextMuted = "#FF8B949E";
     }
 }

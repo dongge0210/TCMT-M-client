@@ -276,12 +276,14 @@
               <!-- Path taking a parsed geometry, not a Polyline: a string bound to Polyline.Points
                    never produced a point list, and a null Points throws while Polyline builds its
                    geometry. The converter always returns a geometry, empty when there is no data. -->
-              <Path Data="{Binding DownSparkPoints, Converter={StaticResource SparklineToGeometryConverter}}"
-                    Stroke="{StaticResource SecondaryBrush}"
-                    StrokeThickness="1.5" Stretch="Fill" Height="40" IsVisible="{Binding HasTrafficSpark}"/>
-              <Path Data="{Binding UpSparkPoints, Converter={StaticResource SparklineToGeometryConverter}}"
-                    Stroke="{StaticResource PrimaryBrush}"
-                    StrokeThickness="1.5" Stretch="Fill" Height="40" IsVisible="{Binding HasTrafficSpark}"/>
+              <Viewbox Stretch="Fill" Height="40" IsVisible="{Binding HasTrafficSpark}">
+                <Canvas Width="100" Height="40">
+                  <Path Data="{Binding DownSparkPoints, Converter={StaticResource SparklineToGeometryConverter}}"
+                        Stroke="{StaticResource SecondaryBrush}" StrokeThickness="1.5"/>
+                  <Path Data="{Binding UpSparkPoints, Converter={StaticResource SparklineToGeometryConverter}}"
+                        Stroke="{StaticResource PrimaryBrush}" StrokeThickness="1.5"/>
+                </Canvas>
+              </Viewbox>
               <Grid ColumnDefinitions="Auto,*">
                 <TextBlock Text="{loc:Tr 窗口峰值}" FontSize="10" Foreground="{StaticResource TextMutedBrush}"/>
                 <TextBlock Grid.Column="1" Text="{Binding TrafficPeakDisplay}" FontSize="10"

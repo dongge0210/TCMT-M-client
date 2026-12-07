@@ -18,7 +18,8 @@ public static class Sparkline
     /// <summary>Empty when the window holds fewer than two points — a line needs two.
     /// <c>SparklineToGeometryConverter</c> turns that into an empty geometry, so nothing has to
     /// cope with a null.</summary>
-    public static string Points(HistoryBuffer buffer, double width = DefaultWidth, double height = DefaultHeight)
+    public static string Points(HistoryBuffer buffer, double width = DefaultWidth, double height = DefaultHeight,
+                                double? sharedPeak = null)
     {
         var values = buffer.ToArray();
 
@@ -30,7 +31,7 @@ public static class Sparkline
             return string.Empty;
         }
 
-        var peak = buffer.Max();
+        var peak = sharedPeak ?? buffer.Max();
         if (peak <= 0)
         {
             peak = 1;

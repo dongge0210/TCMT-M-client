@@ -10,7 +10,7 @@
     <!-- Text Colors (matching pen design) -->
     <Color x:Key="TextPrimaryColor">#FFE6EDF3</Color>
     <Color x:Key="TextSecondaryColor">#FF8B949E</Color>
-    <Color x:Key="TextMutedColor">#FF555555</Color>
+    <Color x:Key="TextMutedColor">#FF8B949E</Color>
     
     <!-- Accent Colors (matching pen design) -->
     <Color x:Key="PrimaryColor">#FF238636</Color>
