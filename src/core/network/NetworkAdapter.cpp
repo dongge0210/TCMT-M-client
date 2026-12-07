@@ -2,6 +2,39 @@
 #include "../Utils/Logger.h"
 #include "../Utils/WinUtils.h"
 
+#include <map>
+#include <string>
+#include <tuple>
+
+// Per-interface throughput, shared by all three platform implementations. The
+// counters are cumulative, so a sample is (now - prev) / elapsed. Two things
+// have already gone wrong here, which is why the arithmetic lives in one
+// place: a counter that shrinks means the interface restarted (link down,
+// adapter re-enumerated) and must read as zero instead of wrapping the
+// uint64 into a ~1.8e19 spike, and a zero interval must not divide. The key
+// is the normalised MAC on Windows and the interface name elsewhere; the two
+// forms cannot collide.
+using ThroughputCache = std::map<std::string, std::tuple<uint64_t, uint64_t, uint64_t>>;
+static ThroughputCache g_throughputCache;
+
+static void ThroughputDelta(const std::string& key, uint64_t rx, uint64_t tx,
+                            uint64_t nowMs, uint64_t& downBps, uint64_t& upBps) {
+    downBps = 0;
+    upBps = 0;
+    const auto it = g_throughputCache.find(key);
+    if (it != g_throughputCache.end()) {
+        const uint64_t prevMs = std::get<2>(it->second);
+        if (nowMs > prevMs) {
+            const uint64_t prevRx = std::get<0>(it->second);
+            const uint64_t prevTx = std::get<1>(it->second);
+            const uint64_t dt = nowMs - prevMs;
+            downBps = (rx >= prevRx ? rx - prevRx : 0) * 1000 / dt;
+            upBps = (tx >= prevTx ? tx - prevTx : 0) * 1000 / dt;
+        }
+    }
+    g_throughputCache[key] = {rx, tx, nowMs};
+}
+
 #ifdef TCMT_WINDOWS
 #include "WmiManager.h"
 // ======================== Windows Implementation ========================
@@ -22,10 +55,6 @@
 #include <map>
 #include <chrono>
 #include <tuple>
-
-// Static cache for network throughput delta calculation (key: normalized MAC address)
-// Stores {prev_rx_bytes, prev_tx_bytes, timestamp_ms}
-static std::map<std::string, std::tuple<uint64_t, uint64_t, uint64_t>> g_throughputCache;
 
 static void UpdateThroughput(std::vector<NetworkAdapter::AdapterInfo>& adapters) {
     PMIB_IF_TABLE2 table = nullptr;
@@ -62,18 +91,8 @@ static void UpdateThroughput(std::vector<NetworkAdapter::AdapterInfo>& adapters)
             uint64_t rx = row.InOctets;
             uint64_t tx = row.OutOctets;
 
-            auto it = g_throughputCache.find(macKey);
-            if (it != g_throughputCache.end()) {
-                uint64_t prevRx = std::get<0>(it->second);
-                uint64_t prevTx = std::get<1>(it->second);
-                uint64_t prevTime = std::get<2>(it->second);
-                uint64_t dt = now - prevTime;
-                if (dt > 0) {
-                    adapters[idx].downloadSpeed = (rx - prevRx) * 1000 / dt; // bytes/sec
-                    adapters[idx].uploadSpeed = (tx - prevTx) * 1000 / dt;
-                }
-            }
-            g_throughputCache[macKey] = {rx, tx, now};
+            ThroughputDelta(macKey, rx, tx, now,
+                            adapters[idx].downloadSpeed, adapters[idx].uploadSpeed);
             break;
         }
     }
@@ -274,6 +293,11 @@ static void UpdateThroughput(std::vector<NetworkAdapter::AdapterInfo>& adapters)
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_dl.h>
+#include <CoreFoundation/CoreFoundation.h>
+// 硬件 MAC 的唯一可用来源，见 HardwareMacByName 的说明。
+// 注意这个 SDK 里没有独立的 SCNetworkInterface.h —— SCNetworkInterface* 的声明被并进了
+// SCNetworkConfiguration.h（伞头 SystemConfiguration.h 也是 include 它）。
+#include <SystemConfiguration/SCNetworkConfiguration.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -343,6 +367,58 @@ std::string NetworkAdapter::FormatSpeed(uint64_t bitsPerSecond) const {
     return FormatSpd(bitsPerSecond);
 }
 
+// 向 SystemConfiguration 要一份「BSD 名 -> 硬件 MAC」。
+//
+// 为什么非它不可：macOS 27 起 getifaddrs(3) 的 AF_LINK 项不再携带链路层地址 ——
+// 所有接口一律返回 02:00:00:00:00:00，LLADDR 取出来是空的（同版本上 SIOCGIFLLADDR
+// 已从 SDK 移除，IOKit 的 IOMACAddress 属性也不再提供，三条路只剩这一条）。
+//
+// 另外注意它给的是**硬件地址**，与 ifconfig 显示的「私有 Wi-Fi 地址」不是一回事：
+// 后者按 SSID 轮换、带本地管理位；前者是这块网卡出厂的那个。规格页要的是前者。
+// 统一转成大写十六进制，与 FormatMacAddr 同口径。
+static std::map<std::string, std::string> HardwareMacByName() {
+    std::map<std::string, std::string> out;
+    CFArrayRef ifaces = SCNetworkInterfaceCopyAll();
+    if (ifaces == nullptr) return out;
+
+    for (CFIndex i = 0; i < CFArrayGetCount(ifaces); ++i) {
+        SCNetworkInterfaceRef itf =
+            static_cast<SCNetworkInterfaceRef>(CFArrayGetValueAtIndex(ifaces, i));
+        CFStringRef bsdName = SCNetworkInterfaceGetBSDName(itf);
+        CFStringRef hwAddr  = SCNetworkInterfaceGetHardwareAddressString(itf);
+        if (bsdName == nullptr || hwAddr == nullptr) continue;
+
+        char nb[64] = {0};
+        char hb[64] = {0};
+        if (!CFStringGetCString(bsdName, nb, sizeof(nb), kCFStringEncodingUTF8)) continue;
+        if (!CFStringGetCString(hwAddr,  hb, sizeof(hb),  kCFStringEncodingUTF8)) continue;
+
+        std::string mac(hb);
+        std::transform(mac.begin(), mac.end(), mac.begin(), ::toupper);
+        out[nb] = mac;
+    }
+    CFRelease(ifaces);
+    return out;
+}
+
+// 关于「当前链路地址」（macOS 的私有 Wi-Fi 地址）—— 这里**不再尝试**读取，原因如下。
+//
+// 能拿到的六条路实测下来只有一条通，而且通的那条没用：
+//   getifaddrs(3)            → 02:00:00:00:00:00
+//   sysctl(NET_RT_IFLIST)    → 02:00:00:00:00:00
+//   SIOCGIFADDR              → 给的是 IP，不是链路地址
+//   IOKit IOMACAddress       → 属性不存在
+//   SIOCGIFLLADDR            → 这版 SDK 里没有
+//   SystemConfiguration      → 给的是**硬件**地址（另一个值，不随 SSID 变）
+//
+// 最后试过 shell 到 ifconfig，但 macOS 26/27 是**按"责任进程"的签名状态**决定给不给这个值：
+// 同一条命令、同一时刻，Apple 签名的进程链里跑 ifconfig 拿到真值，而未签名的本地构建
+// （cc 出来的即席签名二进制，经 launchd 起也一样）调起 ifconfig 只会拿到 02:00:00:00:00:00。
+// TCMT 的采集端就是未签名的本地构建，所以这条路对本项目无效 —— 留着只是每 10 秒起一次
+// 进程换一个空值。真要这个值，得先把采集端签名。
+//
+// 于是 currentMac 在 macOS 上保持为空，界面按"取不到"处理，不拿硬件地址冒充。
+
 void NetworkAdapter::QueryAdapterInfo() {
     // Map BSD name -> AdapterInfo (for MAC addresses)
     struct ifaddrs* ifaddr = nullptr;
@@ -350,6 +426,10 @@ void NetworkAdapter::QueryAdapterInfo() {
         Logger::Error("NetworkAdapter: getifaddrs failed");
         return;
     }
+
+    // macOS 27 起 getifaddrs(3) 的 AF_LINK 项不再携带链路层地址（全是 02:00:00:00:00:00），
+    // 所以先要一份「BSD 名 -> 硬件 MAC」，循环里优先用它、取不到才回落到 LLADDR。
+    const auto hardwareMacs = HardwareMacByName();
 
     std::map<std::string, AdapterInfo> bsdMap;
 
@@ -367,7 +447,11 @@ void NetworkAdapter::QueryAdapterInfo() {
 
         AdapterInfo info;
         info.name = bsdName;
-        info.mac = FormatMacAddr(mac, 6);
+        // 优先取 SystemConfiguration 的硬件地址，取不到才回落到 getifaddrs 的 LLADDR
+        // （后者在这个系统版本上恒为空）
+        auto hwIt = hardwareMacs.find(bsdName);
+        info.mac = (hwIt != hardwareMacs.end()) ? hwIt->second : FormatMacAddr(mac, 6);
+        // currentMac 在这里**不填** —— macOS 拿不到，见上面的说明。界面按"取不到"处理。
         info.isEnabled = true;
         info.isConnected = (ifa->ifa_flags & IFF_UP) && (ifa->ifa_flags & IFF_RUNNING);
         info.speed = 0;
@@ -468,9 +552,6 @@ void NetworkAdapter::QueryAdapterInfo() {
     UpdateThroughput(this->adapters);
 }
 
-// macOS throughput delta static cache
-static std::map<std::string, std::tuple<uint64_t, uint64_t, uint64_t>> g_throughputCacheMac;
-
 static void UpdateThroughput(std::vector<NetworkAdapter::AdapterInfo>& adapters) {
     struct ifaddrs* ifaddr = nullptr;
     if (getifaddrs(&ifaddr) != 0) return;
@@ -491,18 +572,8 @@ static void UpdateThroughput(std::vector<NetworkAdapter::AdapterInfo>& adapters)
             uint64_t rx = ifData->ifi_ibytes;
             uint64_t tx = ifData->ifi_obytes;
 
-            auto it = g_throughputCacheMac.find(adapter.name);
-            if (it != g_throughputCacheMac.end()) {
-                uint64_t prevRx = std::get<0>(it->second);
-                uint64_t prevTx = std::get<1>(it->second);
-                uint64_t prevTime = std::get<2>(it->second);
-                uint64_t dt = now - prevTime;
-                if (dt > 0) {
-                    adapter.downloadSpeed = (rx - prevRx) * 1000 / dt; // bytes/sec
-                    adapter.uploadSpeed = (tx - prevTx) * 1000 / dt;
-                }
-            }
-            g_throughputCacheMac[adapter.name] = {rx, tx, now};
+            ThroughputDelta(adapter.name, rx, tx, static_cast<uint64_t>(now),
+                            adapter.downloadSpeed, adapter.uploadSpeed);
             break;
         }
     }
@@ -517,25 +588,33 @@ const std::vector<NetworkAdapter::AdapterInfo>& NetworkAdapter::GetAdapters() co
 
 #elif defined(TCMT_LINUX)
 // ======================== Linux Implementation ========================
+#include "../Utils/Sysfs.h"
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <linux/ethtool.h>
 #include <linux/if_link.h>
-#include <sys/ioctl.h>
 #include <linux/sockios.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
 #include <cctype>
-#include <map>
 #include <chrono>
-#include <tuple>
+#include <map>
+#include <utility>
+#include <vector>
 
-static std::string FormatMacAddr(const unsigned char* addr, size_t len) {
+namespace {
+
+std::string FormatMacAddr(const unsigned char* addr, size_t len) {
     std::stringstream ss;
     for (size_t i = 0; i < len; ++i) {
         if (i > 0) ss << ":";
@@ -545,7 +624,7 @@ static std::string FormatMacAddr(const unsigned char* addr, size_t len) {
     return ss.str();
 }
 
-static std::string FormatSpd(uint64_t bitsPerSecond) {
+std::string FormatSpd(uint64_t bitsPerSecond) {
     const double GB = 1000000000.0, MB = 1000000.0, KB = 1000.0;
     std::stringstream ss;
     ss << std::fixed << std::setprecision(1);
@@ -555,6 +634,80 @@ static std::string FormatSpd(uint64_t bitsPerSecond) {
     else ss << bitsPerSecond << " bps";
     return ss.str();
 }
+
+std::string ReadSysFsString(const std::string& path) {
+    return tcmt::linux::ReadLine(path);
+}
+
+// /proc/net/dev: after the ':' the first field is rx bytes and the ninth is
+// tx bytes (the intervening fields are packets/errors/drops on each side).
+void ReadProcNetDev(std::map<std::string, std::pair<uint64_t, uint64_t>>& counters) {
+    std::ifstream ifs("/proc/net/dev");
+    if (!ifs.is_open()) return;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;  // header lines
+        const std::string ifname = tcmt::linux::Trim(line.substr(0, colon));
+        if (ifname.empty()) continue;
+
+        std::istringstream ss(line.substr(colon + 1));
+        uint64_t values[16] = {};
+        int count = 0;
+        while (count < 16 && (ss >> values[count])) ++count;
+        if (count < 9) continue;
+        counters[ifname] = {values[0], values[8]};
+    }
+}
+
+// ETHTOOL_GLINKSETTINGS: the kernel first reports how many 32-bit words the
+// link-mode mask needs, then the caller repeats the ioctl with a buffer large
+// enough for the three masks. No CAP_NET_ADMIN is required.
+uint64_t QueryLinkSpeedBps(const std::string& ifname) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+
+    uint64_t result = 0;
+    struct ifreq ifr {};
+    std::snprintf(ifr.ifr_name, IFNAMSIZ, "%s", ifname.c_str());
+
+    struct ethtool_link_settings request {};
+    request.cmd = ETHTOOL_GLINKSETTINGS;
+    ifr.ifr_data = reinterpret_cast<char*>(&request);
+    if (::ioctl(fd, SIOCETHTOOL, &ifr) == 0 && request.link_mode_masks_nwords != 0) {
+        // UAPI: a negative return means the handshake is in progress and the
+        // absolute value is the mask size the kernel expects.
+        int nwords = request.link_mode_masks_nwords;
+        if (nwords < 0) nwords = -nwords;
+        std::vector<unsigned char> buffer(
+            sizeof(struct ethtool_link_settings) + 3 * sizeof(uint32_t) * static_cast<size_t>(nwords));
+        auto* full = reinterpret_cast<struct ethtool_link_settings*>(buffer.data());
+        std::memcpy(full, &request, sizeof(request));
+        full->link_mode_masks_nwords = static_cast<signed char>(nwords);
+        ifr.ifr_data = reinterpret_cast<char*>(full);
+        if (::ioctl(fd, SIOCETHTOOL, &ifr) == 0) {
+            const uint32_t speedMbps = full->speed;
+            if (speedMbps > 0 && speedMbps != 0xffffffffU) {
+                result = static_cast<uint64_t>(speedMbps) * 1000000ULL;
+            }
+        }
+    }
+
+    if (result == 0) {
+        // Old kernels/drivers reject GLINKSETTINGS. /sys reads the same
+        // ethtool value and is still unprivileged; -1 means "unknown".
+        int64_t speedMbps = 0;
+        if (tcmt::linux::ReadInt64("/sys/class/net/" + ifname + "/speed", speedMbps) &&
+            speedMbps > 0) {
+            result = static_cast<uint64_t>(speedMbps) * 1000000ULL;
+        }
+    }
+
+    ::close(fd);
+    return result;
+}
+
+}  // namespace
 
 NetworkAdapter::NetworkAdapter() : initialized(false) { Initialize(); }
 NetworkAdapter::~NetworkAdapter() { Cleanup(); }
@@ -575,14 +728,27 @@ void NetworkAdapter::Refresh() {
 }
 
 bool NetworkAdapter::IsVirtualAdapter(const std::string& name) const {
-    const std::string virtualKeywords[] = {
-        "lo", "docker", "veth", "br-", "virbr", "tun", "tap",
-        "Virtual", "VPN", "Loopback"
+    if (name == "lo" || name.empty()) return true;
+    // Physical NICs have a "device" symlink. Anything without one that also
+    // lives under /sys/devices/virtual/net is a bridge/veth/tun/docker device.
+    if (tcmt::linux::PathExists("/sys/class/net/" + name + "/device")) return false;
+    // A bond is a software device but it carries the machine's real link.
+    if (tcmt::linux::PathExists("/sys/class/net/" + name + "/bonding")) return false;
+    if (tcmt::linux::PathExists("/sys/devices/virtual/net/" + name)) return true;
+
+    const std::string lower = [&] {
+        std::string s = name;
+        std::transform(s.begin(), s.end(), s.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    }();
+    static const char* kPrefixes[] = {
+        "docker", "veth", "br-", "virbr", "tun", "tap", "tailscale",
+        "wg", "zt", "vmnet", "dummy", "cni"
     };
-    std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    for (const auto& kw : virtualKeywords)
-        if (lower.find(kw) != std::string::npos) return true;
+    for (const char* prefix : kPrefixes) {
+        if (lower.compare(0, std::strlen(prefix), prefix) == 0) return true;
+    }
     return false;
 }
 
@@ -594,134 +760,116 @@ std::string NetworkAdapter::FormatSpeed(uint64_t bitsPerSecond) const {
     return FormatSpd(bitsPerSecond);
 }
 
-static std::string ReadSysFsString(const std::string& path) {
-    std::ifstream ifs(path);
-    if (!ifs.is_open()) return "";
-    std::string val;
-    std::getline(ifs, val);
-    val.erase(0, val.find_first_not_of(" \t\n\r"));
-    val.erase(val.find_last_not_of(" \t\n\r") + 1);
-    return val;
-}
 
 void NetworkAdapter::QueryAdapterInfo() {
     struct ifaddrs* ifaddr = nullptr;
-    if (getifaddrs(&ifaddr) != 0) {
-        Logger::Error("NetworkAdapter: getifaddrs failed");
+    if (::getifaddrs(&ifaddr) != 0) {
+        static std::atomic<bool> logged{false};
+        tcmt::linux::LogOnce(logged, "NetworkAdapter: getifaddrs failed", true);
         return;
     }
 
-    std::map<std::string, AdapterInfo> nameMap;
+    struct LocalInfo {
+        AdapterInfo info;
+        std::string ipv4;
+        std::string ipv6;
+    };
+    std::map<std::string, LocalInfo> nameMap;
 
     for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
         if (!ifa->ifa_name) continue;
-        std::string ifname(ifa->ifa_name);
+        const std::string ifname(ifa->ifa_name);
         if (IsVirtualAdapter(ifname)) continue;
 
         auto it = nameMap.find(ifname);
         if (it == nameMap.end()) {
-            AdapterInfo info;
-            info.name = ifname;
-            info.isEnabled = (ifa->ifa_flags & IFF_UP) != 0;
-            info.isConnected = (ifa->ifa_flags & IFF_RUNNING) != 0;
-            info.speed = 0;
-            info.speedString = "Unknown";
-
-            if (ifname.find("wl") == 0 || ifname.find("wlan") == 0)
-                info.adapterType = "Wireless adapter";
-            else if (ifname.find("en") == 0 || ifname.find("eth") == 0)
-                info.adapterType = "Ethernet adapter";
-            else
-                info.adapterType = "Unknown";
-
-            nameMap[ifname] = info;
+            LocalInfo local;
+            local.info.name = ifname;
+            local.info.isEnabled = (ifa->ifa_flags & IFF_UP) != 0;
+            local.info.isConnected = (ifa->ifa_flags & IFF_RUNNING) != 0;
+            local.info.speed = 0;
+            local.info.speedString = "Unknown";
+            nameMap[ifname] = std::move(local);
             it = nameMap.find(ifname);
         }
 
-        if (ifa->ifa_addr) {
-            if (ifa->ifa_addr->sa_family == AF_INET) {
-                char ipStr[INET_ADDRSTRLEN];
-                struct sockaddr_in* ipv4 = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
-                inet_ntop(AF_INET, &(ipv4->sin_addr), ipStr, INET_ADDRSTRLEN);
-                it->second.ip = std::string(ipStr);
-            } else if (ifa->ifa_addr->sa_family == AF_INET6) {
-                char ipStr[INET6_ADDRSTRLEN];
-                struct sockaddr_in6* ipv6 = reinterpret_cast<struct sockaddr_in6*>(ifa->ifa_addr);
-                inet_ntop(AF_INET6, &(ipv6->sin6_addr), ipStr, INET6_ADDRSTRLEN);
-                if (it->second.ip.empty())
-                    it->second.ip = std::string(ipStr);
+        it->second.info.isEnabled = (ifa->ifa_flags & IFF_UP) != 0;
+        it->second.info.isConnected = (ifa->ifa_flags & IFF_RUNNING) != 0;
+
+        if (!ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family == AF_INET) {
+            char ipStr[INET_ADDRSTRLEN] = {};
+            auto* ipv4 = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
+            if (::inet_ntop(AF_INET, &ipv4->sin_addr, ipStr, sizeof(ipStr))) {
+                // Prefer a routable IPv4 over loopback/link-local.
+                if (std::strncmp(ipStr, "127.", 4) != 0 && it->second.ipv4.empty()) {
+                    it->second.ipv4 = ipStr;
+                }
+            }
+        } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+            char ipStr[INET6_ADDRSTRLEN] = {};
+            auto* ipv6 = reinterpret_cast<struct sockaddr_in6*>(ifa->ifa_addr);
+            if (::inet_ntop(AF_INET6, &ipv6->sin6_addr, ipStr, sizeof(ipStr))) {
+                if (it->second.ipv6.empty() && std::strncmp(ipStr, "fe80", 4) != 0 &&
+                    std::strcmp(ipStr, "::1") != 0) {
+                    it->second.ipv6 = ipStr;
+                }
             }
         }
-
-        it->second.isEnabled = (ifa->ifa_flags & IFF_UP) != 0;
-        it->second.isConnected = (ifa->ifa_flags & IFF_RUNNING) != 0;
     }
 
-    freeifaddrs(ifaddr);
+    ::freeifaddrs(ifaddr);
 
-    for (auto& kv : nameMap) {
-        const std::string& ifname = kv.first;
+    std::map<std::string, std::pair<uint64_t, uint64_t>> counters;
+    ReadProcNetDev(counters);
+
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+
+    for (auto& [ifname, local] : nameMap) {
+        AdapterInfo& info = local.info;
+        info.ip = !local.ipv4.empty() ? local.ipv4 : local.ipv6;
 
         std::string mac = ReadSysFsString("/sys/class/net/" + ifname + "/address");
-        if (!mac.empty()) {
+        if (!mac.empty() && mac != "00:00:00:00:00:00") {
             std::transform(mac.begin(), mac.end(), mac.begin(), ::toupper);
-            kv.second.mac = mac;
+            info.mac = mac;
+            info.currentMac = mac;
         }
 
-        std::string speedStr = ReadSysFsString("/sys/class/net/" + ifname + "/speed");
-        if (!speedStr.empty() && speedStr != "-1") {
-            try {
-                uint64_t speedMbps = std::stoull(speedStr);
-                kv.second.speed = speedMbps * 1000000ULL;
-                kv.second.speedString = FormatSpd(kv.second.speed);
-            } catch (...) {
-                kv.second.speed = 0;
-                kv.second.speedString = "Unknown";
-            }
+        const bool wireless =
+            tcmt::linux::PathExists("/sys/class/net/" + ifname + "/wireless") ||
+            tcmt::linux::PathExists("/sys/class/net/" + ifname + "/phy80211");
+        int64_t arphrd = 0;
+        tcmt::linux::ReadInt64("/sys/class/net/" + ifname + "/type", arphrd);
+        if (wireless) info.adapterType = "Wireless adapter";
+        else if (arphrd == 1) info.adapterType = "Ethernet adapter";
+        else if (ifname.compare(0, 2, "ww") == 0) info.adapterType = "WWAN adapter";
+        else info.adapterType = "Unknown";
+
+        info.speed = QueryLinkSpeedBps(ifname);
+        info.speedString = info.speed > 0 ? FormatSpd(info.speed) : "Unknown";
+
+        const std::string operState = ReadSysFsString("/sys/class/net/" + ifname + "/operstate");
+        int64_t carrier = -1;
+        const bool hasCarrier =
+            tcmt::linux::ReadInt64("/sys/class/net/" + ifname + "/carrier", carrier);
+        info.isConnected = operState == "up" || (hasCarrier && carrier == 1);
+
+        // Throughput from /proc/net/dev deltas.
+        const auto counter = counters.find(ifname);
+        if (counter != counters.end()) {
+            ThroughputDelta(ifname, counter->second.first, counter->second.second,
+                            static_cast<uint64_t>(now),
+                            info.downloadSpeed, info.uploadSpeed);
         }
 
-        std::string operState = ReadSysFsString("/sys/class/net/" + ifname + "/operstate");
-        kv.second.isConnected = (operState == "up");
+        adapters.push_back(std::move(info));
     }
 
-    for (auto& kv : nameMap)
-        adapters.push_back(std::move(kv.second));
-
-    Logger::Debug("NetworkAdapter: found " + std::to_string(adapters.size()) + " adapters on Linux");
-
-    auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-
-    for (auto& adapter : adapters) {
-        const std::string& ifname = adapter.name;
-        std::string rxStr = ReadSysFsString("/sys/class/net/" + ifname + "/statistics/rx_bytes");
-        std::string txStr = ReadSysFsString("/sys/class/net/" + ifname + "/statistics/tx_bytes");
-        if (rxStr.empty() || txStr.empty()) continue;
-
-        uint64_t rxBytes = 0, txBytes = 0;
-        try {
-            rxBytes = std::stoull(rxStr);
-            txBytes = std::stoull(txStr);
-        } catch (...) {
-            continue;
-        }
-
-        auto rxIt = prevRxBytes.find(ifname);
-        auto txIt = prevTxBytes.find(ifname);
-        if (rxIt != prevRxBytes.end() && txIt != prevTxBytes.end() && prevSampleTimeMs > 0) {
-            uint64_t dt = now - prevSampleTimeMs;
-            if (dt > 0) {
-                uint64_t rxDelta = (rxBytes >= rxIt->second) ? (rxBytes - rxIt->second) : 0;
-                uint64_t txDelta = (txBytes >= txIt->second) ? (txBytes - txIt->second) : 0;
-                adapter.downloadSpeed = rxDelta * 1000 / dt;
-                adapter.uploadSpeed = txDelta * 1000 / dt;
-            }
-        }
-
-        prevRxBytes[ifname] = rxBytes;
-        prevTxBytes[ifname] = txBytes;
-    }
-    prevSampleTimeMs = now;
+    Logger::Debug("NetworkAdapter: found " + std::to_string(adapters.size()) +
+                  " adapters on Linux");
 }
 
 void NetworkAdapter::UpdateAdapterAddresses() {

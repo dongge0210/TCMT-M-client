@@ -1,11 +1,30 @@
 #include "ModuleCoordinator.h"
+// Snapshot() writes TuiData members, so this translation unit needs the full definition.
+// The header above only forward-declares it — that keeps the include out of every file
+// that includes ModuleCoordinator.h.
+#include "../../tui/TuiApp.h"
 #include "temperature/TemperatureWrapper.h"
 #include "Utils/Logger.h"
 #include "Utils/WinUtils.h"
 #include "memory/MemoryInfo.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#ifdef TCMT_MACOS
+#include <sys/sysctl.h>
+#endif
 #include "notifications/UserNotifier.h"
+
+#ifdef TCMT_LINUX
+#include "cpu/CpuInfo.h"
+#include "gpu/GpuInfo.h"
+#include "power/PowerInfo.h"
+#include "process/ProcessMonitor.h"
+#include "Utils/Sysfs.h"
+#include <chrono>
+#include <sys/types.h>
+#include <utility>
+#endif
 
 // =====================================================================
 // Construction / Destruction
@@ -98,7 +117,9 @@ void ModuleCoordinator::Start() {
 #ifdef TCMT_MACOS
     // PowerMonitor — direct IOReport (no sudo) with powermetrics fallback
     if (!powerMonitor_.Start()) {
-        Logger::Info("ModuleCoordinator: PowerMonitor direct mode unavailable, using powermetrics fallback");
+        // 能力探测，不是故障 —— powermetrics 那条路照样能出功耗。
+        // 真拿不到数据时界面会自己说（"Power unavailable"），日志里不必留一条 INFO。
+        Logger::Debug("ModuleCoordinator: PowerMonitor direct mode unavailable, using powermetrics fallback");
     } else {
         Logger::Info("ModuleCoordinator: PowerMonitor direct mode active (no sudo)");
         // Seed frequency immediately (before TemperatureLoop's first iteration)
@@ -115,6 +136,8 @@ void ModuleCoordinator::Start() {
     MemoryInfo memInfo;
     data_.ramSpeed = memInfo.GetRamSpeed();
     data_.ramType = memInfo.GetRamType();
+    data_.ramSlotsTotal = memInfo.GetRamSlotsTotal();
+    data_.ramSlotsUsed = memInfo.GetRamSlotsUsed();
 }
 
 void ModuleCoordinator::Stop() {
@@ -162,6 +185,38 @@ void ModuleCoordinator::SleepFor(tcmt::compat::StopToken st, int ms) {
 // =====================================================================
 // Snapshot — copy all ModuleData atomics + locked vectors into outputs
 // =====================================================================
+// Per-core frequencies are a macOS-only source today: IOReport publishes one
+// channel per core and the channel name carries the index (PCPU0.., ECPU0..).
+// The kernel numbers logical CPUs P first, then E, which is the order written
+// here. A non-direct power monitor (powermetrics fallback) only has cluster
+// values, so it reports nothing rather than guessing.
+int ModuleCoordinator::GetPerCoreFreqs(double* out, int max) {
+#ifdef TCMT_MACOS
+    if (out == nullptr || max <= 0) return 0;
+    if (!powerMonitor_.IsDirectMode()) return 0;
+    static const int pCores = [] {
+        int v = 0;
+        size_t len = sizeof(v);
+        return sysctlbyname("hw.perflevel0.logicalcpu", &v, &len, nullptr, 0) == 0 ? v : 0;
+    }();
+    static const int eCores = [] {
+        int v = 0;
+        size_t len = sizeof(v);
+        return sysctlbyname("hw.perflevel1.logicalcpu", &v, &len, nullptr, 0) == 0 ? v : 0;
+    }();
+    int n = 0;
+    for (int i = 0; i < pCores && n < max; ++i)
+        out[n++] = powerMonitor_.GetPCoreFreqByIdx(i);
+    for (int i = 0; i < eCores && n < max; ++i)
+        out[n++] = powerMonitor_.GetECoreFreqByIdx(i);
+    return n;
+#else
+    (void)out;
+    (void)max;
+    return 0;
+#endif
+}
+
 void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
     // CPU
     sysInfo.cpuUsage = data_.cpuUsage.load();
@@ -183,8 +238,12 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
     tuiData.swapUsed = data_.swapUsed.load();
     tuiData.swapTotal = data_.swapTotal.load();
     sysInfo.ramSpeed = data_.ramSpeed;
+    sysInfo.ramSlotsTotal = data_.ramSlotsTotal;
+    sysInfo.ramSlotsUsed = data_.ramSlotsUsed;
     snprintf(sysInfo.ramType, sizeof(sysInfo.ramType), "%s", data_.ramType.c_str());
     tuiData.ramSpeed = data_.ramSpeed;
+    tuiData.ramSlotsTotal = data_.ramSlotsTotal;
+    tuiData.ramSlotsUsed = data_.ramSlotsUsed;
     snprintf(tuiData.ramType, sizeof(tuiData.ramType), "%s", data_.ramType.c_str());
 
     // GPU
@@ -205,10 +264,14 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
         std::lock_guard<std::mutex> lock(data_.tempMutex);
         sysInfo.temperatures = data_.temperatures;
         sysInfo.cpuTemperature = data_.cpuTemperature;
+        sysInfo.cpuPcoreTemperature = data_.cpuPcoreTemperature;
+        sysInfo.cpuEcoreTemperature = data_.cpuEcoreTemperature;
         sysInfo.gpuTemperature = data_.gpuTemperature;
         tuiData.temperatures = data_.temperatures;
     }
     tuiData.cpuTemp = sysInfo.cpuTemperature;
+    tuiData.cpuPcoreTemp = sysInfo.cpuPcoreTemperature;
+    tuiData.cpuEcoreTemp = sysInfo.cpuEcoreTemperature;
     tuiData.gpuTemp = sysInfo.gpuTemperature;
 
     // Disk
@@ -218,6 +281,7 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
         for (const auto& d : data_.disks) {
             tcmt::TuiData::DiskInfo di;
             di.letter = d.letter;
+            di.mountPoint = d.mountPoint;
             di.label = d.label;
             di.totalSize = d.totalSize;
             di.usedSpace = d.usedSpace;
@@ -238,6 +302,9 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
             memset(&sysAd, 0, sizeof(sysAd));
             wcsncpy_s(sysAd.name, WinUtils::StringToWstring(n.name).c_str(), _TRUNCATE);
             wcsncpy_s(sysAd.mac, WinUtils::StringToWstring(n.mac).c_str(), _TRUNCATE);
+            wcsncpy_s(sysAd.macCurrent,
+                      WinUtils::StringToWstring(n.currentMac.empty() ? n.mac : n.currentMac).c_str(),
+                      _TRUNCATE);
             wcsncpy_s(sysAd.ipAddress, WinUtils::StringToWstring(n.ip).c_str(), _TRUNCATE);
             wcsncpy_s(sysAd.adapterType, WinUtils::StringToWstring(n.type).c_str(), _TRUNCATE);
             sysAd.speed = n.speed;
@@ -249,6 +316,7 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
             ni.name = n.name;
             ni.ip = n.ip;
             ni.mac = n.mac;
+            ni.currentMac = n.currentMac;
             ni.type = n.type;
             ni.speed = n.speed;
             ni.downloadSpeed = n.dl;
@@ -271,17 +339,247 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
     tuiData.acOnline = data_.acOnline.load();
     sysInfo.batteryPercent = data_.batteryPercent.load();
     sysInfo.acOnline = data_.acOnline.load();
+    // 电池明细：schema 里那批 battery/* 字段一直在发，Windows 侧以前从来没人填。
+    sysInfo.batteryIsPresent = data_.batteryPresent.load();
+    sysInfo.batteryCycleCount = data_.batteryCycleCount.load();
+    sysInfo.batteryDesignCapacity = data_.batteryDesignCapacity.load();
+    sysInfo.batteryMaxCapacity = data_.batteryFullCapacity.load();
+    sysInfo.batteryVoltage = data_.batteryVoltage.load();
+    sysInfo.batteryHealthPercent = static_cast<float>(data_.batteryHealthPercent.load());
 
     // PowerMonitor (Apple Silicon — CPU/GPU/ANE power in mW)
+    const bool pwrAvail = powerMonitor_.IsPowerAvailable();
     tuiData.cpuPower = data_.cpuPower.load();
     tuiData.gpuPower = data_.gpuPower.load();
     tuiData.anePower = data_.anePower.load();
+    tuiData.aneUsage = data_.aneUsage.load();
+    tuiData.powerAvailable = pwrAvail;
     tuiData.gpuFreq = data_.gpuFreq.load();
     tuiData.gpuMaxFreq = data_.gpuMaxFreq.load();
     sysInfo.cpuPower = data_.cpuPower.load();
     sysInfo.gpuPower = data_.gpuPower.load();
     sysInfo.anePower = data_.anePower.load();
+    sysInfo.aneUsage = data_.aneUsage.load();
+    sysInfo.powerAvailable = pwrAvail;
     sysInfo.gpuFreq = data_.gpuFreq.load();
+
+    // ─── 4. Fan speeds (extracted from temperature list by "Fan" name) ───
+    sysInfo.fans.clear();
+    {
+        std::lock_guard<std::mutex> lock(data_.tempMutex);
+        for (const auto& [name, temp] : data_.temperatures) {
+            if (name.find("Fan") != std::string::npos ||
+                name.find("fan") != std::string::npos) {
+                if (!std::isfinite(temp)) continue;  // N/A is not 0 RPM
+                SystemInfo::FanData fd;
+                fd.name = name;
+                fd.rpm = static_cast<float>(temp); // temp field reused for RPM
+                sysInfo.fans.push_back(fd);
+            }
+        }
+    }
+
+    // ─── 5+7+6: Process top, battery detail, per-core — populated by caller (main_mac/main) ───
+    // These are filled by the main loop, not by ModuleCoordinator
+
+#ifdef TCMT_LINUX
+    // -------------------------------------------------------------------
+    // Linux: fill the fields the other entry points populate themselves.
+    // Everything below is cached; Snapshot() runs at the UI cadence and must
+    // not scan /proc or call NVML on every frame.
+    // -------------------------------------------------------------------
+    using SteadyClock = std::chrono::steady_clock;
+    const auto now = SteadyClock::now();
+
+    // Per-core CPU (collected by CpuLoop through LinuxCpu).
+    const tcmt::linux::CpuSnapshot cpu = tcmt::linux::GetLatestCpu();
+    const int coreCount = (std::min)(cpu.logicalCores, 16);
+    sysInfo.perCoreCount = coreCount;
+    tuiData.perCoreCount = static_cast<uint8_t>(coreCount);
+    for (int i = 0; i < coreCount; ++i) {
+        const size_t index = static_cast<size_t>(i);
+        const float freq = index < cpu.coreFreqMHz.size()
+                               ? static_cast<float>(cpu.coreFreqMHz[index])
+                               : 0.0f;
+        const float temp = index < cpu.coreTempC.size()
+                               ? static_cast<float>(cpu.coreTempC[index])
+                               : 0.0f;
+        const float usage = index < cpu.coreUsage.size()
+                                ? static_cast<float>(cpu.coreUsage[index])
+                                : 0.0f;
+        sysInfo.perCoreFreq[i] = freq;
+        sysInfo.perCoreTemp[i] = temp;
+        sysInfo.perCoreUsage[i] = usage;
+        tuiData.perCoreFreq[i] = freq;
+        tuiData.perCoreTemp[i] = temp;
+        tuiData.perCoreUsage[i] = usage;
+    }
+    sysInfo.cpuUsageSampleIntervalMs = cpu.intervalMs;
+    tuiData.sampleIntervalMs = static_cast<int>(cpu.intervalMs);
+
+    // The coretemp/k10temp package sensor is a better CPU temperature than
+    // the first non-GPU entry in the generic sensor list.
+    if (cpu.hasPackageTemp) {
+        sysInfo.cpuTemperature = cpu.packageTempC;
+        tuiData.cpuTemp = cpu.packageTempC;
+    }
+
+    // Fans are RPM, not temperatures, so they are not in the sensor list.
+    // Refresh them separately (every four seconds is plenty for a fan ramp).
+    static bool fanPrimed = false;
+    static SteadyClock::time_point fanAt{};
+    static std::vector<std::pair<std::string, double>> fanCache;
+    if (!fanPrimed || now - fanAt > std::chrono::seconds(4)) {
+        fanCache.clear();
+        tcmt::linux::ReadHwmonFans(fanCache);
+        fanAt = now;
+        fanPrimed = true;
+    }
+    sysInfo.fans.clear();
+    sysInfo.fans.reserve(fanCache.size());
+    for (const auto& [name, rpm] : fanCache) {
+        SystemInfo::FanData fan;
+        fan.name = name;
+        fan.rpm = static_cast<float>(rpm);
+        sysInfo.fans.push_back(std::move(fan));
+    }
+
+    // GPU: NVML + DRM sysfs. One second of cache is enough for the UI.
+    static bool gpuPrimed = false;
+    static SteadyClock::time_point gpuAt{};
+    static std::vector<tcmt::linux::GpuSnapshot> gpuCache;
+    if (!gpuPrimed || now - gpuAt > std::chrono::seconds(1)) {
+        gpuCache = tcmt::linux::CollectGpus();
+        gpuAt = now;
+        gpuPrimed = true;
+    }
+    sysInfo.gpus.clear();
+    sysInfo.gpus.reserve(gpuCache.size());
+    for (const auto& gpu : gpuCache) {
+        GpuSpec spec;
+        spec.name = gpu.name;
+        spec.brand = gpu.brand.empty() ? GpuBrandFromName(gpu.name) : gpu.brand;
+        spec.memory = gpu.memoryBytes;
+        spec.memoryPercent = gpu.memoryPercent;
+        spec.coreClock = gpu.coreClockMHz;
+        spec.temperature = gpu.temperatureValid ? gpu.temperatureC : 0.0;
+        spec.isVirtual = gpu.isVirtual;
+        spec.isUnified = gpu.isUnified;
+        spec.usage = gpu.usagePercent;
+        sysInfo.gpus.push_back(std::move(spec));
+    }
+    if (!sysInfo.gpus.empty()) {
+        const GpuSpec& primary = sysInfo.gpus.front();
+        sysInfo.gpuName = primary.name;
+        sysInfo.gpuBrand = primary.brand;
+        sysInfo.gpuMemory = primary.memory;
+        sysInfo.gpuCoreFreq = primary.coreClock;
+        sysInfo.gpuUsage = primary.usage;
+        sysInfo.gpuIsVirtual = primary.isVirtual;
+        sysInfo.gpuFreq = primary.coreClock;
+        tuiData.gpuFreq = primary.coreClock;
+        tuiData.gpuName = primary.name;
+        tuiData.gpuMemory = primary.memory;
+        tuiData.gpuMemoryPercent = primary.memoryPercent;
+        tuiData.gpuUsage = primary.usage;
+        tuiData.gpuUnified = primary.isUnified;
+        if (primary.temperature > 0.0) {
+            sysInfo.gpuTemperature = primary.temperature;
+            tuiData.gpuTemp = primary.temperature;
+        }
+    }
+
+    // Power: RAPL is the only CPU power source; absence means unavailable,
+    // never an estimate from load.
+    const double cpuMilliwatts = data_.cpuPower.load();
+    sysInfo.cpuPower = cpuMilliwatts;
+    tuiData.cpuPower = cpuMilliwatts;
+    sysInfo.powerAvailable = cpuMilliwatts > 0.0;
+    tuiData.powerAvailable = sysInfo.powerAvailable;
+    sysInfo.anePower = 0.0;
+    tuiData.anePower = 0.0;
+    sysInfo.aneUsage = 0.0;
+    tuiData.aneUsage = 0.0;
+    if (!gpuCache.empty() && gpuCache.front().powerValid) {
+        sysInfo.gpuPower = gpuCache.front().powerMilliwatts;
+        tuiData.gpuPower = gpuCache.front().powerMilliwatts;
+    }
+
+    // Battery detail (voltage/current/temperature/power) every two seconds.
+    static bool batteryPrimed = false;
+    static SteadyClock::time_point batteryAt{};
+    static tcmt::linux::BatteryDetail battery;
+    if (!batteryPrimed || now - batteryAt > std::chrono::seconds(2)) {
+        battery = tcmt::linux::ReadPrimaryBattery();
+        batteryAt = now;
+        batteryPrimed = true;
+    }
+    if (battery.present) {
+        sysInfo.batteryIsPresent = true;
+        sysInfo.batteryIsCharging = battery.charging;
+        tuiData.batteryIsCharging = battery.charging;
+        if (battery.temperatureValid) {
+            sysInfo.batteryTemp = static_cast<float>(battery.temperatureC);
+            tuiData.batteryTemp = battery.temperatureC;
+        }
+        int milliamps = 0;
+        if (battery.currentUA > 0) {
+            milliamps = static_cast<int>(battery.currentUA / 1000ULL);
+            if (battery.currentNegative) milliamps = -milliamps;
+        } else if (battery.powerValid && battery.voltageUV > 0) {
+            // Some drivers expose power_now but not current_now. Derive the
+            // current so the TUI's power row (mA * mV) stays populated. Sign
+            // follows the charge direction, matching the TUI convention.
+            const double volts = static_cast<double>(battery.voltageUV) / 1.0e6;
+            milliamps = static_cast<int>(battery.watts * 1000.0 / volts);
+            if (battery.discharging) milliamps = -milliamps;
+        }
+        if (milliamps != 0) {
+            sysInfo.batteryAmperage = milliamps;
+            tuiData.batteryAmperage = milliamps;
+        }
+        if (battery.voltageUV > 0) {
+            const int millivolts = static_cast<int>(battery.voltageUV / 1000ULL);
+            sysInfo.batteryVoltage = millivolts;
+            tuiData.batteryVoltage = millivolts;
+        }
+        // chargerWatts means "rated charger" in the TUI; power_supply only
+        // reports the battery's actual power, so it is deliberately not set.
+    }
+
+    // Top processes every two seconds.
+    static bool procPrimed = false;
+    static SteadyClock::time_point procAt{};
+    static std::vector<tcmt::linux::ProcessSample> procCache;
+    if (!procPrimed || now - procAt > std::chrono::seconds(2)) {
+        procCache = tcmt::linux::CollectTopProcesses(12);
+        procAt = now;
+        procPrimed = true;
+    }
+    sysInfo.topProcesses.clear();
+    sysInfo.topProcesses.reserve(procCache.size());
+    tuiData.topProcesses.clear();
+    tuiData.topProcesses.reserve(procCache.size());
+    for (const auto& sample : procCache) {
+        SystemInfo::ProcData proc;
+        proc.pid = sample.pid;
+        proc.name = sample.name;
+        proc.memoryBytes = sample.memoryBytes;
+        proc.cpuPercent = static_cast<float>(sample.cpuPercent);
+        sysInfo.topProcesses.push_back(std::move(proc));
+
+        tcmt::TuiData::ProcessTopEntry row;
+        row.pid = static_cast<pid_t>(sample.pid);
+        row.name = sample.name;
+        row.memoryBytes = sample.memoryBytes;
+        row.cpuPercent = sample.cpuPercent;
+        row.threads = sample.threads;
+        row.cpuTimeMs = sample.cpuTimeMs;
+        row.state = sample.state;
+        row.user = sample.user;
+        tuiData.topProcesses.push_back(std::move(row));
+    }
+#endif  // TCMT_LINUX
 }
 
 // =====================================================================
@@ -293,16 +591,34 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
             auto temps = TemperatureWrapper::GetTemperatures();
 
             std::lock_guard<std::mutex> lock(data_.tempMutex);
+            const auto previous = data_.temperatures;
             data_.temperatures = temps;
-            static bool tempLogged = false;
-            if (!tempLogged && !temps.empty()) {
-                Logger::Info("TemperatureLoop: got " + std::to_string(temps.size()) + " sensors");
-                tempLogged = true;
+            // Log the transitions, not every pass: a count that drops from 15
+            // to 8 after startup is the sensor list losing entries, which the
+            // Temps panel then shows as "the extra sensors vanished".
+            static std::size_t lastTempCount = static_cast<std::size_t>(-1);
+            if (temps.size() != lastTempCount) {
+                lastTempCount = temps.size();
+                Logger::Info("TemperatureLoop: " + std::to_string(temps.size()) + " sensors");
+            }
+            // Name the sensor that went quiet, once, on the transition.
+            for (const auto& [name, value] : temps) {
+                if (std::isfinite(value)) continue;
+                for (const auto& [oldName, oldValue] : previous) {
+                    if (oldName == name && std::isfinite(oldValue)) {
+                        Logger::Warn("TemperatureLoop: sensor \"" + name +
+                                     "\" stopped reporting (N/A)");
+                        break;
+                    }
+                }
             }
             data_.cpuTemperature = 0.0;
+            data_.cpuPcoreTemperature = 0.0;
+            data_.cpuEcoreTemperature = 0.0;
             data_.gpuTemperature = 0.0;
 
             for (const auto& [name, temp] : temps) {
+                if (!std::isfinite(temp)) continue;  // N/A cannot vouch for a cluster
                 std::string lower = name;
                 std::transform(lower.begin(), lower.end(), lower.begin(),
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -310,6 +626,16 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
                 // Battery and power entries are not thermal sensors
                 if (lower.find("battery") != std::string::npos) continue;
                 if (lower.find("power") != std::string::npos) continue;
+#ifdef TCMT_LINUX
+                // On Linux fans share the sensor list (value = RPM) and disk
+                // hwmon entries are not CPU/GPU temperatures. Both still reach
+                // the sensor list; only the CPU/GPU attribution skips them.
+                if (lower.find("fan") != std::string::npos) continue;
+                if (lower.find("nvme") != std::string::npos ||
+                    lower.find("drivetemp") != std::string::npos) {
+                    continue;
+                }
+#endif
 
                 bool isGpu = (lower.find("gpu") != std::string::npos ||
                               lower.find("tg") != std::string::npos ||
@@ -318,9 +644,30 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
                 if (isGpu) {
                     if (data_.gpuTemperature == 0.0)
                         data_.gpuTemperature = temp;
-                } else {
-                    if (data_.cpuTemperature == 0.0)
-                        data_.cpuTemperature = temp;
+                    continue;
+                }
+
+                // P-core / E-core cluster temperature detection
+                // Apple Silicon SMC reports separate sensors for each cluster:
+                //   "P-core", "pACC", "P cluster", "performance core", etc.
+                //   "E-core", "eACC", "E cluster", "efficiency core", etc.
+                bool isPcore = (lower.find("pcore") != std::string::npos ||
+                                lower.find("p_core") != std::string::npos ||
+                                lower.find("p-core") != std::string::npos ||
+                                lower.find("performance") != std::string::npos ||
+                                (lower.find("p") != std::string::npos && lower.find("acc") != std::string::npos));
+                bool isEcore = (lower.find("ecore") != std::string::npos ||
+                                lower.find("e_core") != std::string::npos ||
+                                lower.find("e-core") != std::string::npos ||
+                                lower.find("efficiency") != std::string::npos ||
+                                (lower.find("e") != std::string::npos && lower.find("acc") != std::string::npos));
+
+                if (isPcore && data_.cpuPcoreTemperature == 0.0) {
+                    data_.cpuPcoreTemperature = temp;
+                } else if (isEcore && data_.cpuEcoreTemperature == 0.0) {
+                    data_.cpuEcoreTemperature = temp;
+                } else if (data_.cpuTemperature == 0.0) {
+                    data_.cpuTemperature = temp;
                 }
             }
 
@@ -341,12 +688,25 @@ void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
                 double ef = GetPmECoreFreq();
                 if (pf > 0) data_.pCoreFreq.store(pf);
                 if (ef > 0) data_.eCoreFreq.store(ef);
+                // powermetrics globals (all mW — same unit as data_.*Power). Without
+                // these the UI showed 0 W whenever direct IOReport mode was unavailable.
+                double cp = GetPmCpuPower();
+                double gp = GetPmGpuPower();
+                double ap = GetPmAnePower();
+                if (cp > 0) data_.cpuPower.store(cp);
+                if (gp > 0) data_.gpuPower.store(gp);
+                if (ap > 0) data_.anePower.store(ap);
             }
+            // The ANE has no residency counter; utilization is inferred from
+            // its power draw against the 8 W peak (same approach as asitop).
+            data_.aneUsage.store(PowerMonitor::AneUsageFromPower(data_.anePower.load()));
 #endif
         } catch (const std::exception& e) {
             Logger::Error("TemperatureLoop: " + std::string(e.what()));
         }
 
-        SleepFor(st, 2000);
+        // 4× 采样基周期，下限 1000ms —— 温度那一路单次采集不便宜
+        data_.readyMask.fetch_or(kReadyTemperature, std::memory_order_relaxed);
+        SleepFor(st, ScaledSampleIntervalMs(data_, 4, 1000));
     }
 }

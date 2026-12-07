@@ -1,10 +1,123 @@
 // ProcessTop.mm — macOS top processes via proc_listallpids + proc_pidinfo
 #include "ProcessTop.h"
 #include "../Utils/Logger.h"
+#include <chrono>
+#include <cstdio>
+#include <pwd.h>
+#include <unordered_map>
 
+#import <CoreFoundation/CoreFoundation.h>
+#import <IOKit/IOKitLib.h>
 #import <libproc.h>
 #import <mach/mach_time.h>
 #import <mach/mach.h>
+
+// The state word shown next to each process in the list, straight from
+// pbi_status. It stays English by design — status short words are part of the
+// label layer, like stale/FOLLOW/N/A.
+static const char* ProcStateWord(uint32_t status) {
+    switch (status) {
+        case 1:  return "idle";    // SIDL
+        case 2:  return "run";     // SRUN
+        case 3:  return "sleep";   // SSLEEP
+        case 4:  return "stop";    // SSTOP
+        case 5:  return "zombie";  // SZOMB
+        default: return "";
+    }
+}
+
+// Per-process GPU time from the AGX user clients. Every Metal context owns an
+// AGXDeviceUserClient under the accelerator, and its AppUsage array carries
+// accumulatedGPUTime in nanoseconds. Summing those across a pid and dividing
+// the delta by wall time gives the same GPU share Activity Monitor shows, with
+// no root and no helper. powermetrics reports the column but leaves it zero on
+// Apple Silicon, so it cannot be used here.
+static void CollectGpuUserClients(io_registry_entry_t parent, int depth,
+                                  std::unordered_map<pid_t, uint64_t>& totals) {
+    if (depth > 8) return;
+    io_iterator_t children = 0;
+    if (IORegistryEntryGetChildIterator(parent, kIOServicePlane, &children) != KERN_SUCCESS) {
+        return;
+    }
+    io_object_t child;
+    while ((child = IOIteratorNext(children))) {
+        CFTypeRef creator = IORegistryEntryCreateCFProperty(
+            child, CFSTR("IOUserClientCreator"), kCFAllocatorDefault, 0);
+        CFTypeRef usage = nullptr;
+        char creatorText[128] = {};
+        int pid = 0;
+        if (creator && CFGetTypeID(creator) == CFStringGetTypeID() &&
+            CFStringGetCString(static_cast<CFStringRef>(creator), creatorText,
+                               sizeof(creatorText), kCFStringEncodingUTF8)) {
+            std::sscanf(creatorText, "pid %d", &pid);
+        }
+        if (pid > 0) {
+            usage = IORegistryEntryCreateCFProperty(
+                child, CFSTR("AppUsage"), kCFAllocatorDefault, 0);
+        }
+        if (usage && CFGetTypeID(usage) == CFArrayGetTypeID()) {
+            CFArrayRef contexts = static_cast<CFArrayRef>(usage);
+            for (CFIndex i = 0; i < CFArrayGetCount(contexts); ++i) {
+                CFTypeRef item = CFArrayGetValueAtIndex(contexts, i);
+                if (!item || CFGetTypeID(item) != CFDictionaryGetTypeID()) continue;
+                CFTypeRef ns = CFDictionaryGetValue(
+                    static_cast<CFDictionaryRef>(item), CFSTR("accumulatedGPUTime"));
+                if (!ns || CFGetTypeID(ns) != CFNumberGetTypeID()) continue;
+                int64_t value = 0;
+                if (CFNumberGetValue(static_cast<CFNumberRef>(ns),
+                                     kCFNumberSInt64Type, &value) && value > 0) {
+                    totals[pid] += static_cast<uint64_t>(value);
+                }
+            }
+        }
+        if (usage) CFRelease(usage);
+        if (creator) CFRelease(creator);
+        CollectGpuUserClients(child, depth + 1, totals);
+        IOObjectRelease(child);
+    }
+    IOObjectRelease(children);
+}
+
+static std::unordered_map<pid_t, double> LoadProcessGpu() {
+    std::unordered_map<pid_t, uint64_t> totals;
+
+    CFMutableDictionaryRef matching = IOServiceMatching("IOAccelerator");
+    io_iterator_t accelIter = 0;
+    if (!matching ||
+        IOServiceGetMatchingServices(kIOMainPortDefault, matching, &accelIter) != KERN_SUCCESS) {
+        return {};
+    }
+
+    io_object_t accel;
+    while ((accel = IOIteratorNext(accelIter))) {
+        CollectGpuUserClients(accel, 0, totals);
+        IOObjectRelease(accel);
+    }
+    IOObjectRelease(accelIter);
+
+    // The counters are cumulative, so the share is a delta against the last
+    // scan. The first call only establishes a baseline; a process that opened
+    // a new context (counter went backwards) is skipped for one interval.
+    static std::unordered_map<pid_t, uint64_t> previous;
+    static std::chrono::steady_clock::time_point previousAt;
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<pid_t, double> out;
+    if (!previous.empty()) {
+        const double seconds = std::chrono::duration<double>(now - previousAt).count();
+        if (seconds > 0.05) {
+            for (const auto& [pid, total] : totals) {
+                const auto it = previous.find(pid);
+                if (it == previous.end() || total < it->second) continue;
+                double pct = static_cast<double>(total - it->second) / (seconds * 1e9) * 100.0;
+                if (pct > 100.0) pct = 100.0;
+                out[pid] = pct;
+            }
+        }
+    }
+    previous = std::move(totals);
+    previousAt = now;
+    return out;
+}
 
 void ProcessTop::Refresh() {
     // Mach timebase (numerator/denominator for converting to nanoseconds)
@@ -51,7 +164,10 @@ void ProcessTop::Refresh() {
     std::sort(byMem.begin(), byMem.end(),
               [](const auto& a, const auto& b) { return a.second > b.second; });
 
-    int topN = std::min(7, (int)byMem.size());
+    // 128 足够让进程页的排序与过滤真正有用，又不至于每帧样本胀得太厉害。
+    // 这里对每个入选进程都要一次 proc_pidinfo，所以别无限抬；好在这个扫描本来就在后台线程上
+    // （main_mac.cpp 的 procRefreshing 守卫），拖长的是它自己那一轮，不会卡界面。
+    int topN = std::min(128, (int)byMem.size());
 
     // If we have a previous sample, compute CPU%
     std::unordered_map<pid_t, double> cpuPct;
@@ -72,8 +188,15 @@ void ProcessTop::Refresh() {
         }
     }
 
-    // Store previous samples for next cycle
+    // Store previous samples for next cycle, and collect the per-row context
+    // the list shows. Threads and CPU time come from the proc_taskinfo call this
+    // loop already makes; state and user cost one bsdinfo per top row (≤7 calls
+    // — never a scan-wide addition). Unreadable rows keep empty/-1 and the list
+    // renders N/A.
     prevSamples_.clear();
+    std::vector<int> thr(topN, -1);
+    std::vector<uint64_t> cpuMs(topN, 0);
+    std::vector<std::string> stateOf(topN), userOf(topN);
     for (int i = 0; i < topN; i++) {
         pid_t pid = byMem[i].first;
         proc_taskinfo taskInfo;
@@ -83,19 +206,96 @@ void ProcessTop::Refresh() {
             ProcSample& ps = prevSamples_[pid];
             ps.totalUser = taskInfo.pti_total_user;
             ps.totalSystem = taskInfo.pti_total_system;
+            thr[i] = static_cast<int>(taskInfo.pti_threadnum);
+            const uint64_t ticks = taskInfo.pti_total_user + taskInfo.pti_total_system;
+            cpuMs[i] = static_cast<uint64_t>(static_cast<double>(ticks) * timebase_ / 1e6);
+        }
+        proc_bsdinfo bi;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) == sizeof(bi)) {
+            stateOf[i] = ProcStateWord(bi.pbi_status);
+            // uid -> name, cached: a handful of uids repeat across the rows and
+            // getpwuid_r can block on a directory service (LDAP/AD) on each call.
+            static std::unordered_map<uid_t, std::string> uidNames;
+            auto cached = uidNames.find(bi.pbi_uid);
+            if (cached == uidNames.end()) {
+                char pwBuf[256] = {};
+                struct passwd pwd;
+                struct passwd* res = nullptr;
+                std::string nm;
+                if (getpwuid_r(bi.pbi_uid, &pwd, pwBuf, sizeof(pwBuf), &res) == 0 &&
+                    res != nullptr && res->pw_name != nullptr) {
+                    nm = res->pw_name;
+                }
+                cached = uidNames.emplace(bi.pbi_uid, std::move(nm)).first;
+            }
+            if (!cached->second.empty()) userOf[i] = cached->second;
         }
     }
     prevTime_ = now;
     firstSample_ = false;
 
+    // Hold the row order for ten seconds. The list refreshes every three
+    // seconds and memory ranks shuffle on their own; re-sorting each time moved
+    // rows under the cursor. New PIDs join at the end, and the list re-ranks
+    // once the hold expires.
+    std::vector<int> orderIdx;
+    {
+        std::unordered_map<pid_t, int> rank;
+        rank.reserve(static_cast<size_t>(topN) * 2);
+        for (int i = 0; i < topN; i++) rank[byMem[i].first] = i;
+
+        const bool resort = order_.empty() ||
+            std::chrono::duration_cast<std::chrono::seconds>(now - lastSort_) >=
+                std::chrono::seconds(10);
+        if (resort) {
+            order_.clear();
+            for (int i = 0; i < topN; i++) order_.push_back(byMem[i].first);
+            lastSort_ = now;
+        } else {
+            std::vector<pid_t> kept;
+            std::unordered_map<pid_t, bool> seen;
+            kept.reserve(order_.size());
+            for (pid_t pid : order_) {
+                auto it = rank.find(pid);
+                if (it != rank.end() && !seen[pid]) {
+                    seen[pid] = true;
+                    kept.push_back(pid);
+                }
+            }
+            for (int i = 0; i < topN && static_cast<int>(kept.size()) < topN; i++) {
+                const pid_t pid = byMem[i].first;
+                if (!seen[pid]) {
+                    seen[pid] = true;
+                    kept.push_back(pid);
+                }
+            }
+            order_ = std::move(kept);
+        }
+        orderIdx.reserve(order_.size());
+        for (pid_t pid : order_) {
+            auto it = rank.find(pid);
+            if (it != rank.end()) orderIdx.push_back(it->second);
+        }
+    }
+
     // Build result
+    const auto gpuPct = LoadProcessGpu();
     entries_.clear();
-    for (int i = 0; i < topN; i++) {
+    for (int i : orderIdx) {
         pid_t pid = byMem[i].first;
         ProcessTopEntry e;
         e.pid = pid;
         e.memoryBytes = memMap[pid];
         e.cpuPercent = cpuPct[pid];
+        // Every process without a Metal client really is using 0% of the GPU;
+        // N/A here would suggest the measurement failed.
+        e.gpuPercent = 0.0;
+        const auto gpuIt = gpuPct.find(pid);
+        if (gpuIt != gpuPct.end()) e.gpuPercent = gpuIt->second;
+        e.threads = thr[i];
+        e.cpuTimeMs = cpuMs[i];
+        e.state = stateOf[i];
+        e.user = userOf[i];
         // Get process name
         char nameBuf[PROC_PIDPATHINFO_MAXSIZE] = {};
         int nameLen = proc_name(pid, nameBuf, sizeof(nameBuf));
@@ -107,3 +307,5 @@ void ProcessTop::Refresh() {
         entries_.push_back(e);
     }
 }
+
+// ── Per-row context for the top N ────────────────────────────────────
