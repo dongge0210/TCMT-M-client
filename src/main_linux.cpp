@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -42,6 +43,7 @@
 #include "core/DataStruct/DataStruct.h"
 #include "core/temperature/TemperatureWrapper.h"
 #include "core/coordinator/ModuleCoordinator.h"
+#include "core/ServerProbe.h"
 #include "core/Utils/Logger.h"
 #include "core/Utils/UserIdentity.h"
 #include "core/Utils/WinUtils.h"
@@ -521,6 +523,108 @@ int main(int argc, char* argv[]) {
     ModuleCoordinator coordinator;
     coordinator.Start();
 
+    // ── Server push ──────────────────────────────────────────────────
+    // Same contract as the macOS client: register once, queue one flat JSON
+    // sample per collection tick, and let ServerProbe batch the uploads. The
+    // settings page (press S) edits the persisted server.* keys.
+    static ServerProbe s_probe;
+    // The settings page runs on the TUI thread while the sampling loop reads
+    // these values, so the config lives behind a mutex and is always copied
+    // out before use.
+    struct ServerCfg {
+        bool enabled = false;
+        bool insecure = false;
+        std::string url;
+        std::string enroll;
+        int intervalSec = 2;
+    };
+    std::mutex serverCfgMutex;
+    ServerCfg serverCfg;
+
+    {
+        ConfigManager cfg("system_monitor.json");
+        if (cfg.Load()) {
+            std::lock_guard<std::mutex> lock(serverCfgMutex);
+            serverCfg.enabled = cfg.GetBool("server.enabled", false);
+            serverCfg.url = cfg.GetString("server.url", "");
+            serverCfg.insecure = cfg.GetBool("server.insecure", false);
+            serverCfg.intervalSec = cfg.GetInt("server.intervalSec", 2);
+            serverCfg.enroll = cfg.GetString("server.enroll", "");
+        }
+    }
+    auto snapshotServerCfg = [&]() {
+        std::lock_guard<std::mutex> lock(serverCfgMutex);
+        return serverCfg;
+    };
+
+    const ServerCfg initialCfg = snapshotServerCfg();
+    s_probe.SetEnrollCode(initialCfg.enroll);
+    s_probe.SetUploadIntervalSec(initialCfg.intervalSec);
+    s_probe.SetSections({"cpu", "memory", "gpu", "disk", "network", "thermal"});
+    s_probe.SetInsecure(initialCfg.insecure);
+    s_probe.SetOnServerSettings([&](const ServerProbe::ServerSettings& pushed) {
+        if (pushed.intervalSec > 0) {
+            {
+                std::lock_guard<std::mutex> lock(serverCfgMutex);
+                serverCfg.intervalSec = pushed.intervalSec;
+            }
+            s_probe.SetUploadIntervalSec(pushed.intervalSec);
+        }
+    });
+
+    auto publishServerSettings = [&]() {
+        const ServerCfg c = snapshotServerCfg();
+        tcmt::ServerSettings s;
+        s.enabled = c.enabled;
+        s.url = c.url;
+        s.insecure = c.insecure;
+        s.intervalSec = c.intervalSec;
+        s.enroll = c.enroll;
+        s.status = (c.enabled && !c.url.empty()) ? "running" : "disabled";
+        tuiApp.SetServerSettings(s);
+    };
+    if (initialCfg.enabled && !initialCfg.url.empty() &&
+        !s_probe.Start(initialCfg.url)) {
+        Logger::Warn("ServerProbe: cannot start for " + initialCfg.url);
+    }
+    publishServerSettings();
+
+    tuiApp.SetServerSettingsHandler([&](const tcmt::ServerSettings& s) {
+        ServerCfg next;
+        next.enabled = s.enabled;
+        next.url = s.url;
+        next.insecure = s.insecure;
+        next.intervalSec = (std::max)(1, (std::min)(s.intervalSec, 60));
+        next.enroll = s.enroll;
+        bool enrollChanged = false;
+        {
+            std::lock_guard<std::mutex> lock(serverCfgMutex);
+            enrollChanged = (next.enroll != serverCfg.enroll);
+            serverCfg = next;
+        }
+        {
+            ConfigManager cfg("system_monitor.json");
+            cfg.Load();
+            cfg.SetBool("server.enabled", next.enabled);
+            cfg.SetString("server.url", next.url);
+            cfg.SetBool("server.insecure", next.insecure);
+            cfg.SetInt("server.intervalSec", next.intervalSec);
+            cfg.SetString("server.enroll", next.enroll);
+            cfg.Save();
+        }
+        s_probe.Stop();
+        if (enrollChanged) {
+            s_probe.SetEnrollCode(next.enroll);
+            s_probe.ClearIdentity();
+        }
+        s_probe.SetUploadIntervalSec(next.intervalSec);
+        s_probe.SetInsecure(next.insecure);
+        if (next.enabled && !next.url.empty() && !s_probe.Start(next.url)) {
+            Logger::Warn("ServerProbe: restart failed for " + next.url);
+        }
+        publishServerSettings();
+    });
+
     while (!g_shouldExit.load() && tuiApp.IsRunning()) {
         try {
             auto loopStart = std::chrono::high_resolution_clock::now();
@@ -737,6 +841,67 @@ int main(int argc, char* argv[]) {
                     data.temperatures.push_back({label, cachedSmart[di].temperature});
                 }
             }
+
+            // Server push: queue this tick and mirror the probe state into the
+            // status band.
+            const ServerCfg srv = snapshotServerCfg();
+            const bool serverActive = srv.enabled && !srv.url.empty();
+            if (serverActive) {
+                nlohmann::json j;
+                j["cpu_usage"] = data.cpuUsage;
+                j["cpu_temp"] = data.cpuTemp;
+                j["memory_used"] = data.usedMemory;
+                j["memory_total"] = data.totalMemory;
+                j["gpu_usage"] = data.gpuUsage;
+                j["gpu_temp"] = data.gpuTemp;
+                j["cpu_name"] = data.cpuName;
+                j["gpu_name"] = data.gpuName;
+                j["os_version"] = data.osVersion;
+                j["uptime"] = data.uptimeSeconds;
+                j["disks"] = nlohmann::json::array();
+                for (const auto& d : data.disks) {
+                    nlohmann::json dj;
+                    dj["name"] = !d.label.empty()
+                        ? d.label
+                        : (d.letter ? std::string(1, d.letter) : std::string("?"));
+                    dj["used"] = d.usedSpace;
+                    dj["total"] = d.totalSize;
+                    dj["free"] = d.totalSize > d.usedSpace
+                        ? d.totalSize - d.usedSpace : 0;
+                    dj["fs"] = d.fileSystem;
+                    dj["mount"] = d.mountPoint;
+                    j["disks"].push_back(std::move(dj));
+                }
+                j["net"] = nlohmann::json::array();
+                for (const auto& a : data.adapters) {
+                    nlohmann::json nj;
+                    nj["name"] = a.name;
+                    nj["down"] = a.downloadSpeed;
+                    nj["up"] = a.uploadSpeed;
+                    j["net"].push_back(std::move(nj));
+                }
+                j["temperatures"] = nlohmann::json::array();
+                for (const auto& [name, value] : data.temperatures) {
+                    if (!std::isfinite(value)) continue;
+                    nlohmann::json tj;
+                    tj["name"] = name;
+                    tj["value"] = value;
+                    tj["unit"] = "C";
+                    j["temperatures"].push_back(std::move(tj));
+                }
+                if (data.batteryPercent >= 0) {
+                    j["battery"] = {{"percent", data.batteryPercent},
+                                    {"charging", data.acOnline},
+                                    {"health", data.batteryHealthPercent}};
+                }
+                s_probe.PostSnapshot(j.dump());
+            }
+            data.serverPushEnabled = serverActive;
+            if (!data.serverPushEnabled) data.serverStatus = "disabled";
+            else if (s_probe.IsBlocked()) data.serverStatus = "blocked (server refused)";
+            else if (s_probe.Token().empty()) data.serverStatus = "connecting";
+            else data.serverStatus = "uploading (" + s_probe.DeviceId() + ")";
+            if (s_probe.HasServerAck()) data.lastPushMs = s_probe.LastAckMs();
 
             // Update TUI
             tuiApp.UpdateData(data);
