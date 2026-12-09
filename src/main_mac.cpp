@@ -1696,7 +1696,8 @@ int main(int argc, char* argv[]) {
             if (data.connectionCount > 0 && !hadConn) {
                 auto t = std::time(nullptr);
                 char buf[16];
-                std::strftime(buf, sizeof(buf), "%H:%M:%S", std::localtime(&t));
+                struct tm tmBuf;
+                std::strftime(buf, sizeof(buf), "%H:%M:%S", localtime_r(&t, &tmBuf));
                 connSinceStr = buf;
                 hadConn = true;
             } else if (data.connectionCount == 0) {

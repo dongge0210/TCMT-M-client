@@ -26,7 +26,9 @@ SystemTime SystemTime::Now() {
     gettimeofday(&tv, nullptr);
 
     time_t rawtime = tv.tv_sec;
-    struct tm* timeinfo = gmtime(&rawtime);
+    struct tm timeBuf;
+    struct tm* timeinfo = gmtime_r(&rawtime, &timeBuf);
+    if (!timeinfo) return SystemTime{};
 
     SystemTime result;
     result.year = timeinfo->tm_year + 1900;
