@@ -82,13 +82,13 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | HWiNFO | Windows | 深度硬件信息、传感器、设备拓扑 | [官网](https://www.hwinfo.com/) | 不适用（闭源 Freeware，商用需 Pro） | Freeware / 专有 | 未公开 |
 | LibreHardwareMonitor | Windows | 温度、电压、风扇、频率、负载 | [GitHub](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) | MPL-2.0 | 开源代码 | C# |
-| OpenHardwareMonitor | Windows | 硬件传感器监控 | [GitHub](https://github.com/openhardwaremonitor/openhardwaremonitor) | Unknown out-of-date | 开源代码 | C# |
+| OpenHardwareMonitor | Windows | 硬件传感器监控 | [GitHub](https://github.com/openhardwaremonitor/openhardwaremonitor) | 未确认（GitHub 未检测到 LICENSE 文件；上游长期停更） | 开源代码 | C# |
 | lshw | Linux | 硬件层级、总线、设备信息 | [GitHub](https://github.com/lyonel/lshw) | GPL-2.0 | 开源代码 | C++ |
 | hwinfo | Linux | 硬件探测和报告 | [GitHub](https://github.com/openSUSE/hwinfo) | GPL-2.0 | 开源代码 | C |
-| dmidecode | Linux / BSD | SMBIOS、BIOS、内存槽和主板信息 | [GitHub](https://github.com/dgibson/dmidecode) | Unknown Page 404 | Unknown | Unknown |
+| dmidecode | Linux / BSD | SMBIOS、BIOS、内存槽和主板信息 | [GitHub](https://github.com/mirror/dmidecode) | GPL-2.0 | 开源代码 | C |
 | fwupd | Linux | 固件版本、固件更新和安全属性 | [GitHub](https://github.com/fwupd/fwupd) | LGPL-2.1 | 开源代码 | C |
 | USBGuard | Linux | USB 设备授权、设备访问策略 | [GitHub](https://github.com/USBGuard/usbguard) | GPL-2.0 | 开源代码 | C++ |
-| usbutils | Linux | USB 设备枚举、描述符和拓扑 | [GitHub](https://github.com/gregkh/usbutils) | Unknown | 开源代码 | C |
+| usbutils | Linux | USB 设备枚举、描述符和拓扑 | [GitHub](https://github.com/gregkh/usbutils) | GPL-2.0 | 开源代码 | C |
 | CHIPSEC | Windows / Linux / UEFI | BIOS、UEFI、平台安全检查 | [GitHub](https://github.com/chipsec/chipsec) | GPL-2.0 | 开源代码 | Python / C |
 | OpenRGB | Windows / Linux / macOS | RGB 设备发现与控制 | [GitLab](https://gitlab.com/CalcProgrammer1/OpenRGB) | GPL-2.0-or-later | 开源代码 | C++ |
 | CoolerControl | Linux | 风扇、温度、散热设备控制 | [GitHub](https://github.com/codifryed/coolercontrol) | GPL-3.0 | 开源代码 | Rust / TypeScript / Vue |
@@ -134,9 +134,9 @@
 | NetBird | Windows / macOS / Linux | WireGuard 网络和设备管理 | [GitHub](https://github.com/netbirdio/netbird) | BSD-3-Clause（客户端 / 部分模块），AGPL-3.0（management / signal / relay） | 开源代码 | Go |
 | MeshCentral | 多平台 | 远程设备管理、终端、文件和远程桌面 | [GitHub](https://github.com/Ylianst/MeshCentral) | Apache-2.0 | 开源代码 | JavaScript（Node.js 服务端），C（MeshAgent） |
 | RustDesk | Windows / macOS / Linux | 远程桌面和远程设备访问 | [GitHub](https://github.com/rustdesk/rustdesk) | AGPL-3.0 | 开源代码 | Rust（主体），Dart（UI） |
-| Remotely | Windows / Linux | 远程设备管理和支持 | [GitHub](https://github.com/immense/Remotely) | MIT（建议核实） | 开源代码 | C# / .NET（推测） |
+| Remotely | Windows / Linux | 远程设备管理和支持 | [GitHub](https://github.com/immense/Remotely) | GPL-3.0 | 开源代码 | C# / .NET |
 | Prometheus | 多平台 / 服务器 | 指标采集、查询和监控 | [GitHub](https://github.com/prometheus/prometheus) | Apache-2.0 | 开源代码 | Go（主体），TypeScript 少量 |
-| Grafana | 多平台 / 服务器 | 可视化仪表盘、历史指标和告警 | [GitHub](https://github.com/grafana/grafana) | AGPL-3.0（具体版本建议核实） | 开源代码 | Go（后端），TypeScript（前端） |
+| Grafana | 多平台 / 服务器 | 可视化仪表盘、历史指标和告警 | [GitHub](https://github.com/grafana/grafana) | AGPL-3.0 | 开源代码 | Go（后端），TypeScript（前端） |
 | Zabbix | 多平台 / 服务器 | 设备监控、告警和资产管理 | [GitHub](https://github.com/zabbix/zabbix) | AGPL-3.0（7.0+；早期 GPL-2.0） | 开源代码 | C（server/agent），Go（agent2），PHP（前端） |
 | Uptime Kuma | 多平台 / 服务器 | 服务可用性、延迟和状态检查 | [GitHub](https://github.com/louislam/uptime-kuma) | MIT | 开源代码 | JavaScript / Node.js（主体），Vue.js |
 
