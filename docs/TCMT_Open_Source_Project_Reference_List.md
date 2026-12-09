@@ -20,7 +20,7 @@
 | System Informer | Windows | 进程树、线程、Handles、DLL、内存区域、服务、驱动、进程行为检查 | [GitHub](https://github.com/winsiderss/systeminformer) | MIT | 开源代码 | C（主体），C++ / C# 少量 |
 | Process Explorer | Windows | 进程树、DLL、Handles、进程所属用户、对象占用情况 | [官方页面](https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer) | 不适用（闭源 Freeware） | Freeware / 专有 | 未公开 |
 | Process Monitor | Windows | 文件系统、注册表、进程和线程活动实时捕获、过滤、回看 | [官方页面](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon) | 不适用（闭源 Freeware） | Freeware / 专有 | 未公开 |
-| ProcMon-Linux | Linux | Linux 进程、文件和系统活动监控 | [GitHub](https://github.com/microsoft/ProcMon-Linux) | MIT | 开源代码（ | C / C++ |
+| ProcMon-Linux | Linux | Linux 进程、文件和系统活动监控 | [GitHub](https://github.com/microsoft/ProcMon-Linux) | MIT | 开源代码 | C / C++ |
 | btop | Linux / macOS / BSD | TUI 交互、进程管理、资源图表、进程筛选 | [GitHub](https://github.com/aristocratos/btop) | Apache-2.0 | 开源代码 | C++ |
 | bottom | Linux / macOS / Windows | 交互式进程表、可调整图表、历史数据、组件布局 | [GitHub](https://github.com/ClementTsang/bottom) | MIT | 开源代码 | Rust |
 | htop | Linux / macOS / BSD | 进程树、排序、过滤、信号发送、CPU 核心展示 | [GitHub](https://github.com/htop-dev/htop) | GPL-2.0-or-later | 开源代码 | C |
