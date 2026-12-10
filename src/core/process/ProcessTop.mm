@@ -327,6 +327,35 @@ void ProcessTop::Refresh() {
         char selfPath[PROC_PIDPATHINFO_MAXSIZE] = {};
         const int selfLen = proc_pidpath(pid, selfPath, sizeof(selfPath));
         if (selfLen > 0) e.path.assign(selfPath, static_cast<size_t>(selfLen));
+
+        // Disk I/O and energy come from the same rusage call. Both counters are
+        // cumulative, so the rate is a delta over the time since the previous
+        // sample of this pid. rusage_info_v6 is the first revision with the
+        // disk byte counters; older systems simply leave the fields at 0/-1.
+        rusage_info_v6 ri{};
+        if (proc_pid_rusage(pid, RUSAGE_INFO_V6,
+                            reinterpret_cast<rusage_info_t*>(&ri)) == 0) {
+            const uint64_t start = ri.ri_proc_start_abstime;
+            const uint64_t rd = ri.ri_diskio_bytesread;
+            const uint64_t wr = ri.ri_diskio_byteswritten;
+            const uint64_t en = ri.ri_energy_nj;
+            e.startAbstime = start;
+            auto prev = ioPrev_.find(pid);
+            // A different start time means the pid was reused; the counters
+            // belong to another process and must not be differenced.
+            if (prev != ioPrev_.end() && prev->second.start == start) {
+                const double dt = std::chrono::duration<double>(now - prev->second.at).count();
+                if (dt > 0.05) {
+                    if (rd >= prev->second.read)
+                        e.readBps = static_cast<uint64_t>((rd - prev->second.read) / dt);
+                    if (wr >= prev->second.write)
+                        e.writeBps = static_cast<uint64_t>((wr - prev->second.write) / dt);
+                    if (en >= prev->second.energy)
+                        e.energyWatts = (en - prev->second.energy) / 1e9 / dt;
+                }
+            }
+            ioPrev_[pid] = IoPrev{start, rd, wr, en, now};
+        }
         // Get process name
         char nameBuf[PROC_PIDPATHINFO_MAXSIZE] = {};
         int nameLen = proc_name(pid, nameBuf, sizeof(nameBuf));
@@ -336,6 +365,13 @@ void ProcessTop::Refresh() {
             e.name = "(" + std::to_string(pid) + ")";
         }
         entries_.push_back(e);
+    }
+
+    // Forget counter state for pids that stopped appearing, so the map does not
+    // grow with every process the machine has ever started.
+    for (auto it = ioPrev_.begin(); it != ioPrev_.end();) {
+        if (now - it->second.at > std::chrono::seconds(60)) it = ioPrev_.erase(it);
+        else ++it;
     }
 }
 

@@ -130,6 +130,57 @@ struct ServerPushState {
 };
 static ServerPushState g_push;
 
+// ── Server-pushed config ────────────────────────────────────────────
+// The upload thread writes these, the collection tick reads them. An empty
+// collect table means "the server never said anything": collect everything,
+// which is also what keeps a newly added section flowing without a client
+// update.
+namespace {
+std::mutex g_pushedMutex;
+std::map<std::string, bool> g_pushedCollect;   // section -> enabled
+std::atomic<int> g_pushedIntervalSec{0};       // 0 = nothing to apply
+
+/// Snapshot keys each section owns. A section the server turns off loses only
+/// these keys; keys the table does not know stay, because dropping a reading
+/// nobody asked about is lost data.
+const std::map<std::string, std::vector<const char*>>& SectionKeys() {
+    static const std::map<std::string, std::vector<const char*>> table = {
+        {"cpu",     {"cpu_usage", "cpu_name"}},
+        {"memory",  {"memory_used", "memory_total"}},
+        {"gpu",     {"gpu_usage", "gpu_temp", "gpu_name"}},
+        {"thermal", {"cpu_temp", "temperatures", "perCore", "fans"}},
+        {"storage", {"disks"}},
+        {"network", {"net"}},
+        {"power",   {"battery"}},
+    };
+    return table;
+}
+
+/// Trim one snapshot to the sections the server asked for. Everything enabled
+/// returns the body untouched, so the hot path does not parse JSON.
+std::string ApplySectionFilter(std::string body) {
+    std::vector<std::string> off;
+    {
+        std::lock_guard<std::mutex> lk(g_pushedMutex);
+        for (const auto& entry : g_pushedCollect) {
+            if (!entry.second) off.push_back(entry.first);
+        }
+    }
+    if (off.empty()) return body;
+    try {
+        nlohmann::json j = nlohmann::json::parse(body);
+        for (const auto& section : off) {
+            const auto keys = SectionKeys().find(section);
+            if (keys == SectionKeys().end()) continue;
+            for (const char* key : keys->second) j.erase(key);
+        }
+        return j.dump();
+    } catch (...) {
+        return body;  // an untrimmed sample beats a dropped one
+    }
+}
+}  // namespace
+
 static std::string JsonSafeStr(const std::string& s) {
     std::string out = s;
     for (char& c : out) {
@@ -2293,6 +2344,10 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                       pe.ppid = e.ppid;
                       pe.parentName = e.parentName;
                       pe.parentPath = e.parentPath;
+                      pe.readBps = e.readBps;
+                      pe.writeBps = e.writeBps;
+                      // energyWatts stays -1: Windows has no user-mode energy
+                      // counter, and the details page hides the row for it.
                       tuiData.topProcesses.push_back(pe);
 
                       SystemInfo::ProcData sd;
@@ -2610,6 +2665,23 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 // Upload gate (configurable 1..60 s via TUI). Every collection
                 // tick is queued; the probe batches the queue when due.
                 {
+                    // A cadence the server pushed. The upload thread already
+                    // follows it; the collection tick has to as well, or the
+                    // queue keeps filling at the old rhythm. Written back to
+                    // the config so a restart does not undo it.
+                    const int pushed = g_pushedIntervalSec.exchange(0);
+                    if (pushed >= 1) {
+                        const int cadence = (std::max)(1, (std::min)(pushed, 60));
+                        if (cadence != g_push.intervalSec) {
+                            g_push.intervalSec = cadence;
+                            g_push.intervalMs = static_cast<int64_t>(cadence) * 1000;
+                            g_push.probe.SetUploadIntervalSec(cadence);
+                            auto& cfg = GetServerCfg();
+                            cfg.SetInt("server.intervalSec", cadence);
+                            cfg.Save();
+                            Logger::Info("server pushed interval " + std::to_string(cadence) + "s");
+                        }
+                    }
                     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::system_clock::now().time_since_epoch()).count();
                     const bool due = g_push.lastPushMs == 0 ||
@@ -2736,7 +2808,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             body += "]";
                         }
                         body += "}";
-                        g_push.probe.PostSnapshot(std::move(body));
+                        g_push.probe.PostSnapshot(ApplySectionFilter(std::move(body)));
                         if (due) {
                             g_push.probe.RequestFlush();
                             g_push.lastPushMs = nowMs;
@@ -3033,6 +3105,25 @@ int main(int argc, char* argv[]) {
                 g_push.probe.SetEnrollCode(enroll);
             }
             g_push.probe.SetUploadIntervalSec(g_push.intervalSec);
+            // What this build can read. The server uses it to tell "this
+            // machine has no battery" from "the battery reading went missing".
+            g_push.probe.SetSections({"cpu", "memory", "gpu", "thermal",
+                                      "storage", "network", "power"});
+            g_push.probe.SetOnServerSettings([](const ServerProbe::ServerSettings& pushed) {
+                {
+                    std::lock_guard<std::mutex> lk(g_pushedMutex);
+                    g_pushedCollect = pushed.collect;
+                    if (pushed.intervalSec >= 1) g_pushedIntervalSec.store(pushed.intervalSec);
+                }
+                std::string off;
+                for (const auto& entry : pushed.collect) {
+                    if (!entry.second) off += (off.empty() ? "" : ",") + entry.first;
+                }
+                Logger::Info("server config rev=" + pushed.rev
+                             + " interval=" + std::to_string(pushed.intervalSec) + "s"
+                             + " backfill=" + (pushed.backfill ? "on" : "off")
+                             + (off.empty() ? " all sections" : " off:" + off));
+            });
             if (g_push.enabled) {
                 g_push.probe.SetInsecure(g_push.insecure);
                 if (g_push.probe.Start(g_push.url)) {

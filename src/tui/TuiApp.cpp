@@ -773,6 +773,17 @@ int TuiApp::DrawMemoryPanel(WINDOW* win, const TuiData& data, int y, int x0, int
                          FormatSize(data.swapUsed) + " / " + FormatSize(data.swapTotal));
         lines++;
     }
+    // Kernel-reported pressure (macOS today). It is not the used percentage:
+    // the kernel starts compressing and swapping long before RAM is full.
+    if (data.memoryPressure >= 0) {
+        static const char* const kPressureKey[] = {
+            "mem.pressure.normal", "mem.pressure.warning", "mem.pressure.critical"};
+        const int level = data.memoryPressure > 2 ? 2 : data.memoryPressure;
+        const int pair = level == 2 ? 2 : (level == 1 ? 1 : -1);
+        DrawLabeledValue(win, y + lines, x0, maxW, Tr("mem.pressure"),
+                         Tr(kPressureKey[level]), pair);
+        lines++;
+    }
     if (data.ramSpeed > 0) {
         std::string ramStr = std::string(data.ramType) + "-" + std::to_string(data.ramSpeed);
         if (data.ramSlotsTotal > 0) {
@@ -1720,6 +1731,60 @@ static std::string PadCell(const std::string& s, int w) {
     return (dw < w) ? s + std::string(w - dw, ' ') : s;
 }
 
+namespace {
+char AsciiLower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+bool ContainsFolded(const std::string& hay, const std::string& needle) {
+    if (needle.empty()) return true;
+    if (hay.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+        size_t k = 0;
+        while (k < needle.size() && AsciiLower(hay[i + k]) == needle[k]) ++k;
+        if (k == needle.size()) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::vector<int> TuiApp::FilteredProcessIndices(const TuiData& data) const {
+    std::vector<int> out;
+    out.reserve(data.topProcesses.size());
+    std::string needle;
+    needle.reserve(procFilter_.size());
+    for (char c : procFilter_) needle.push_back(AsciiLower(c));
+    for (size_t i = 0; i < data.topProcesses.size(); ++i) {
+        const auto& p = data.topProcesses[i];
+        if (needle.empty() || ContainsFolded(p.name, needle) ||
+            ContainsFolded(p.user, needle) || ContainsFolded(p.path, needle) ||
+            ContainsFolded(std::to_string(p.pid), needle)) {
+            out.push_back(static_cast<int>(i));
+        }
+    }
+    return out;
+}
+
+void TuiApp::DrawProcessFilterChip(WINDOW* win, int y, int x0, int maxW) {
+    std::string text;
+    if (procFilterEdit_ || !procFilter_.empty()) {
+        text = std::string(Tr("proc.filter")) + ": " + procFilter_;
+        if (procFilterEdit_) text += "_";
+    } else {
+        text = Tr("proc.filter.hint");
+    }
+    const int room = maxW - 14;
+    if (room <= 0) return;
+    if (utf8_display_width(text) > room) text = utf8_truncate(text, room);
+    const int w = utf8_display_width(text);
+    const int x = x0 + maxW - w - 1;
+    if (x <= x0 + 2) return;
+    if (procFilterEdit_) wattron(win, A_REVERSE);
+    else wattron(win, A_DIM);
+    mvwprintw(win, y, x, "%s", text.c_str());
+    if (procFilterEdit_) wattroff(win, A_REVERSE);
+    else wattroff(win, A_DIM);
+}
+
 int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
     // 29 = name(6 minimum) + pid(6) + mem(4) + cpu(6) + the gutter and
     // separators. Below that the fixed cells alone overflow the panel, so
@@ -1734,16 +1799,19 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     // Focused strip (bold) while a process selection exists — the panel is
     // then the active surface; reverse keeps it theme- and NO_COLOR-proof.
     DrawPanelTitle(win, y, x0, maxW, Tr("panel.processes"), IsPanelFocused(PanelId::Process));
+    DrawProcessFilterChip(win, y, x0, maxW);
     // Leave a column between the scrollbar (x0+1) and the text so a row never
     // touches the track, and shift the whole list with it.
     const int contentX = x0 + 3;
     int lines = 1;
-    if (data.topProcesses.empty()) {
+    const std::vector<int> view = FilteredProcessIndices(data);
+    if (view.empty()) {
         procListY_ = -1;
         procListCount_ = 0;
         procBarX_ = -1;
+        const char* msg = data.topProcesses.empty() ? "process.none" : "proc.filter.none";
         mvwprintw(win, y + lines, contentX, "%s",
-                  utf8_truncate(Tr("process.none"), maxW - 5).c_str());
+                  utf8_truncate(Tr(msg), maxW - 5).c_str());
         return lines + 1;
     }
 
@@ -1822,8 +1890,8 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         return lines + 1;
     }
     int selIdx = -1;
-    for (size_t i = 0; i < data.topProcesses.size(); ++i) {
-        if (data.topProcesses[i].pid == selPid_) {
+    for (size_t i = 0; i < view.size(); ++i) {
+        if (data.topProcesses[view[i]].pid == selPid_) {
             selIdx = static_cast<int>(i);
             break;
         }
@@ -1833,7 +1901,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         else if (selIdx >= procScroll_ + visibleRows)
             procScroll_ = selIdx - visibleRows + 1;
     }
-    const int total = static_cast<int>(data.topProcesses.size());
+    const int total = static_cast<int>(view.size());
     const int maxScroll = (std::max)(0, total - visibleRows);
     if (procScroll_ > maxScroll) procScroll_ = maxScroll;
     if (procScroll_ < 0) procScroll_ = 0;
@@ -1867,8 +1935,8 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         procBarPage_ = visibleRows;
     }
 
-    for (int i = procScroll_; i < static_cast<int>(data.topProcesses.size()); ++i) {
-        const auto& p = data.topProcesses[i];
+    for (int i = procScroll_; i < static_cast<int>(view.size()); ++i) {
+        const auto& p = data.topProcesses[view[i]];
         // Clip to the dashboard: LINES-5 is the separator rule, so the last
         // row this panel may paint is LINES-6.
         if (y + lines >= LINES - 5) break;
@@ -2393,6 +2461,7 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
     dash.push_back({"Space / Enter", Tr("help.cpu_details")});
     dash.push_back({upArrow_ + " / " + downArrow_, Tr("help.select_row")});
     dash.push_back({"c", Tr("help.conn_list")});
+    dash.push_back({"/", Tr("help.process_filter")});
     dash.push_back({"Mouse", Tr("help.mouse")});
 
     if (caps_.inlineLogPage) {
@@ -3684,6 +3753,17 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     else
         emit(std::string(Tr("process.cpu_time")) + ": N/A");
 
+    // Disk I/O and power come from the same per-process sample. Zero bytes
+    // per second is a real value (an idle process), while a negative power
+    // means the platform has no energy counter — that row is dropped rather
+    // than printed as N/A, so it does not read as "measurement failed".
+    emit(std::string(Tr("process.io")) + ": " + FormatRate(p.readBps)
+         + " read, " + FormatRate(p.writeBps) + " write");
+    if (p.energyWatts >= 0.0) {
+        snprintf(buf, sizeof(buf), "%s: %.2f W", Tr("process.power"), p.energyWatts);
+        emit(buf);
+    }
+
     emit(std::string(Tr("process.state")) + ": " + valueOrNA(p.state));
     emit(std::string(Tr("process.user")) + ": " + valueOrNA(p.user));
 
@@ -4335,15 +4415,16 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         if (dashboardActive && overProcessPanel && procListY_ >= 0) {
             focusedPanel_ = PanelId::Process;
             std::lock_guard<std::mutex> lock(dataMutex_);
-            const int n = static_cast<int>(data_.topProcesses.size());
+            const std::vector<int> rows = FilteredProcessIndices(data_);
+            const int n = static_cast<int>(rows.size());
             if (n > 0) {
                 int idx = -1;
                 for (int i = 0; i < n; ++i) {
-                    if (data_.topProcesses[i].pid == selPid_) { idx = i; break; }
+                    if (data_.topProcesses[rows[i]].pid == selPid_) { idx = i; break; }
                 }
                 if (idx < 0) idx = (steps > 0) ? 0 : n - 1;
                 else idx = (std::max)(0, (std::min)(n - 1, idx + steps));
-                selPid_ = data_.topProcesses[idx].pid;
+                selPid_ = data_.topProcesses[rows[idx]].pid;
             }
         } else if (logPage_) {
             logScrollOffset_ -= steps;
@@ -4399,8 +4480,9 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             const int idx = procScroll_ + (mev.y - procListY_ - 1);
             {
                 std::lock_guard<std::mutex> lock(dataMutex_);
-                if (idx >= 0 && idx < static_cast<int>(data_.topProcesses.size())) {
-                    selPid_ = data_.topProcesses[idx].pid;
+                const std::vector<int> rows = FilteredProcessIndices(data_);
+                if (idx >= 0 && idx < static_cast<int>(rows.size())) {
+                    selPid_ = data_.topProcesses[rows[idx]].pid;
                 }
             }
             return ERR;   // handled — the next frame paints the selection
@@ -4562,6 +4644,48 @@ void TuiApp::Run() {
         if (ch != ERR) ClearHover();
 #endif
 
+        // Process filter, handled before every other key: while the field is
+        // open it owns the keyboard (so 'q' types q, it does not quit). Enter
+        // keeps the text and closes the field, Esc closes and clears it; with
+        // the field closed Esc clears a set filter before it means "back".
+        // ch is then blanked so no handler downstream acts on the same key.
+        const bool onDashboard = !logPage_ && !settingsPage_ && !helpPage_ &&
+            !connListPage_ && !cpuPage_ && !gpuPage_ && !memoryPage_ && !diskPage_ &&
+            !batteryPage_ && !networkPage_ && !procPage_;
+        if (procFilterEdit_) {
+            if (ch == 27 || ch == '\n' || ch == '\r'
+#ifdef KEY_ENTER
+                || ch == KEY_ENTER
+#endif
+            ) {
+                procFilterEdit_ = false;
+            } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+                // Drop one UTF-8 code point, continuation bytes first.
+                while (!procFilter_.empty() &&
+                       (static_cast<unsigned char>(procFilter_.back()) & 0xC0) == 0x80) {
+                    procFilter_.pop_back();
+                }
+                if (!procFilter_.empty()) procFilter_.pop_back();
+            } else if (ch >= 32 && ch != 127 && ch < 256 && procFilter_.size() < 64) {
+                // Raw bytes, not code points: UTF-8 input arrives one byte at
+                // a time here, and backspace above drops the whole code point.
+                procFilter_.push_back(static_cast<char>(ch));
+            }
+            selPid_ = -1;
+            procScroll_ = 0;
+            ch = ERR;
+        } else if (onDashboard && ch == '/' && focusedPanel_ == PanelId::Process) {
+            procFilterEdit_ = true;
+            selPid_ = -1;
+            procScroll_ = 0;
+            ch = ERR;
+        } else if (onDashboard && ch == 27 && !procFilter_.empty()) {
+            procFilter_.clear();
+            selPid_ = -1;
+            procScroll_ = 0;
+            ch = ERR;
+        }
+
         // While a page owns the screen the dashboard is not drawn, so its
         // cached list geometry is stale: drop it, and no mouse event can
         // address a rectangle that is not on screen.
@@ -4643,6 +4767,19 @@ void TuiApp::Run() {
         // Read-only: it shows what the row already carried and offers no
         // action on the process itself.
         if (procPage_) {
+            // Keep the open page live: the list refreshes every few seconds,
+            // so follow the same pid and let the numbers move. If the process
+            // dropped out of the top list (exited or stopped sampling) the
+            // last snapshot stays on screen.
+            {
+                std::lock_guard<std::mutex> lock(dataMutex_);
+                for (const auto& e : data_.topProcesses) {
+                    if (e.pid == procPageEntry_.pid) {
+                        procPageEntry_ = e;
+                        break;
+                    }
+                }
+            }
             RenderProcessDetails(rows, cols, ch);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -4811,19 +4948,21 @@ void TuiApp::Run() {
                 // Enter acts on the selection. With nothing selected it opens
                 // the top row — the row ↓ would land on next — so the key
                 // never fails silently on a list that is on screen.
+                const std::vector<int> rows = FilteredProcessIndices(data);
                 int idx = -1;
-                for (size_t i = 0; i < data.topProcesses.size(); ++i) {
-                    if (data.topProcesses[i].pid == selPid_) {
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    if (data.topProcesses[rows[i]].pid == selPid_) {
                         idx = static_cast<int>(i);
                         break;
                     }
                 }
-                if (idx < 0 && !data.topProcesses.empty()) idx = 0;
+                if (idx < 0 && !rows.empty()) idx = 0;
                 if (idx >= 0) {
-                    selPid_ = data.topProcesses[idx].pid;
+                    const int row = rows[idx];
+                    selPid_ = data.topProcesses[row].pid;
                     // Copy the row: the list re-sorts every refresh, and the
                     // overlay must keep the numbers it was opened with.
-                    procPageEntry_ = data.topProcesses[idx];
+                    procPageEntry_ = data.topProcesses[row];
                     procPage_ = true;
                     clear();
                     pageOpened = true;
@@ -4866,17 +5005,20 @@ void TuiApp::Run() {
         // is the focused panel. The top list re-sorts every refresh, so the
         // selection tracks the pid — if the process leaves the list the
         // highlight clears.
+        // Arrows move within what is on screen: the filter removes rows, and
+        // a hidden row must not be reachable by walking off the visible end.
+        const std::vector<int> view = FilteredProcessIndices(data);
         int selIdx = -1;
         if (selPid_ >= 0) {
-            for (size_t i = 0; i < data.topProcesses.size(); ++i) {
-                if (data.topProcesses[i].pid == selPid_) { selIdx = static_cast<int>(i); break; }
+            for (size_t i = 0; i < view.size(); ++i) {
+                if (data.topProcesses[view[i]].pid == selPid_) { selIdx = static_cast<int>(i); break; }
             }
             if (selIdx < 0) selPid_ = -1;   // selected process left the top list
         }
-        if (focusedPanel_ == PanelId::Process && !data.topProcesses.empty()) {
+        if (focusedPanel_ == PanelId::Process && !view.empty()) {
             // Every row is reachable now: DrawProcessPanel scrolls the list
             // to keep the selection visible.
-            int last = static_cast<int>(data.topProcesses.size()) - 1;
+            int last = static_cast<int>(view.size()) - 1;
             int nextIdx = selIdx;
             if (ch == KEY_UP) {
                 if (selIdx > 0) nextIdx = selIdx - 1;
@@ -4886,7 +5028,7 @@ void TuiApp::Run() {
                 else if (selIdx < 0) nextIdx = 0;
             }
             if (nextIdx != selIdx) {
-                selPid_ = data.topProcesses[nextIdx].pid;
+                selPid_ = data.topProcesses[view[nextIdx]].pid;
                 selIdx = nextIdx;
             }
         }

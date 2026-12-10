@@ -46,6 +46,7 @@ struct ModuleData {
     std::atomic<uint64_t> availableMemory{0};
     std::atomic<uint64_t> compressedMemory{0};
     std::atomic<uint64_t> swapUsed{0};
+    std::atomic<int> memoryPressure{-1};   // 0 normal, 1 warning, 2 critical
     std::atomic<uint64_t> swapTotal{0};
     uint32_t ramSpeed = 0;
     std::string ramType;  // non-atomic — set once at startup

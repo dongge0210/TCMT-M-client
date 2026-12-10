@@ -234,6 +234,8 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
     sysInfo.compressedMemory = data_.compressedMemory.load();
     sysInfo.swapUsed = data_.swapUsed.load();
     sysInfo.swapTotal = data_.swapTotal.load();
+    sysInfo.memoryPressure = data_.memoryPressure.load();
+    tuiData.memoryPressure = data_.memoryPressure.load();
     tuiData.compressedMemory = data_.compressedMemory.load();
     tuiData.swapUsed = data_.swapUsed.load();
     tuiData.swapTotal = data_.swapTotal.load();
@@ -580,6 +582,8 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
         row.cpuTimeMs = sample.cpuTimeMs;
         row.state = sample.state;
         row.user = sample.user;
+        row.readBps = sample.readBps;
+        row.writeBps = sample.writeBps;
         tuiData.topProcesses.push_back(std::move(row));
     }
 #endif  // TCMT_LINUX

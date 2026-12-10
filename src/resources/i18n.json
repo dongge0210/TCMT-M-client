@@ -1047,6 +1047,14 @@
     "en": "Threads",
     "zh-Hans": "线程数"
   },
+  "process.io": {
+    "en": "I/O",
+    "zh-Hans": "I/O"
+  },
+  "process.power": {
+    "en": "Power",
+    "zh-Hans": "功耗"
+  },
   "process.state": {
     "en": "State",
     "zh-Hans": "状态"
@@ -1101,6 +1109,10 @@
   "mem.used": { "en": "Used:", "zh-Hans": "已用：" },
   "mem.total": { "en": "Total:", "zh-Hans": "总计：" },
   "mem.swap": { "en": "Swap:", "zh-Hans": "交换：" },
+  "mem.pressure": { "en": "Pressure:", "zh-Hans": "压力：" },
+  "mem.pressure.normal": { "en": "normal", "zh-Hans": "正常" },
+  "mem.pressure.warning": { "en": "warning", "zh-Hans": "警告" },
+  "mem.pressure.critical": { "en": "critical", "zh-Hans": "严重" },
   "details.ram": { "en": " Memory Details ", "zh-Hans": " 内存详情 " },
   "power.thermal": { "en": "Thermal:", "zh-Hans": "热状态：" },
   "power.battery": { "en": "Battery:", "zh-Hans": "电池：" },
@@ -1113,5 +1125,9 @@
   "proc.hdr_cpu": { "en": "CPU", "zh-Hans": "CPU" },
   "proc.hdr_cpu_time": { "en": "CPU Time", "zh-Hans": "CPU 时间" },
   "proc.hdr_state": { "en": "State", "zh-Hans": "状态" },
-  "proc.hdr_threads": { "en": "Threads", "zh-Hans": "线程" }
+  "proc.hdr_threads": { "en": "Threads", "zh-Hans": "线程" },
+  "proc.filter": { "en": "Filter", "zh-Hans": "筛选" },
+  "proc.filter.hint": { "en": "[/] filter", "zh-Hans": "[/] 筛选" },
+  "proc.filter.none": { "en": "No matching process", "zh-Hans": "没有匹配的进程" },
+  "help.process_filter": { "en": "Filter the process list (Enter keeps, Esc clears)", "zh-Hans": "筛选进程列表（Enter 保留，Esc 清除）" }
 }

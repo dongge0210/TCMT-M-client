@@ -113,6 +113,7 @@ uint32_t MemoryInfo::GetRamSpeed() const           { return ramSpeed; }
 std::string MemoryInfo::GetRamType() const         { return ramType; }
 int MemoryInfo::GetRamSlotsTotal() const           { return ramSlotsTotal; }
 int MemoryInfo::GetRamSlotsUsed() const            { return ramSlotsUsed; }
+int MemoryInfo::GetMemoryPressureLevel() const     { return -1; }
 
 #elif defined(TCMT_MACOS)
 // ======================== macOS Implementation ========================
@@ -180,6 +181,21 @@ std::string MemoryInfo::GetRamType() const         { return ramType; }
 // Soldered unified memory: there are no slots to count.
 int MemoryInfo::GetRamSlotsTotal() const           { return 0; }
 int MemoryInfo::GetRamSlotsUsed() const            { return 0; }
+
+// XNU reports a bitmask: 1 normal, 2 warning, 4 critical. More than one bit
+// can be set mid-transition, so the highest one wins. Unlike the Energy Model
+// channels, this sysctl is readable from any process.
+int MemoryInfo::GetMemoryPressureLevel() const {
+    int mask = 0;
+    size_t len = sizeof(mask);
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &mask, &len, nullptr, 0) != 0) {
+        return -1;
+    }
+    if (mask & 4) return 2;
+    if (mask & 2) return 1;
+    if (mask & 1) return 0;
+    return -1;
+}
 
 #elif defined(TCMT_LINUX)
 // ======================== Linux Implementation ========================
@@ -265,6 +281,10 @@ uint32_t MemoryInfo::GetRamSpeed() const           { return ramSpeed; }
 std::string MemoryInfo::GetRamType() const         { return ramType; }
 int MemoryInfo::GetRamSlotsTotal() const           { return 0; }
 int MemoryInfo::GetRamSlotsUsed() const            { return 0; }
+
+// Linux has no equivalent counter; PSI (memory.pressure) measures stall time,
+// which is a different quantity from XNU's pressure level. Report "unknown".
+int MemoryInfo::GetMemoryPressureLevel() const     { return -1; }
 
 #else
 #error "Unsupported platform"

@@ -21,6 +21,8 @@ private:
     struct ProcSample {
         uint64_t totalTime = 0;   // kernel+user, 100ns units
         uint64_t createTime = 0;  // process creation time, 100ns since 1601
+        uint64_t readBytes = 0;   // cumulative I/O transfer counts
+        uint64_t writeBytes = 0;
     };
 
     std::unordered_map<unsigned long, ProcSample> prevSamples_;
@@ -54,6 +56,10 @@ struct ProcessSample {
     uint64_t cpuTimeMs = 0;
     std::string state;
     std::string user;
+    // Live disk throughput from /proc/<pid>/io, bytes/s. The counters are
+    // cumulative, so the sampler keeps the previous sample per pid.
+    uint64_t readBps = 0;
+    uint64_t writeBps = 0;
 };
 
 // Returns up to maxCount processes, highest CPU first (memory when no CPU

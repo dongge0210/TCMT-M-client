@@ -321,6 +321,9 @@ struct SystemInfo {
     // Soldered 平台（Apple Silicon、部分轻薄本）报 0，表示没有可数的插槽。
     int ramSlotsTotal = 0;
     int ramSlotsUsed = 0;
+    // 0 normal, 1 warning, 2 critical; -1 when the platform has no equivalent
+    // signal (Linux/Windows today). Not derived from the used percentage.
+    int memoryPressure = -1;
     // 识别到的全部 GPU（第 0 项为主卡）。整份进 IPC 的 gpu/json —— 单值的
     // gpuName/gpuBrand/… 只装得下主卡，多卡机器上其余几块以前是直接消失的。
     std::vector<GpuSpec> gpus;

@@ -146,6 +146,8 @@ void MemoryLoop(ModuleData& data, tcmt::compat::StopToken st) {
             data.totalMemory.store(total);
             data.usedMemory.store(used);
             data.availableMemory.store(available);
+            // macOS only for now; other platforms return -1 and the row is hidden.
+            data.memoryPressure.store(memInfo.GetMemoryPressureLevel());
 
 #ifdef TCMT_MACOS
             // macOS: read compressed memory via Mach host_statistics64

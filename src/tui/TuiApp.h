@@ -101,6 +101,7 @@ struct TuiData {
     char ramType[32] = {};
     int ramSlotsTotal = 0;   // SMBIOS slot count; 0 = soldered / unknown
     int ramSlotsUsed = 0;    // installed modules
+    int memoryPressure = -1; // 0 normal, 1 warning, 2 critical; -1 = unknown
 
     // GPU
     std::string gpuName;
@@ -407,6 +408,12 @@ struct TuiData {
         int ppid = -1;
         std::string parentName;
         std::string parentPath;
+        // Live per-process rates: rusage on macOS, /proc/<pid>/io on Linux,
+        // the process table on Windows. An idle process is 0 bytes/s; a
+        // negative power means no energy counter and that row is hidden.
+        uint64_t readBps = 0;
+        uint64_t writeBps = 0;
+        double energyWatts = -1.0;
     };
     std::vector<ProcessTopEntry> topProcesses;
 
@@ -632,6 +639,14 @@ private:
     int DrawPowerPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawAccelPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
     int DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW);
+    // Indices into data.topProcesses that match procFilter_ (all of them when
+    // the filter is empty). Every reader of the list — drawing, arrows, Enter,
+    // wheel and click — goes through this, so what is on screen is what the
+    // keys act on.
+    std::vector<int> FilteredProcessIndices(const TuiData& data) const;
+    // Right-aligned chip on the panel title: the filter text while one is set,
+    // a "/" hint otherwise. Reversed while the field has the keyboard.
+    void DrawProcessFilterChip(WINDOW* win, int y, int x0, int maxW);
 
     // Utility
     static std::string FormatSize(uint64_t bytes);      // storage: binary (1024), "MB" = MiB
@@ -760,6 +775,8 @@ private:
     // instead of following a pid that may drop out of the list.
     TuiData::ProcessTopEntry procPageEntry_{};
     int selPid_ = -1;                      // selected process pid on the dashboard (-1 = none)
+    std::string procFilter_;               // substring filter over the process list
+    bool procFilterEdit_ = false;          // the filter field has the keyboard
     int gpuIndex_ = 0;                     // GPU shown by the panel/details (Left/Right switches)
     int settingsFocus_ = 0;                // 0=enable, 1=url, 2=insecure, 3=upload interval,
                                            // 4=sample interval, 5=enroll, 6=language

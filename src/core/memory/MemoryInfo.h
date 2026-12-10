@@ -25,6 +25,13 @@ public:
     int GetRamSlotsTotal() const;
     int GetRamSlotsUsed() const;
 
+    // System memory pressure: 0 normal, 1 warning, 2 critical. -1 when the
+    // platform exposes no such signal; the TUI hides the row rather than
+    // guessing from the used percentage, which is a different number.
+    // macOS: kern.memorystatus_vm_pressure_level is a bitmask (1 normal,
+    // 2 warning, 4 critical); the highest set bit wins.
+    int GetMemoryPressureLevel() const;
+
 private:
 #ifdef TCMT_WINDOWS
     MEMORYSTATUSEX memStatus;

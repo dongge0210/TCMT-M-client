@@ -312,16 +312,31 @@ void ProcessMonitor::Refresh() {
         const uint64_t createTime = static_cast<uint64_t>(spi->CreateTime.QuadPart);
 
         double cpuPct = 0.0;
+        double readBps = 0.0;
+        double writeBps = 0.0;
         const auto it = prevSamples_.find(pid);
-        if (!firstSample_ && it != prevSamples_.end() &&
-            it->second.createTime == createTime && dtSec > 0.0 &&
-            totalTime >= it->second.totalTime) {
+        const bool sameProcess = !firstSample_ && it != prevSamples_.end() &&
+                                 it->second.createTime == createTime;
+        if (sameProcess && dtSec > 0.0 && totalTime >= it->second.totalTime) {
             const uint64_t delta = totalTime - it->second.totalTime;
             // 100ns units -> seconds, then percent of all logical CPUs.
             cpuPct = static_cast<double>(delta) * 1e-7 / dtSec / coreCount * 100.0;
             if (cpuPct < 0.0) cpuPct = 0.0;
+            // Cumulative transfer counts: delta over the same interval. A
+            // counter that went backwards means a reused pid, so keep zero.
+            const uint64_t readNow =
+                static_cast<uint64_t>(spi->ReadTransferCount.QuadPart);
+            const uint64_t writeNow =
+                static_cast<uint64_t>(spi->WriteTransferCount.QuadPart);
+            if (readNow >= it->second.readBytes)
+                readBps = static_cast<double>(readNow - it->second.readBytes) / dtSec;
+            if (writeNow >= it->second.writeBytes)
+                writeBps = static_cast<double>(writeNow - it->second.writeBytes) / dtSec;
         }
-        prevSamples_[pid] = ProcSample{totalTime, createTime};
+        prevSamples_[pid] = ProcSample{
+            totalTime, createTime,
+            static_cast<uint64_t>(spi->ReadTransferCount.QuadPart),
+            static_cast<uint64_t>(spi->WriteTransferCount.QuadPart)};
 
         ProcessTopEntry e;
         e.pid = static_cast<pid_t>(pid);
@@ -355,6 +370,8 @@ void ProcessMonitor::Refresh() {
         e.pageFaults = static_cast<uint64_t>(spi->PageFaultCount);
         e.readBytes = static_cast<uint64_t>(spi->ReadTransferCount.QuadPart);
         e.writeBytes = static_cast<uint64_t>(spi->WriteTransferCount.QuadPart);
+        e.readBps = static_cast<uint64_t>(readBps);
+        e.writeBps = static_cast<uint64_t>(writeBps);
         e.readOps = static_cast<uint64_t>(spi->ReadOperationCount.QuadPart);
         e.writeOps = static_cast<uint64_t>(spi->WriteOperationCount.QuadPart);
         e.otherOps = static_cast<uint64_t>(spi->OtherOperationCount.QuadPart);
@@ -478,6 +495,11 @@ struct SampleState {
     bool primed = false;
     int64_t prevMs = 0;
     std::map<int32_t, uint64_t> prevTicks;
+    struct Io {
+        uint64_t read = 0;
+        uint64_t write = 0;
+    };
+    std::map<int32_t, Io> prevIo;
 };
 
 SampleState& State() {
@@ -557,6 +579,29 @@ std::string UidToUser(uint32_t uid, std::map<uint32_t, std::string>& cache) {
     return result;
 }
 
+// /proc/<pid>/io: read_bytes/write_bytes are the bytes that reached the
+// storage layer (rchar/wchar include page-cache hits and are much larger).
+bool ReadProcIo(int32_t pid, uint64_t& readBytes, uint64_t& writeBytes) {
+    std::ifstream ifs("/proc/" + std::to_string(pid) + "/io");
+    if (!ifs.is_open()) return false;
+    std::string line;
+    bool any = false;
+    while (std::getline(ifs, line)) {
+        std::istringstream ss(line);
+        std::string key;
+        uint64_t value = 0;
+        if (!(ss >> key >> value)) continue;
+        if (key == "read_bytes:") {
+            readBytes = value;
+            any = true;
+        } else if (key == "write_bytes:") {
+            writeBytes = value;
+            any = true;
+        }
+    }
+    return any;
+}
+
 // /proc/<pid>/statm: size resident shared text lib data dt (pages).
 uint64_t ReadStatmResidentPages(int32_t pid) {
     std::ifstream ifs("/proc/" + std::to_string(pid) + "/statm");
@@ -618,6 +663,7 @@ std::vector<ProcessSample> CollectTopProcesses(int maxCount) {
 
     std::vector<ProcessSample> samples;
     std::map<int32_t, uint64_t> currentTicks;
+    std::map<int32_t, SampleState::Io> currentIo;
     int readErrors = 0;
 
     struct dirent* entry = nullptr;
@@ -668,11 +714,28 @@ std::vector<ProcessSample> CollectTopProcesses(int maxCount) {
                 if (sample.cpuPercent < 0.0) sample.cpuPercent = 0.0;
             }
         }
+        uint64_t ioRead = 0;
+        uint64_t ioWrite = 0;
+        if (ReadProcIo(pid, ioRead, ioWrite)) {
+            if (dtSeconds > 0.0) {
+                const auto prevIo = state.prevIo.find(pid);
+                if (prevIo != state.prevIo.end() && ioRead >= prevIo->second.read &&
+                    ioWrite >= prevIo->second.write) {
+                    sample.readBps = static_cast<uint64_t>(
+                        static_cast<double>(ioRead - prevIo->second.read) / dtSeconds);
+                    sample.writeBps = static_cast<uint64_t>(
+                        static_cast<double>(ioWrite - prevIo->second.write) / dtSeconds);
+                }
+            }
+            currentIo[pid] = SampleState::Io{ioRead, ioWrite};
+        }
+
         samples.push_back(std::move(sample));
     }
     ::closedir(proc);
 
     state.prevTicks = std::move(currentTicks);
+    state.prevIo = std::move(currentIo);
     state.prevMs = now;
     state.primed = true;
     if (readErrors > 0 && samples.empty()) {

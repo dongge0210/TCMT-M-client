@@ -53,6 +53,17 @@ struct ProcessTopEntry {
     uint64_t writeOps = 0;
     uint64_t otherOps = 0;
     uint64_t createTimeMs = 0;  // Unix epoch, milliseconds
+
+    // Live rates: macOS reads proc_pid_rusage, Linux /proc/<pid>/io, Windows
+    // the system process table's transfer counts. The counters are
+    // cumulative, so the sampler keeps the previous sample per pid and divides
+    // the delta by the elapsed time. An idle process really is 0 bytes/s; a
+    // negative power means no energy counter, and that row is hidden.
+    uint64_t readBps = 0;
+    uint64_t writeBps = 0;
+    double energyWatts = -1.0;  // -1 = no energy counter on this platform
+    // pid + start time is the stable identity; a reused pid gets a new value.
+    uint64_t startAbstime = 0;
 };
 
 // Everything the details page wants about one pid. Fetched on demand — only
@@ -72,6 +83,15 @@ private:
         uint64_t totalSystem = 0;
     };
     std::unordered_map<pid_t, ProcSample> prevSamples_;
+    // Previous rusage counters per pid, for the I/O and energy rates.
+    struct IoPrev {
+        uint64_t start = 0;
+        uint64_t read = 0;
+        uint64_t write = 0;
+        uint64_t energy = 0;
+        std::chrono::steady_clock::time_point at{};
+    };
+    std::unordered_map<pid_t, IoPrev> ioPrev_;
     std::chrono::steady_clock::time_point prevTime_{};
     bool firstSample_ = true;
     double timebase_ = 0.0;  // mach_timebase conversion factor

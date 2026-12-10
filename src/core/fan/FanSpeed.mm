@@ -109,10 +109,15 @@ void FanSpeed::Detect() {
         fans_.push_back(e);
     }
 #else
-    // Apple Silicon: SMC hardware-locked, fans not accessible without root.
-    // On AS Macs, IOReport framework may expose fan data under energy model
-    // but this requires deep private framework integration.
-    // For now, return empty — fan data only available on Intel Macs.
+    // Apple Silicon: unverified, not implemented.
+    // TODO(fan): read FNum/F%dAc through AppleSMCKeysEndpoint, the same
+    // endpoint TemperatureWrapper already uses for Tp* keys. Stats reads these
+    // keys from user space, so no root should be needed.
+    // Blocked on hardware: the only development machine is a MacBook Air,
+    // which has no fan, so a successful read cannot be told apart from a
+    // silent failure. Needs an experiment on a MacBook Pro, mini, Studio, iMac
+    // or Mac Pro before this branch can return data. A machine with FNum == 0
+    // must report "no fan" rather than an empty list.
     (void)0;
 #endif
 }

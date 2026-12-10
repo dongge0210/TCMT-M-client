@@ -2092,6 +2092,9 @@ int main(int argc, char* argv[]) {
                         pe.ppid = e.ppid;
                         pe.parentName = e.parentName;
                         pe.parentPath = e.parentPath;
+                        pe.readBps = e.readBps;
+                        pe.writeBps = e.writeBps;
+                        pe.energyWatts = e.energyWatts;
                         data.topProcesses.push_back(pe);
                     }
                 }
@@ -2674,6 +2677,12 @@ int main(int argc, char* argv[]) {
                              (unsigned long long)data.swapUsed,
                              (unsigned long long)data.swapTotal);
                     body += mb;
+                    // Only sent when the kernel has the counter; -1 would be a
+                    // made-up value in the server's history.
+                    if (data.memoryPressure >= 0) {
+                        body += ",\"memory_pressure\":";
+                        body += std::to_string(data.memoryPressure);
+                    }
                 }
                 // Load average and process count: cheap, and they explain a
                 // 100% CPU reading that is not a stuck machine.
