@@ -2987,6 +2987,62 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
     Logger::Info("Collection threads stopped");
 }
 
+// Windows Terminal, when installed, renders PDCurses far better than conhost:
+// it has a real font fallback chain, so the box-drawing and CJK glyphs the TUI
+// relies on stop turning into blanks, and resizing does not leave half cells
+// behind. A console app cannot switch its host from the inside, but it can
+// hand itself to `wt.exe` and exit — the new tab starts in the same directory
+// with the same arguments. Opt out with TCMT_NO_WT=1 or run --in-wt yourself.
+static bool TryRelaunchInWindowsTerminal(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--mcp" || arg == "--json" || arg == "--watchdog" || arg == "--in-wt") {
+            return false;   // non-interactive modes must not change hosts
+        }
+    }
+    wchar_t probe[8] = {};
+    if (GetEnvironmentVariableW(L"WT_SESSION", probe, 8) > 0) return false;   // already there
+    if (GetEnvironmentVariableW(L"TCMT_NO_WT", probe, 8) > 0) return false;
+    if (GetConsoleWindow() == nullptr) return false;                          // output redirected
+
+    wchar_t exe[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) return false;
+
+    // The alias lives in WindowsApps and is not always on PATH for a service
+    // context, so prefer the absolute path and fall back to the bare name.
+    std::wstring wt;
+    wchar_t localAppData[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
+        const std::wstring candidate =
+            std::wstring(localAppData) + L"\\Microsoft\\WindowsApps\\wt.exe";
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            wt = candidate;
+        }
+    }
+    if (wt.empty()) wt = L"wt.exe";
+
+    std::wstring cmd = L"\"" + wt + L"\" -w 0 nt --title \"TCMT-M\" -- \"" + exe + L"\"";
+    for (int i = 1; i < argc; ++i) {
+        cmd += L" \"" + Utf8ToWideText(argv[i]) + L"\"";
+    }
+    // Last, so the child sees the caller's arguments in their original
+    // positions; this one only marks the process as already re-launched.
+    cmd += L" --in-wt";
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, 0,
+                        nullptr, nullptr, &si, &pi)) {
+        return false;   // no Terminal: stay in this console
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 int main(int argc, char* argv[]) {
     // Watchdog child: no logger, no TUI, no shared memory — just wait for the
     // parent and report if it vanishes without a clean exit.
@@ -2996,6 +3052,8 @@ int main(int argc, char* argv[]) {
         if (argc >= 4) logPath = Utf8ToWideText(argv[3]);
         return RunExitWatchdog(ppid, logPath);
     }
+
+    if (TryRelaunchInWindowsTerminal(argc, argv)) return 0;
 
     _set_se_translator(SEHTranslator);
     
