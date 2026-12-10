@@ -1014,7 +1014,11 @@ static std::vector<std::string> WrapFields(const std::vector<std::string>& field
 
 std::string TuiApp::BlockGlyph(int level) const {
     if (level <= 0) return " ";
+#ifdef __PDCURSES__
+    if (level >= 8) return "#";   // the console font may not have U+2588
+#else
     if (level >= 8) return asciiMode_ ? "#" : "\xe2\x96\x88";   // █
+#endif
     return SparkGlyph(level);
 }
 
@@ -4555,6 +4559,20 @@ void TuiApp::Run() {
         barFill_ = "=";
         barTrack_ = "-";
     }
+#ifdef __PDCURSES__
+    // The Windows console font is not guaranteed to carry shade, block, arrow
+    // or degree glyphs: with one that lacks them every such cell becomes a
+    // hollow box. Text stays UTF-8 (Chinese names still need it), only the
+    // decorations fall back to ASCII.
+    sparkChars_ = " .:-=+*#";
+    degSuffixTemp_ = "C";
+    degSuffixAngle_ = "deg";
+    upArrow_ = "^";
+    downArrow_ = "v";
+    segShade_ = "-";
+    barFill_ = "=";
+    barTrack_ = "-";
+#endif
 
     initscr();
     cursesActive_ = true;
