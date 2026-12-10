@@ -298,6 +298,29 @@ macOS 上模块最全的同类工具，40k 星，模块就是 Battery、Bluetoot
 - `glexey/smcutil`（C，2015）与 `hack-different/smcutil`（Ruby，MIT，2022 停更）都只是命令行读键工具，信息量不如 smctemp。
 - `beltex/SMCKit`（Swift，MIT，498 星）是干净的 SMC 读写库，但 2020 年后没再更新，Apple Silicon 支持不完整，只适合看 API 设计。
 
+### mactop（macOS Apple Silicon，Go，MIT）
+
+1.7k 星，2026-11-30 更新，无 sudo 采集、带 TUI 与 Prometheus 输出，覆盖面比 macmon 商用化一些。
+
+- `internal/app/metrics.go`：`SocMetrics` 把功耗拆成 `CPUPower`、`GPUPower`、`ANEPower`、`DRAMPower`、`GPUSRAMPower`、`SystemPower`、`TotalPower`，并对每项做 0 到 1000W 的合理性过滤，最后用「总分量与系统功耗」倒推 `SystemPower`；这就是我们 `PowerMonitor_mac.mm` 想做的分域拆分。
+- GPU 频率直接出 MHz，DRAM 带宽按方向分开，另有 `internal/app/history_charts.go` 的滚动图。
+- `internal/app/memory_pressure.go`：读 XNU 的 `memorystatus_vm_pressure_level`，映射成活动监视器那套 normal/warning/critical 标签，还用 used、swap、compressed 估一个百分比用于曲线平滑。我们目前只有内存占用，没有「内存压力」这一维。
+- `internal/app/ports.go` 与 `netfilter.go`：逐进程监听端口与连接，属于我们没有的进程网络归属。
+- `internal/app/fan_cli.go`：`--fan-set` / `--fan-auto` 直接写 SMC 风扇键，必须 root；写用 fpe2 定点数，写完回读校验，容忍量化误差。这是风扇控制的可复刻实现。
+
+### SiliconScope（macOS，Swift，MIT）
+
+1k 星，2026-12 更新，单体机监控之外还做了机队。
+
+- `FleetMonitor.swift`：机队走 HTTP 拉取 agent 暴露的 `MachineMetrics`，注释里写明传输层以后可以换成 agent 推送；并发用 task-group，避免卡 UI。
+- 配对模型值得直接抄：每台机器一个 pairing token，首次连接做 TOFU 证书固定（pin 与 token 一起按 pairing key 存），agent 返回 401 就进入 `needsPairing` 状态要求输入 token；`FleetPairingStore` 负责持久化。
+- `LinuxServerView.swift` 说明它把 Linux 服务器当同一类节点接入，和我们的「采集端 + 服务端」方向一致。
+
+### 其余 macOS 项目（价值较低）
+
+- MenuMeters（yujitach/MenuMeters，Objective-C，GPL-2.0，3k 星，2026-10 还在更新）：老牌菜单栏监控，实现思路与 Stats 重合，GPL 只能看。
+- asitop（tlkh/asitop，Python，MIT，4.6k 星）：`powermetrics` 的封装，要 sudo，2024 年后未更新，只适合看指标口径。
+
 ### LibreHardwareMonitor（Windows，C#，MPL-2.0）
 
 本项目早先参考过它，驱动层现在已经和它走到同一条路：它从 WinRing0 换成了 PawnIO，我们也是 PawnIO（`src/core/memory/PawnIOWrapper.cpp`）。所以它剩下的价值在传感器表，不在驱动。
@@ -348,8 +371,10 @@ Intel 的呈现与帧时间采集，2.7k 星，2026-12-08 还在更新，是我�
 ### Apple：Endpoint Security
 
 - C API，客户端可以向系统「授权待处理事件」或「接收已发生事件通知」，事件包括进程执行、挂载文件系统、fork、发送信号。
+- **当前状态：不可用。** 本项目使用非付费开发者账号，`com.apple.developer.endpoint-security.client` 是受限权限，需要付费账号单独申请并按案例审批；没有该权限时 `es_new_client` 直接返回 `ES_NEW_CLIENT_RESULT_ERR_NOT_ENTITLED`（返回码 3），本地构建拿不到任何事件。仅在 SIP 关闭的虚拟机里可以 ad-hoc 签名加该 entitlement 做研究验证，不能作为发布路径。
 - 需要 `com.apple.developer.endpoint-security.client` 权限，属于要向 Apple 申请的那一类，不能自行开启。
 - 我们的 macOS 采集目前全是轮询，这条是唯一的事件驱动替代路径，但门槛在授权。
+- 实际可见的数据（按 `es_message_t` 与 `es_process_t` 文档）：每条消息带事件类型、时间、版本；进程侧有 `audit_token`、`executable`、`is_platform_binary`、`start_time`、`ppid`、`original_ppid`、`group_id`、`session_id`、`tty`、`codesigning_flags`、`cdhash`/`cdhash_full`、`signing_id`、`team_id`、`responsible_audit_token`、`parent_audit_token`、`coalition`、`cs_validation_category`；EXEC 事件额外给 `target`、`script`、`cwd`、`image_cputype`/`image_cpusubtype`、`last_fd`，以及 macOS 11 起的 `es_exec_arg`/`es_exec_env`/`es_exec_fd` 逐个访问器（argv、环境变量、打开的文件描述符）；OPEN 给文件路径与打开标志、CREATE 给模式与属主、WRITE 给目标文件（不含内容）、SIGNAL 给信号编号、MOUNT 给挂载点与选项。看不到的是 TCP/UDP 连接（只有 UDS）、屏幕与键盘、文件内容本身。
 - 补充工程细节（来自一篇中文实践文章，2024-02）：框架从 Catalina 起替代 Kauth KPI，用户态用 `es_new_client` 连接，`es_subscribe` 订阅事件集；事件分 AUTH（可拦截放行）与 NOTIFY（事后告警）两大类，已有上百种，进程、文件系统、内存映射、时钟、内核、套接字都有覆盖。没订阅的事件等于隐式放行；早期启动的客户端必须在截止期前发就绪信号，过期后第三方程序自动放行。网络连接事件不在这里，只有 Unix 域套接字（`UIPC_BIND`/`UIPC_CONNECT`），网络要走 Network Extension。除 entitlement 外还需要用户授予「完全磁盘访问」，托管设备上要靠 MDM 下发配置描述文件。
 
 ### Linux：/proc/<pid>/io
