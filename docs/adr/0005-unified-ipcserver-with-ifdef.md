@@ -1,4 +1,4 @@
-# ADR-0005: Unified IPCServer with platform #ifdef (not separate classes)
+# ADR-0005: Unified IPCServer with Platform-Specific `#ifdef` Sections
 
 ## Status
 
@@ -6,27 +6,66 @@ Accepted
 
 ## Context
 
-TCMT originally had `NamedPipeServer` (Windows-only) and `IPCServer` (macOS UDS + POSIX shared memory) as separate classes with near-identical APIs (`Start`, `Stop`, `UpdateSchema`, `SerializeSchema`). Keeping them separate doubled maintenance: every schema change had to be ported to two files, and the common protocol logic (handshake, schema broadcast, keep-alive) was duplicated.
+TCMT originally maintained two separate IPC server classes:
+
+- `NamedPipeServer` for Windows.
+- `IPCServer` for macOS Unix Domain Sockets and POSIX shared memory.
+
+The classes exposed nearly identical APIs, including `Start`, `Stop`, `UpdateSchema`, and `SerializeSchema`.
+
+Maintaining separate implementations duplicated protocol logic. Changes to schema handling, handshakes, message formats, and keep-alive behavior had to be maintained in multiple places.
+
+A unified class was chosen to reduce duplicated protocol code while retaining platform-specific transport implementations.
 
 ## Decision
 
-Merge `NamedPipeServer` into `IPCServer` using `#ifdef _WIN32` guards in a single source file (`IPCServer.cpp`). The header (`IPCServer.h`) declares one class with platform-conditional member variables (`HANDLE` vs `int listenFd_`; `PipeClientInfo` vs `ClientInfo`). The implementation file is split into two large blocks at the file level: `#ifdef _WIN32` for the Windows NamedPipe implementation, and `#else` for the macOS UDS + POSIX shm implementation. Common functions (`SendSchemaToPeer`, `SerializeSchema`, `UpdateSchema`) are defined in both blocks but share identical logic. The old `NamedPipeServer.h/.cpp` are retained but no longer instantiated.
+Merge the Windows `NamedPipeServer` implementation into `IPCServer`, using platform-specific preprocessor guards in a single implementation file, `IPCServer.cpp`.
+
+The header, `IPCServer.h`, declares one `IPCServer` class with platform-conditional member variables:
+
+- Windows: `HANDLE` and `PipeClientInfo`.
+- POSIX-based implementation: `int listenFd_` and `ClientInfo`.
+
+The implementation is divided into platform-specific sections:
+
+- `#ifdef _WIN32`: Windows Named Pipe and shared-memory implementation.
+- `#else`: Unix Domain Socket and POSIX shared-memory implementation.
+
+Common protocol operations, including schema serialization, schema updates, and schema transmission, retain equivalent behavior across the platform-specific sections.
+
+The old `NamedPipeServer` files may remain in the repository for compatibility or historical reasons, but the unified `IPCServer` is the intended server implementation.
 
 ## Consequences
 
-Easier: single `IPCServer` header and implementation to maintain; protocol constants and message types (`IPCData.h`) are shared; Windows clients migrating to schema-driven IPC reuse the same `FieldDef` serialization. Harder: the `#ifdef`-heavy file is 544 lines with two parallel implementation blocks; `ClientType` enum supports both Avalonia and MCP clients transparently; the macOS path manages its own shared memory (`shm_open`/`mmap`) while Windows delegates to `SharedMemoryManager`.
+### Benefits
+
+- A single public `IPCServer` interface is maintained.
+- Protocol constants and message types are shared through `IPCData.h`.
+- Windows clients can use the same schema-driven protocol as macOS clients.
+- Common protocol behavior is easier to compare and keep consistent.
+- Platform-specific transport code remains isolated behind compile-time guards.
+
+### Costs and Constraints
+
+- The implementation still contains substantial platform-specific code in one source file.
+- The two transport implementations must remain behaviorally consistent.
+- Platform-specific resource lifecycles and error handling cannot be assumed to be identical.
+- The Windows implementation uses Windows Named Pipes and Windows shared memory.
+- The POSIX implementation manages its own shared memory using `shm_open` and `mmap`.
+- `ClientType` supports different client categories, including Avalonia and MCP clients.
 
 ## Implementation Scope
 
-The unified IPCServer design currently has application-level
-integration on Windows and macOS.
+The unified `IPCServer` design currently has application-level integration on Windows and macOS.
 
-Platform-specific implementations:
+Platform-specific implementation status:
 
-- Windows: Named Pipe and Windows Shared Memory.
-- macOS: Unix Domain Socket and POSIX Shared Memory.
-- Linux: POSIX IPC implementation exists in the source tree,
-  but application-level IPC server integration is pending.
+| Platform | Transport implementation | Application-level integration |
+|---|---|---|
+| Windows | Named Pipe and Windows Shared Memory | Integrated |
+| macOS | Unix Domain Socket and POSIX Shared Memory | Integrated |
+| Linux | POSIX-related IPC implementation exists in the source tree | Pending |
 
-The unified class design does not imply that every platform
-has completed IPC server integration.
+Linux must not be described as having complete IPC server support until its application startup path, server lifecycle, shared-memory publication, and client interoperability have been integrated and verified.
+
+The unified class design does not imply that every platform has completed IPC server integration.

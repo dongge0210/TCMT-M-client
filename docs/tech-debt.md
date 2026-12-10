@@ -1,84 +1,124 @@
-# Technical Debt (2026-06-27)
+# Technical Debt (Reviewed 2026-10-15)
 
-## P0 — 双重 IPC 数据结构 ✅ DONE (2026-06-27)
+## P0 — Duplicate IPC Data Structures — DONE (2026-06-27)
 
-ADR-0001 决定退役 `SharedMemoryBlock`，迁移到 Schema 驱动的 `IPCDataBlock`。
+ADR-0001 established the retirement of `SharedMemoryBlock` and the migration to the schema-driven `IPCDataBlock`.
 
-| 旧 | 新 | 状态 |
-|----|----|------|
-| `DataStruct.h` (305行) — `SharedMemoryBlock` | `IPCData.h` (214行) — `IPCDataBlock` | ✅ 已迁移 |
+| Legacy | Replacement | Status |
+|---|---|---|
+| `DataStruct.h` (305 lines) — `SharedMemoryBlock` | `IPCData.h` (214 lines) — `IPCDataBlock` | Migrated |
 
-**已完成的变更：**
-- Windows `SharedMemoryManager` → `IPCDataBlock*`（SHM init, MapViewOfFile, WriteToSharedMemory）
-- `BuildWindowsIpcSchema` 从 offsetof(SharedMemoryBlock) 切换到 offsetof(IPCDataBlock)
-- WCHAR→char/String, Float64→Float32, Int32→UInt8 类型统一
-- macOS/Linux `WriteToSharedMemory` 改为 stub（这些平台用 IPCServer 直接路径）
-- `main.cpp` 移除冗余 WiFi/BT 直接写入
-- `IPCDataBlock` 补齐 WiFi band/gen + TPM + swapUsed/Total 字段
+**Completed changes:**
 
-**待清理 → 已清理（2026-10-14 核对）：** `SharedMemoryBlock` 现在全仓**零命中**（`src` 与 `AvaloniaUI` 都搜过），struct 定义已删除。此条不再待办。
+- Windows `SharedMemoryManager` now uses `IPCDataBlock*` for shared-memory initialization, `MapViewOfFile`, and `WriteToSharedMemory`.
+- `BuildWindowsIpcSchema` now derives field offsets from `IPCDataBlock` rather than `SharedMemoryBlock`.
+- Data types were unified: `WCHAR` to `char`/`String`, `Float64` to `Float32`, and `Int32` to `UInt8`.
+- macOS and Linux `WriteToSharedMemory` implementations were changed to stubs; these platforms use the direct `IPCServer` path where integrated.
+- Redundant Wi-Fi and Bluetooth direct writes were removed from `main.cpp`.
+- `IPCDataBlock` was extended with Wi-Fi band/generation, TPM, and swap-used/total fields.
 
-## P1 — `main.cpp` 拆层 ✅ DONE (2026-08-08)
+**Legacy cleanup — verified 2026-10-14:**
 
-`main()` 从 ~1080 行拆到 ~120 行，只保留启动编排；各阶段抽成顶层静态函数：
-- `EnsureElevated()` — UAC 提权重启
-- `InitCom()` — COM 初始化（多线程 → 单线程回退）
-- `InitSharedMemoryAndIpc()` — 共享内存 + IPC server 启动
-- `InitWmiManager()` — WMI 管理器创建与失败处理
-- `InitTemperatureBridge()` — 温度桥初始化（非致命）
-- `InitHistoryLogger()` — SQLite 历史库路径 + 初始化
-- `RunMonitoringLoop()` — 1s 监控主循环（采集、TUI 更新、共享内存写入、历史记录）
+`SharedMemoryBlock` has zero remaining references across the repository's `src` and `AvaloniaUI` trees. Its struct definition has been removed. This cleanup is complete and is no longer an outstanding task.
 
-`main()` 现状：bootstrap（SEH/控制台/信号）→ `--json`/`--mcp` 分发 → 提权 → 初始化链 → TUI/USB/历史 → `RunMonitoringLoop` → 退出清理。
+## P1 — `main.cpp` Layering — DONE (2026-08-08)
 
+`main()` was reduced from approximately 1,080 lines to approximately 120 lines. It now primarily coordinates startup and shutdown, while individual stages are implemented as top-level static functions:
 
-## P2 — 三个 main 文件重复逻辑
+- `EnsureElevated()` — UAC elevation and restart.
+- `InitCom()` — COM initialization, with fallback from multithreaded to single-threaded mode.
+- `InitSharedMemoryAndIpc()` — shared-memory initialization and IPC server startup.
+- `InitWmiManager()` — WMI manager creation and failure handling.
+- `InitTemperatureBridge()` — temperature bridge initialization; failure is non-fatal.
+- `InitHistoryLogger()` — SQLite history database path setup and initialization.
+- `RunMonitoringLoop()` — the one-second monitoring loop, including collection, TUI updates, shared-memory writes, and history recording.
 
-| 文件 | 行数 | 平台 |
-|------|------|------|
-| `main.cpp` | 2139 (已拆层) | Windows |
-| `main_mac.cpp` | 1461 | macOS |
+**Current `main()` flow:**
+
+Bootstrap (SEH, console, and signal handling) → `--json` / `--mcp` dispatch → elevation → initialization sequence → TUI / USB / history setup → `RunMonitoringLoop()` → shutdown cleanup.
+
+## P2 — Duplicated Logic Across Platform Entry Points
+
+| File | Lines | Platform |
+|---|---:|---|
+| `main.cpp` | 2,139 (after layering work) | Windows |
+| `main_mac.cpp` | 1,461 | macOS |
 | `main_linux.cpp` | 735 | Linux |
 
-每个都有自己的 Schema builder、格式化 helper、信号处理，同逻辑抄三份。
+Each platform entry point contains its own schema builder, formatting helpers, and signal handling. Some of this logic is duplicated across the three files.
 
-**Schema builder 实测（2026-10-14，逐字段比过）**：**只有两份**，`main_linux.cpp` 现在一份都没有
-（本文件早先写「三份」，那是过期的）。两份分别是 `main_mac.cpp:79 BuildIPCDataBlockSchema`
-（函数体 169 行）与 `main.cpp:636 BuildWindowsIpcSchema`（180 行）：
+### Schema Builder Audit
 
-- **Windows 多**：8 个 `tpm/*` + 循环里的 `letter` / `letterCount`。反方向为 0。
-- **顺序不同**：从第 4 个共有字段起分叉。**不影响正确性** —— 消费方按名字查 offset
-  （`IPCMemoryReader.FindField` → `field.Offset`），这是 ADR-0001 定下的形态。
-- **size 写法不同（26 处）**：mac **手写数字**，win 用 `sizeof(B::x)`。抽 8 个核对过，当前值都对；
-  风险在 mac 侧 —— 结构体一改，数字不动也不报错，按旧尺寸静默截断。
-- **API 形状不同**：mac 是一组带类型的 lambda（`addS/addU8/addF/...`），win 是单个
-  `addField(name, offsetof, size, type)`，type 默认 `Float32`。
-- 一致的部分：动态片段两边都用 slot（`B::DiskSlot` / `B::NetSlot`）+ `base + offsetof(...)`；
-  `offsetof` 表达式 **0 处不同**；循环上界两边完全相同（4/4/8/6/16）。
-- 字段总数是**常量**（循环上界写死），但**两边不相等，要分平台量**：2026-10-15 实测
-  macOS 211 / Windows 295。本文件早先写「两边都远低于 300，今天不存在静默截断」—— **那是错的**：
-  在把逐核 33 个字段打包成 `cpu/cores/json` 之前，Windows 是 **326**，越限 26，
-  被客户端静默丢掉的是 `core/*` 的尾巴与整个 `system/*`（含 `core/count`，逐核那一段因此
-  从来没渲染过）。量法是跑一次 `--debug` 看日志里 `IPC: schema published, N fields`。
+**Verified on 2026-10-14 by comparing fields individually:** there are only two schema builders. `main_linux.cpp` currently has none. The two implementations are:
 
-**合并的形态文档里已经定过**：按 ADR-0005 的先例（`NamedPipeServer` + `IPCServer` → 单个
-`IPCServer.cpp`，文件级 `#ifdef _WIN32` 分块 + 公共逻辑共用），C16 也应当是一个文件、文件级守卫。
-**合并的坑**：`IPCData.h` 的 `IPCDataBlock` 两边是同一个结构体，`TpmSlot tpm` 在 macOS 上也存在
-（只是从不填）—— 所以一旦无条件合并，macOS 会广播出全零的 `tpm/*`，界面显示「TPM 不存在」，
-正是本项目被咬过的静默假读数。守卫必须留在表里（`tpm/*` 与 `letter`/`letterCount`），
-而且要下到**循环体内部**。尺寸统一到 `sizeof` 是行为变更（C# 按 size 决定字符串读多长），
-26 处里还有 18 处未核。
+- `main_mac.cpp:79` — `BuildIPCDataBlockSchema` (169-line function body).
+- `main.cpp:636` — `BuildWindowsIpcSchema` (180-line function body).
 
-## P3 — SharedMemoryManager 双实现
+**Platform-specific field differences:**
 
-| 文件 | 行数 |
-|------|------|
+- Windows has eight additional `tpm/*` fields, plus the `letter` / `letterCount` fields inside a loop. macOS has no corresponding fields.
+- Field ordering differs. The divergence begins at the fourth common field. This does not affect correctness because the consumer looks up offsets by field name (`IPCMemoryReader.FindField` → `field.Offset`), as established by ADR-0001.
+- There are 26 differences in field-size declarations. macOS uses hard-coded numeric sizes, while Windows uses `sizeof(B::field)`. Eight entries were sampled and their current values matched. The remaining risk is on macOS: if the struct changes while a hard-coded size remains unchanged, the reader may silently truncate data using the old size.
+- The APIs differ. macOS uses a set of typed lambdas (`addS`, `addU8`, `addF`, etc.); Windows uses a single `addField(name, offsetof, size, type)` helper, with `Float32` as the default type.
+
+**Shared implementation details:**
+
+- Both implementations use slots (`B::DiskSlot` / `B::NetSlot`) for dynamic sections, with `base + offsetof(...)` offset calculations.
+- There were no differences in the `offsetof` expressions checked.
+- Loop bounds are identical: `4 / 4 / 8 / 6 / 16`.
+
+### Schema Field Count and Capacity
+
+The field count is a compile-time constant determined by the hard-coded loop bounds, but it differs between platforms.
+
+**Verified on 2026-10-15:**
+
+- macOS: 211 fields.
+- Windows: 295 fields after the per-core fields were grouped into `cpu/cores/json`.
+- Before that grouping, Windows produced 326 fields, exceeding the 300-field limit by 26.
+- The Avalonia client silently discarded the overflow fields. The discarded tail included `core/*` fields and the entire `system/*` section, including `core/count`. Consequently, the per-core section was not rendered at all.
+
+The measurement method was to run `--debug` and inspect the log entry:
+
+`IPC: schema published, N fields`
+
+An earlier statement in this document claimed that both platforms were comfortably below 300 fields and that silent truncation was not currently possible. That statement was incorrect and has been superseded by the measurements above.
+
+### Proposed Consolidation
+
+The intended consolidation follows the precedent established by ADR-0005: merge `NamedPipeServer` and `IPCServer` into a single `IPCServer.cpp`, using file-level `#ifdef _WIN32` sections for platform-specific implementations while sharing common logic.
+
+The same approach is proposed for the schema builders: one source file with platform-specific sections guarded at the file level.
+
+**Important consolidation risk:**
+
+`IPCDataBlock` is the same struct on both Windows and macOS. The `TpmSlot tpm` member also exists on macOS, although macOS does not populate it.
+
+If the schema builders are merged without retaining platform guards, macOS may publish zero-valued `tpm/*` fields. The frontend could then display a false "TPM not present" reading. This is the same category of silent false reading that has caused problems in this project before.
+
+Therefore:
+
+- Platform guards must remain around `tpm/*` and `letter` / `letterCount` fields.
+- Guards must be placed inside the relevant loops where necessary, not only around the entire loop.
+- Replacing hard-coded sizes with `sizeof` is a behavior change because the C# reader uses the advertised size to determine string lengths.
+- Of the 26 size differences, 18 have not yet been individually verified.
+
+Do not combine the schema builders until these conditions have been addressed and the resulting field counts and values have been checked on both platforms.
+
+## P3 — Two `SharedMemoryManager` Implementations
+
+| File | Lines |
+|---|---:|
 | `SharedMemoryManager_Windows.cpp` | 477 |
 | `SharedMemoryManager_macOS.cpp` | 350 |
 
-同一概念两套实现，Windows API vs POSIX shm。
+The same shared-memory management concept has two platform-specific implementations: Windows API and POSIX shared memory.
 
-## P4 — 其他大文件
+This is not necessarily a candidate for immediate consolidation. The operating-system APIs differ substantially, and any shared abstraction should preserve the platform-specific lifecycle and error-handling behavior.
 
-- `TemperatureWrapper.cpp` — 1464行，可拆分
-- `IPCServer.cpp` — 583行，8个 `#ifdef`，双实现块塞一个文件（ADR-0005）
+## P4 — Other Large Source Files
+
+- `TemperatureWrapper.cpp` — approximately 1,464 lines; a potential candidate for splitting by sensor backend or platform.
+- `IPCServer.cpp` — approximately 583 lines; contains two platform implementation blocks and multiple `#ifdef` sections, following the unified design in ADR-0005.
+
+These are maintainability concerns, not evidence of functional defects. Refactoring should be driven by clear ownership boundaries and testability rather than line count alone.
