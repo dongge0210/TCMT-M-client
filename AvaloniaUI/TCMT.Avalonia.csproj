@@ -42,24 +42,24 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.1" />
+    <PackageReference Include="Avalonia" Version="12.2.1" />
     <!-- 不用 Avalonia.Desktop：这个元包无条件依赖 Win32、X11、FreeDesktop、Native 四套后端，
          每个平台的产物里都混着另外两套（macOS 的 Release 里就有 Avalonia.Win32/X11/FreeDesktop
          和 Tmds.DBus.Protocol）。按宿主只引一个后端；两个渲染包是 Desktop 原本替我们引的。
          Program.cs 的 UseHarfBuzz/UseSkia 与这里的包一一对应，删包必须同时删调用。 -->
     <PackageReference Include="Avalonia.Skia" Version="12.1.1" />
-    <PackageReference Include="Avalonia.HarfBuzz" Version="12.1.1" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="12.2.1" />
     <PackageReference Include="Avalonia.Native" Version="12.1.1" Condition="$([MSBuild]::IsOSPlatform('osx'))" />
     <PackageReference Include="Avalonia.Win32" Version="12.1.1" Condition="$([MSBuild]::IsOSPlatform('windows'))" />
     <PackageReference Include="Avalonia.X11" Version="12.1.1" Condition="$([MSBuild]::IsOSPlatform('linux'))" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.1" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.1" />
-    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.20" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.23" Condition="'$(Configuration)' == 'Debug'" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.11" />
-    <PackageReference Include="Serilog" Version="4.4.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
+    <PackageReference Include="Serilog" Version="4.4.2" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
-    <PackageReference Include="Serilog.Sinks.Debug" Version="3.0.0" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Serilog.Sinks.Debug" Version="3.0.1" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 
 </Project>
