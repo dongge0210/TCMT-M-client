@@ -1,60 +1,67 @@
-# Linux 端功能差距分析
+# Linux Implementation Gap Analysis
 
-## P0 — 编译 Bug
+> Review basis: source tree and CMake configuration on the `dev` branch.
+> This document distinguishes source-level implementation from build integration and runtime verification. It does not claim that the Linux target has passed a complete build or hardware test.
 
-| 问题 | 详情 |
-|---|---|
-| **WiFiInfo.cpp 未编译** | `CMakeLists.txt` 只编 `WiFiInfo.mm` (macOS)。`WiFiInfo.cpp` 有完整 Linux 实现（iw 解析），但从未被加入构建。`main_linux.cpp` 第 587-589 行直接调用 `s_wifi.Detect()` → **链接会炸** |
+## P0 — Build and Integration Verification
 
-> 修复：`CMakeLists.txt` 加 `$<$<BOOL:${TCMT_LINUX}>:core/wifi/WiFiInfo.cpp>`
-
----
-
-## P1 — 功能缺失（有跨平台数据源、易补齐）
-
-| 模块 | macOS 现状 | Linux 可对标数据源 |
+| Area | Current observation | Required follow-up |
 |---|---|---|
-| **IPCServer** | Unix domain socket，`.cpp` 已跨平台 | 同一份代码，CMake 只编 macOS，解开即可 |
-| **BatteryHealth** | `.mm` AppleSmartBattery | `/sys/class/power_supply/BAT0/` — cycle_count, energy_full_design |
-| **DisplayInfo** | `.mm` CGDisplay | `/sys/class/drm/card*/modes`、edid-decode 或 xrandr |
-| **ProcessTop** | `.mm` libproc | `/proc/*/stat` 简单 top-N CPU |
-| **config refreshRate** | `cfg.GetInt("display.refreshRate")` | Linux 主循环完全不读这个配置 |
+| Linux application build | Linux has a dedicated `main_linux.cpp` entry point and a CMake executable target | Run a clean Linux configure, compile, and link; record the actual result |
+| ServerProbe linkage | `main_linux.cpp` includes `ServerProbe.h`; the Linux source list does not currently include the macOS-only `ServerProbe.cpp`, `HttpClient.cpp`, and `DeviceWebSocket.cpp` sources | Check whether Linux references these symbols and resolve any resulting link failure without implying server telemetry is integrated |
+| Optional D-Bus | Linux Wi-Fi and Bluetooth sources use D-Bus conditionally | Verify both D-Bus-enabled and D-Bus-disabled builds |
+| Wi-Fi source selection | Linux uses `WiFiInfo_linux.cpp`; `WiFiInfo_wlan.c` is the Windows WLAN implementation and `WiFiInfo.mm` is the macOS implementation | Keep platform source selection explicit in CMake |
+| Bluetooth source selection | Linux uses `BluetoothInfo_linux.cpp` | Verify BlueZ-present and BlueZ-absent runtime behavior |
 
----
+## P1 — Missing or Incomplete Platform Features
 
-## P2 — 低优先级
+| Feature | Current status | Gap |
+|---|---|---|
+| IPC server | Linux POSIX-related implementation code exists, but Linux application-level server integration is pending | Add and verify Linux server lifecycle, shared-memory publication, and client interoperability before claiming IPC server support |
+| Display information | No Linux display collector equivalent to macOS `DisplayInfo.mm` is currently present | Decide whether DRM/sysfs or another native interface is worth implementing |
+| Battery health | Basic battery and AC information is available through `PowerInfo.cpp` and `/sys/class/power_supply` | A dedicated health/cycle-count feature is not equivalent to the macOS `BatteryHealth.mm` implementation |
+| System event notifications | `SystemEventMonitor::Start()` reports Linux as unsupported | Consider an event-driven implementation only if it becomes a practical requirement |
+| Server telemetry | Related server source files are currently included in the macOS CMake source list, not the Linux source list | Treat Linux Server Telemetry as not integrated until dependencies, source inclusion, and runtime behavior are verified |
 
-| 模块 | 说明 |
-|---|---|
-| **ALSensor** | `/sys/class/backlight/*/brightness` 亮度可读；`/sys/bus/iio/` 少数设备有 ALS，覆盖面小 |
-| **Thermal zones** | `/sys/class/thermal/thermal_zone*/temp` 可聚合，无统一"thermal state" |
-| **DeviceChangeNotifier** | 当前是 "always true" 轮询回退。可用 udev (`libudev` 或 `netlink`) 实现事件驱动 |
-| **CPU package power** | Intel RAPL `/sys/class/powercap/intel-rapl:0/energy_uj`，对应 `cpuPower` 字段 |
+## P2 — Lower-Priority Enhancements
 
----
+| Feature | Possible interface | Notes |
+|---|---|---|
+| Ambient light and brightness | `/sys/class/backlight`, `/sys/bus/iio` | Hardware coverage varies substantially |
+| Unified thermal pressure | `/sys/class/thermal/thermal_zone*` | Linux does not expose a universal equivalent of macOS thermal-state levels |
+| Device-change events | udev or netlink | The current Linux event-monitor path is unsupported; polling or notifications must not be described as implemented parity |
+| More complete CPU power | Intel/AMD powercap RAPL energy nodes | Access may require elevated privileges and is hardware-dependent |
 
-## Linux vs macOS 功能对照表
+## Current Capability Comparison
 
-| 功能 | macOS | Linux 现状 | 差距 |
-|---|---|---|---|
-| CPU 采样 | ✓ | ✓ | — |
-| GPU 采样 | ✓ | ✓ | — |
-| Memory | ✓ | ✓ | — |
-| Disk SMART | ✓ SmartReader_mac.mm | ✓ SmartReader.cpp | — |
-| Disk Volumes | ✓ | ✓ | — |
-| Network RX/TX | ✓ | ✓ | — |
-| OS Info | ✓ | ✓ | — |
-| Power/AC | ✓ IOKit | ✓ /sys | — |
-| Temperature | ✓ SMC+HID | ✓ hwmon | — |
-| **WiFi** | ✓ CoreWLAN | ❌ 代码在，没编译 | P0 |
-| Bluetooth | ✓ IOBluetooth | ✓ sysfs (已编译) | — |
-| USB | ✓ | ✓ | — |
-| **IPCServer** | ✓ | ❌ CMake 未启用 | P1 |
-| **BatteryHealth** | ✓ | ❌ 缺实现 | P1 |
-| **DisplayInfo** | ✓ CGDisplay | ❌ 缺实现 | P1 |
-| **ProcessTop** | ✓ libproc | ❌ 缺实现 | P1 |
-| ALS/亮度 | ✓ | ❌ 缺实现 | P2 |
-| Thermal State | ✓ | ❌ 缺实现 | P2 |
-| SPU 传感器 | ✓ Apple HID | N/A (Apple 专用) | — |
-| IOReport 功耗 | ✓ | N/A (Apple 专用) | — |
-| DeviceChangeNotifier | ✓ IOKit event | ⚠️ 始终 true (轮询) | P2 |
+| Capability | Linux source implementation | Important limitation |
+|---|---|---|
+| CPU utilization | Present | Depends on procfs and supported kernel interfaces |
+| CPU frequency | Present where cpufreq nodes exist | Not all systems expose the same nodes |
+| Memory and swap | Present | Hardware inventory details may be unavailable |
+| GPU | Present | Vendor/driver-dependent metric coverage |
+| Disk capacity and I/O | Present | SMART health is conditional |
+| Network RX/TX | Present | Depends on available interfaces |
+| Wi-Fi | Present | NetworkManager D-Bus is preferred; procfs fallback is incomplete |
+| Bluetooth | Present | BlueZ D-Bus is preferred; sysfs fallback provides adapter-level information |
+| USB | Present | Depends on sysfs properties |
+| Battery and AC | Present | Detailed battery health is limited |
+| Temperature and fan | Present | Depends on hwmon and thermal-zone exposure |
+| Process information | Present | Cross-user visibility may be restricted |
+| Display information | Not implemented | No Linux display collector currently documented |
+| System event notifications | Unsupported | Linux `SystemEventMonitor::Start()` returns unsupported |
+| Application-level IPC server | Pending | Source-level POSIX code is not equivalent to integrated support |
+| Server Telemetry | Not integrated | Not included in the Linux primary build source list |
+
+## Verification Checklist
+
+Before changing a feature's status to fully supported, verify all relevant layers:
+
+1. The implementation exists in the source tree.
+2. The relevant source file is included in the Linux CMake target.
+3. A clean Linux build completes successfully.
+4. The feature works on a physical Linux machine.
+5. Missing drivers, services, optional libraries, and permissions produce graceful unavailable states.
+6. The returned values are checked for correctness.
+
+For the broader target scope, see [Linux Support Scope](./linux-support-scope.md). For the detailed collector interfaces, see [API Reference](./API.md).
