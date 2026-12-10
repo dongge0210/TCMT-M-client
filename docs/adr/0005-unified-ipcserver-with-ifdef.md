@@ -15,3 +15,18 @@ Merge `NamedPipeServer` into `IPCServer` using `#ifdef _WIN32` guards in a singl
 ## Consequences
 
 Easier: single `IPCServer` header and implementation to maintain; protocol constants and message types (`IPCData.h`) are shared; Windows clients migrating to schema-driven IPC reuse the same `FieldDef` serialization. Harder: the `#ifdef`-heavy file is 544 lines with two parallel implementation blocks; `ClientType` enum supports both Avalonia and MCP clients transparently; the macOS path manages its own shared memory (`shm_open`/`mmap`) while Windows delegates to `SharedMemoryManager`.
+
+## Implementation Scope
+
+The unified IPCServer design currently has application-level
+integration on Windows and macOS.
+
+Platform-specific implementations:
+
+- Windows: Named Pipe and Windows Shared Memory.
+- macOS: Unix Domain Socket and POSIX Shared Memory.
+- Linux: POSIX IPC implementation exists in the source tree,
+  but application-level IPC server integration is pending.
+
+The unified class design does not imply that every platform
+has completed IPC server integration.

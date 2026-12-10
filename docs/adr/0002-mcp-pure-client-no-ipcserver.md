@@ -27,4 +27,15 @@ The choice between these paths is made once at startup; MCP does not reconnect o
 - There is one owner for the IPC endpoint and published snapshot; MCP cannot create a competing server or interfere with Avalonia clients.
 - When a regular monitoring process is available, MCP reads its existing snapshot instead of starting another collector.
 - MCP can run without that process, but direct-read coverage may be incomplete or differ from the shared-memory output.
-- MCP and hardware IPC remain separate interfaces: the former serves tool requests over stdio; the latter is an optional data source for those tools.
+- MCP and hardware IPC remain separate interfaces: the former serves tool requests over stdio; the latter is an optional data source for those tools.'
+
+## Implementation Notes
+
+MCP tool availability and data coverage are platform-dependent.
+
+The IPC-backed path reads the existing monitoring snapshot,
+while the direct-read path depends on the hardware-reading
+implementation of each tool.
+
+The two paths are not required to expose identical fields,
+update intervals, or levels of data completeness.

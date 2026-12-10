@@ -15,3 +15,20 @@ Migrate to a schema-driven IPC protocol. The C++ backend broadcasts a `SchemaHea
 ## Consequences
 
 Easier: protocol evolves without recompiling both sides; C# reads only the fields it knows about. Harder: older `SharedMemoryBlock` path (`DataStruct.h`) still coexists and must be retired; C# reader must validate `magic == 0x54434D54` on every schema message; `BuildWindowsIpcSchema()` in `main.cpp` still derives offsets from `SharedMemoryBlock`, which should be replaced with a canonical struct.
+
+## Implementation Notes
+
+The schema-driven IPC design is implemented on Windows and macOS.
+
+The current implementation still contains legacy shared-memory structures.
+In particular, parts of the Windows schema construction process remain
+coupled to `SharedMemoryBlock`.
+
+These legacy structures are implementation details and technical debt,
+not the intended long-term IPC contract.
+
+Linux retains parts of the POSIX IPC implementation, but application-level
+IPC server integration is not yet complete.
+
+The presence of schema-driven IPC code should not be interpreted as
+equivalent platform-level integration.

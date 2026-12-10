@@ -1,294 +1,623 @@
-# TCMT-M 系统与硬件 API 清单
-
-> 源码核对日期：2026-10-20
-
-## 范围与口径
-
-- 本文记录 `src/core` 中读取操作系统或硬件信息的接口及调用位置，不是所有可用 API 的列表。
-- 覆盖 CPU、内存、温度、风扇、功耗、GPU、磁盘、网络、Wi-Fi、蓝牙、电池、显示、USB 和进程。
-- TCMT 自身的 IPC、MCP、运动传感器 HTTP 接口不在本文范围内。
-- API 是否可用取决于平台、硬件、驱动、权限及系统版本；缺少可选能力时，部分读数可能不可用。
-- Linux 是 CMake 支持目标。Linux 相关实现按 `TCMT_LINUX` 编译；设备驱动和权限仍会影响实际读数。
-- 此清单按当前源码整理；改动采集实现后应同步核对本文。
-
-## macOS
-
-### 1. 系统标识与机型
-
-调用位置：[OSInfo.cpp](../src/core/os/OSInfo.cpp)、[BoardInfo.cpp](../src/core/board/BoardInfo.cpp)、[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)、[main_mac.cpp](../src/main_mac.cpp)。
-
-- `sysctlbyname`：`kern.osproductversion`、`kern.osrelease`、`hw.model`、`machdep.cpu.vendor`、`machdep.cpu.brand_string`、`hw.machine`、`hw.hypervisor`、`hw.memsize`。
-- IOKit：`IOServiceGetMatchingService`、`IORegistryEntryCreateCFProperty("model")`，读取主板或整机型号。
-- `kern.boottime`：读取启动时间并计算运行时长。
-
-### 2. CPU 占用、核心数与频率
-
-调用位置：[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)、[ModuleCoordinator_cpu.cpp](../src/core/coordinator/ModuleCoordinator_cpu.cpp)。
-
-- Mach：`mach_host_self`、`host_statistics`（`HOST_CPU_LOAD_INFO`）、`host_processor_info`（`PROCESSOR_CPU_LOAD_INFO`），读取 CPU 及逐核负载。
-- `sysctlbyname`：`hw.physicalcpu`、`hw.logicalcpu`、`hw.performancecores`、`hw.perflevel0.logicalcpu`、`hw.perflevel1.logicalcpu`、`hw.cpufrequency`、`hw.cpufrequency_min`、`hw.cpufrequency_max`。
-
-### 3. 内存与 Swap
-
-调用位置：[MemoryInfo.cpp](../src/core/memory/MemoryInfo.cpp)、[ModuleCoordinator_cpu.cpp](../src/core/coordinator/ModuleCoordinator_cpu.cpp)。
-
-- `host_statistics64`（`HOST_VM_INFO64` / `vm_statistics64`）：物理内存、可用内存、压缩内存。
-- `sysctlbyname("hw.memsize")`、`sysctlbyname("vm.swapusage")`：物理内存总量与 Swap。
-
-### 4. 温度
-
-调用位置：[TemperatureWrapper.cpp](../src/core/temperature/TemperatureWrapper.cpp)、[tcmt_sensor_helper.c](../src/helper/tcmt_sensor_helper.c)。
-
-- AppleSMC：`IOServiceMatching("AppleSMC")`、`IOServiceOpen`、`IOConnectCallStructMethod` 选择子 5，按 SMC 键读取温度。键覆盖 CPU、GPU、内存、电池、主板、SSD 和环境传感器；实际可读键因机型而异。
-- IOKit HID：`IOHIDEventService`、`IORegistryEntryCreateCFProperty("Temperature")`，作为部分温度读数的补充来源。
-- `powermetrics` 子进程：使用 `--samplers thermal -i N -n 1` 获取补充温度；由后台线程缓存，读取通常需要提升权限。
-- 特权 helper 提供 AppleSMC 读取路径。
-
-### 5. 风扇
-
-调用位置：[FanSpeed.mm](../src/core/fan/FanSpeed.mm)。
-
-- Intel Mac：AppleSMC `IOServiceMatching`、`IOServiceOpen`、`IOConnectCallStructMethod`，读取 `FNum` 和 `F{n}Ac`。
-- 无风扇的 MacBook Air 机型本身没有可观测风扇转速；这是具体机型的硬件限制，不能据此推断所有 MacBook Air 或 Apple silicon Mac 都无风扇。当前代码只在 Intel Mac 上尝试 AppleSMC 转速读取；Apple silicon 的其他有风扇机型尚无 RPM 读取实现，返回空列表。不能将 IOReport 功耗/频率读取当作风扇数据来源。
-
-### 6. 功耗与频率
-
-调用位置：[PowerMonitor_mac.mm](../src/core/power/PowerMonitor_mac.mm)、[TemperatureWrapper.cpp](../src/core/temperature/TemperatureWrapper.cpp)。
-
-- Apple Silicon 功耗和频率优先使用私有 IOReport 框架：运行时 `dlopen("/usr/lib/libIOReport.dylib")` / `dlsym` 加载 `IOReportCopyChannelsInGroup`、`IOReportCreateSubscription`、`IOReportCreateSamples`、`IOReportCreateSamplesDelta` 等函数，读取 `"Energy Model"`、`"CPU Stats"`、`"GPU Stats"` 通道及状态驻留。
-- 通过 IOKit `pmgr` 属性读取 DVFS 频率表。较新 macOS 版本可能限制普通进程读取 IOReport 能耗数据；实现会回退到 `powermetrics`，macOS 27+ 的受限情形还可由 `tcmt-powerd` 提供数据。
-- CPU/GPU/ANE 功耗补充路径也会使用 `powermetrics`。
-- CPU 频率另读取 `hw.cpufrequency` 等 sysctl 项。
-
-### 7. GPU
-
-调用位置：[GpuInfo.cpp](../src/core/gpu/GpuInfo.cpp)。
-
-- IOKit 枚举 `IOAccelerator` 服务；没有结果时回退到 `IOGraphics`。
-- `IORegistryEntryCreateCFProperty` 读取 `"model"`、`"IOName"`、`"VRAM,mb"`、`"VRAM"` 和 `"PerformanceStatistics"` 中的 `"Device Utilization %"`。
-- `hw.machine`、`hw.memsize` 用于识别 Apple Silicon 和估算统一内存。
-- `DetectGpusViaMetal` 是历史函数名；当前枚举路径使用 IOKit，并未调用 Metal API。
-
-### 8. 磁盘与 SMART
-
-调用位置：[DiskInfo.cpp](../src/core/disk/DiskInfo.cpp)、[SmartReader_mac.mm](../src/core/disk/SmartReader_mac.mm)。
-
-- `statfs`、`getfsstat`、`readdir`：卷容量、挂载点及目录枚举。
-- IOKit：`IOServiceGetMatchingService`、`IORegistryEntryGetParentIterator`，定位物理磁盘并读取可用的 SMART 信息。
-
-### 9. 网络与 Wi-Fi
-
-调用位置：[NetworkAdapter.cpp](../src/core/network/NetworkAdapter.cpp)、[WiFiInfo.mm](../src/core/wifi/WiFiInfo.mm)。
-
-- `getifaddrs`、`sysctl`：网络接口、地址、路由及统计信息。
-- CoreWLAN：`CWWiFiClient`、`CWInterface`、`CWChannel`、`CWSecurity`，读取 SSID、BSSID、RSSI、噪声、信道和速率。
-- CoreLocation：`CLLocationManager`，处理读取 Wi-Fi 名称所需的位置授权。
-- 获取 SSID 需要从 `.app` 包内启动；直接运行裸二进制可能拿不到 SSID。
-
-### 10. 蓝牙
-
-调用位置：[BluetoothInfo.mm](../src/core/bluetooth/BluetoothInfo.mm)。
-
-- `IOBluetoothHostController`：蓝牙控制器状态。
-- `IOBluetoothDevice` / `pairedDevices`：已配对设备及其连接状态。
-- 周期采集不调用 `IOBluetoothDeviceInquiry`，不会主动扫描附近设备。
-
-### 11. 电池与电源
-
-调用位置：[PowerInfo.cpp](../src/core/power/PowerInfo.cpp)、[BatteryHealth.mm](../src/core/battery/BatteryHealth.mm)。
-
-- IOPowerSources：`IOPSCopyPowerSourcesInfo`、`IOPSCopyPowerSourcesList`、`IOPSGetPowerSourceDescription`，读取电源来源、电量和充电状态。
-- IOKit `AppleSmartBattery`：`IOServiceMatching`、`IOServiceGetMatchingService`、`IORegistryEntryCreateCFProperties`，读取循环次数、容量、健康度、电压、电流、温度和适配器信息。
-
-### 12. 显示
-
-调用位置：[DisplayInfo.mm](../src/core/display/DisplayInfo.mm)。
-
-- AppKit `NSScreen`：显示器和分辨率信息。
-- CoreGraphics：`CGDisplayCopyDisplayMode`、`CGDisplayModeGetRefreshRate`、`CGDisplayModeRelease`、`CGDisplayIsBuiltin`，读取刷新率和内建显示器状态。
-
-### 13. USB
-
-调用位置：[UsbInfo.cpp](../src/core/usb/UsbInfo.cpp)。
-
-- IOKit 枚举 `IOUSBHostDevice`，必要时回退到 `IOUSBDevice`。
-- `IOServiceGetMatchingServices`、`IORegistryEntryCreateCFProperties`：读取产品名、厂商、序列号、`idVendor`、`idProduct`、`bcdUSB`、最大功率和供电属性。
-
-### 14. 进程
-
-调用位置：[ProcessTop.mm](../src/core/process/ProcessTop.mm)。
-
-- libproc：`proc_listallpids` 枚举进程；`proc_pidinfo` 使用 `PROC_PIDTASKINFO` 读取逐进程 CPU 时间和内存，使用 `PROC_PIDTBSDINFO` 读取进程信息。
-
-### 15. 系统事件与热状态
-
-调用位置：[SystemEventMonitor.cpp](../src/core/notifications/SystemEventMonitor.cpp)、[DeviceChangeNotifier.h](../src/core/notifications/DeviceChangeNotifier.h)。
-
-- IOPowerSources：`IOPSNotificationCreateRunLoopSource` 和 `IOPSKeys`，监听电源/电池变化。
-- DiskArbitration：`DASessionCreate`、`DARegisterDiskAppearedCallback`、`DARegisterDiskDisappearedCallback`、`DASessionScheduleWithRunLoop`，监听磁盘挂载变化。
-- IOKit：`IONotificationPortCreate`、`IOServiceAddMatchingNotification`，监听 USB/蓝牙设备变化；`IORegistryEntryFromPath("IODeviceTree:/")` 用于系统事件相关读取。
-- `NSProcessInfo.thermalState`：读取系统热压力等级。
-
-## Windows
-
-### 1. WMI 与 COM
-
-调用位置：[WMIManager.cpp](../src/core/Utils/WMIManager.cpp) 及 CPU、内存、GPU、磁盘、网络、电源、主板采集器。
-
-- COM：`CoInitializeEx`、`CoCreateInstance`、`CoSetProxyBlanket`、`CoUninitialize`、`VariantInit`。
-- WMI 对象：`IWbemLocator` → `IWbemServices` → `IWbemClassObject`。
-- 使用的类包括 `Win32_Processor`、`Win32_PhysicalMemory`、`Win32_VideoController`、`Win32_NetworkAdapter`、`Win32_DiskDrive`、`Win32_DiskPartition`、`Win32_DiskDriveToDiskPartition`、`Win32_LogicalDiskToPartition`、`Win32_Battery`、`Win32_BaseBoard`、`Win32_BIOS`、`Win32_ComputerSystemProduct` 和 `Win32_SystemEnclosure`。
-- `MemoryInfo.cpp` 等路径会独立创建 COM/WMI 会话，不是所有查询都经 `WMIManager`。
-
-### 2. PDH
-
-调用位置：[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)。
-
-- `PdhOpenQuery`、`PdhAddEnglishCounter`、`PdhCollectQueryData`、`PdhGetFormattedCounterValue`、`PdhCloseQuery`。
-- 计数器：`\Processor(_Total)\% Processor Time`、`\Processor Information(0,0)\% Processor Performance`，以及首个 E-core 对应的 `Processor Information` 计数器。
-- 用途：CPU 占用及基于性能计数器推算的实时频率。
-
-### 3. Win32、注册表与进程
-
-调用位置：[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)、[MemoryInfo.cpp](../src/core/memory/MemoryInfo.cpp)、[ProcessMonitor.cpp](../src/core/process/ProcessMonitor.cpp)、[DiskInfo.cpp](../src/core/disk/DiskInfo.cpp)、[OSInfo.cpp](../src/core/os/OSInfo.cpp)、[TimeUtils.cpp](../src/core/Utils/TimeUtils.cpp)。
-
-- 内存：`GlobalMemoryStatusEx`。
-- CPU：`GetSystemInfo`、`GetLogicalProcessorInformationEx`。
-- 进程：运行时从 `ntdll.dll` 加载 `NtQuerySystemInformation(SystemProcessInformation)`，枚举进程并读取 CPU 时间、工作集、线程等；`OpenProcess`、`OpenProcessToken`、`GetTokenInformation`、`LookupAccountSidW` 用于补充进程用户信息。当前实现不再用 Toolhelp32 枚举进程。
-- 磁盘：`GetDriveTypeW`、`GetVolumeInformation`、`GetDiskFreeSpaceEx`；SMART/NVMe 使用 `CreateFileW("\\\\.\\PhysicalDriveN")` 和 `DeviceIoControl`。
-- 系统版本/注册表：从 `ntdll.dll` 动态加载 `RtlGetVersion`；`RegOpenKeyEx`、`RegQueryValueEx` 读取处理器信息。
-- 运行时长：`GetTickCount64`。
-
-### 4. 网络与 Wi-Fi
-
-调用位置：[NetworkAdapter.cpp](../src/core/network/NetworkAdapter.cpp)、[WiFiInfo_wlan.c](../src/core/wifi/WiFiInfo_wlan.c)。
-
-- IP Helper：`GetAdaptersAddresses`、`GetIfTable2`。
-- WLAN API：`WlanOpenHandle`、`WlanEnumInterfaces`、`WlanQueryInterface`、`WlanCloseHandle`、`WlanFreeMemory`。
-
-### 5. 蓝牙与设备枚举
-
-调用位置：[BluetoothInfo.cpp](../src/core/bluetooth/BluetoothInfo.cpp)、[UsbInfo.cpp](../src/core/usb/UsbInfo.cpp)、[DeviceChangeNotifier.h](../src/core/notifications/DeviceChangeNotifier.h)。
-
-- Bluetooth API：`BluetoothFindFirstRadio` / `BluetoothFindNextRadio`、`BluetoothGetRadioInfo`、`BluetoothFindFirstDevice` / `BluetoothFindNextDevice`，以及相应的关闭函数。周期采集枚举已连接设备，不主动执行附近设备扫描。
-- SetupAPI：`SetupDiGetClassDevs`、`SetupDiEnumDeviceInfo`、`SetupDiGetDeviceInstanceId`、`SetupDiGetDeviceRegistryProperty`、`SetupDiOpenDevRegKey`、`SetupDiDestroyDeviceInfoList`。
-- CfgMgr32：`CM_Get*` 设备信息接口；`CM_Register_Notification` 动态加载以监听 USB/蓝牙设备变化，旧系统回退到轮询。
-
-### 6. 电源、电池与 CPU 功耗
-
-调用位置：[PowerInfo.cpp](../src/core/power/PowerInfo.cpp)、[CpuPowerReader.cpp](../src/core/cpu/CpuPowerReader.cpp)。
-
-- `GetSystemPowerStatus`：AC/电池状态。
-- Power API：`PowerGetActiveScheme`、`PowerReadFriendlyName`：当前电源计划。
-- WMI `Win32_Battery`：电池基础属性。
-- 电池设备接口：SetupAPI 枚举电池设备，`CreateFile` 后调用 `DeviceIoControl` 的 `IOCTL_BATTERY_QUERY_TAG`、`IOCTL_BATTERY_QUERY_INFORMATION`、`IOCTL_BATTERY_QUERY_STATUS`，补充设备提供的容量、电压和循环次数。
-- Intel CPU package 功耗：PawnIO 加载 `INTEL_MSR` 模块，读取 RAPL 能量单位 MSR `0x606` 和 package energy MSR `0x611`，根据计数差计算功率。
-
-### 7. 温度
-
-调用位置：[TemperatureWrapper.cpp](../src/core/temperature/TemperatureWrapper.cpp)、[AcpiThermalZoneReader.cpp](../src/core/temperature/AcpiThermalZoneReader.cpp)。
-
-- PawnIO 传感器路径读取 Intel MSR、AMD SMU、DDR5 SPD Hub/LM75、NCT6798D 等支持的传感器。
-- WMI `ROOT\\WMI` 类 `MSAcpi_ThermalZoneTemperature`：读取 ACPI 热区温度；结果缓存 30 秒，部分机器/权限下查询可能不可用。
-
-### 8. GPU
-
-调用位置：[GpuInfo.cpp](../src/core/gpu/GpuInfo.cpp)。
-
-- NVML：运行时加载 `nvml.dll`，使用 `nvmlInit`、`nvmlShutdown`、`nvmlDeviceGetCount`、`nvmlDeviceGetHandleByIndex_v2`、`nvmlDeviceGetMemoryInfo`、`nvmlDeviceGetUtilizationRates`、`nvmlDeviceGetTemperature`、`nvmlDeviceGetFanSpeed` / `nvmlDeviceGetFanSpeed_v2`、`nvmlDeviceGetClockInfo`、`nvmlDeviceGetCudaComputeCapability`、`nvmlDeviceGetPowerUsage` 和 `nvmlDeviceGetEnforcedPowerLimit`。
-- NVAPI：运行时加载 `nvapi64.dll`，经 `nvapi_QueryInterface` 查询 `NVAPI_Initialize`、`NVAPI_EnumPhysicalGPUs`、`NVAPI_GPU_GetCoolerSettings`、`NVAPI_GPU_ClientFanCoolersGetStatus`。
-- DXGI：`CreateDXGIFactory`、`IDXGIFactory`、`IDXGIAdapter`，枚举图形适配器。
-
-### 9. 系统事件通知
-
-调用位置：[SystemEventMonitor.cpp](../src/core/notifications/SystemEventMonitor.cpp)、[DeviceChangeNotifier.h](../src/core/notifications/DeviceChangeNotifier.h)。
-
-- `RegisterPowerSettingNotification` + AC/DC 电源来源 GUID：监听电源切换。
-- `RegisterDeviceNotificationW` + 卷设备接口 GUID、`WM_DEVICECHANGE`：监听卷变化。
-- `CM_Register_Notification`：监听 USB、USB Hub、蓝牙设备接口变化。
-
-### 10. ETW
-
-调用位置：[EtwMonitor.cpp](../src/core/etw/EtwMonitor.cpp)。
-
-- 会话与事件读取：`StartTraceW`、`EnableTraceEx2`、`OpenTraceW`、`ProcessTrace`、`ControlTraceW`、`CloseTrace`。
-- 订阅提供程序：Kernel-Power、TCPIP、WLAN-AutoConfig、BTHPORT、USB-UCX、Kernel-Processor-Power。
-- 事件用于电源、网络、Wi-Fi、蓝牙、USB 和处理器/电源状态变化通知。
-
-### 11. PawnIO 内核驱动
-
-调用位置：[PawnIOWrapper.cpp](../src/core/memory/PawnIOWrapper.cpp) 及下列读取器。
-
-- `CreateFileW("\\\\.\\GLOBALROOT\\Device\\PawnIO")`、`DeviceIoControl`：向 PawnIO 驱动发送请求并执行已签名模块。
-- 使用方包括 `CpuTempReader`（Intel MSR）、`RyzenSmuReader`、`CpuPowerReader`（Intel RAPL）、`MemoryTempReader`（SMBus/DDR5 SPD Hub）、`BoardTempReader`（NCT6798D/LpcIO）、`IntelMchbarReader` 和 `IntelOobmsmReader`。
-- PawnIO 是可选能力；驱动或模块不可用时，对应读数可能为空。
-
-## Linux
-
-Linux 采集代码位于各模块的 `TCMT_LINUX` 分支，公共 sysfs/procfs 辅助函数位于 [Sysfs.h](../src/core/Utils/Sysfs.h)。是否有数据取决于内核驱动、设备暴露的节点及访问权限。
-
-### 1. 系统、CPU 与内存
-
-调用位置：[OSInfo.cpp](../src/core/os/OSInfo.cpp)、[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)、[MemoryInfo.cpp](../src/core/memory/MemoryInfo.cpp)。
-
-- `/etc/os-release`、`/proc` 和 `/sys`：系统版本、处理器信息、运行时长和设备属性；CPU 负载读取 `/proc/stat`，CPU 型号/拓扑读取 `/proc/cpuinfo`。
-- `/sys/devices/system/cpu/cpu*/cpufreq`：可用的 CPU 频率与调速器信息。
-- `/proc/meminfo`、`/proc/swaps`：物理内存与 Swap。
-- DMI 属性通过 `/sys/devices/virtual/dmi/id` 等节点读取；部分属性需要额外权限。
-
-### 2. 温度、风扇与功耗
-
-调用位置：[TemperatureWrapper.cpp](../src/core/temperature/TemperatureWrapper.cpp)、[CpuInfo.cpp](../src/core/cpu/CpuInfo.cpp)、[PowerInfo.cpp](../src/core/power/PowerInfo.cpp)、[CpuPowerReader.cpp](../src/core/cpu/CpuPowerReader.cpp)。
-
-- 温度：`/sys/class/thermal/thermal_zone*`、`/sys/class/hwmon/hwmon*/temp*_input`。
-- 风扇：`/sys/class/hwmon/hwmon*/fan*_input`，并读取可用的 `fan*_label`。
-- CPU package 功耗：`/sys/class/powercap/intel-rapl*/energy_uj` 或 `amd-rapl*/energy_uj`；节点可能需要 root 权限，读取失败时功耗不可用。
-
-### 3. GPU
-
-调用位置：[GpuInfo.cpp](../src/core/gpu/GpuInfo.cpp)。
-
-- DRM/sysfs：`/sys/class/drm/card*`、`/sys` 下的设备属性，读取可用的显卡信息、利用率和显存数据。
-- hwmon：GPU 设备的 `temp*_input`、`power*_input`、`fan*_input`、`energy*_input` 等节点。
-- NVIDIA GPU 可运行时加载 `libnvidia-ml.so.1` 并使用 NVML；库或驱动不可用时跳过该路径。
-
-### 4. 磁盘与 SMART
-
-调用位置：[DiskInfo.cpp](../src/core/disk/DiskInfo.cpp)。
-
-- `/proc/diskstats`、`/sys/block`、挂载信息和 `statvfs`：磁盘吞吐、设备与挂载卷容量。
-- NVMe/SATA SMART 读取使用 Linux 设备接口/ioctl；权限不足时健康信息可能不可用。
-- 可用的磁盘温度也会从设备对应的 hwmon 节点读取。
-
-### 5. 网络与 Wi-Fi
-
-调用位置：[NetworkAdapter.cpp](../src/core/network/NetworkAdapter.cpp)、[WiFiInfo.cpp](../src/core/wifi/WiFiInfo.cpp)。
-
-- `getifaddrs`：网卡地址和接口状态；`/proc/net/dev`：收发字节计数。
-- `SIOCETHTOOL` + `ETHTOOL_GLINKSETTINGS`：链路速率；不支持时回退读取 `/sys/class/net/<接口>/speed`。
-- Wi-Fi：在 `/sys/class/net` 查找无线接口，使用 ioctl `SIOCGIFFLAGS` 读取接口状态，并调用 `iw dev <接口> link` 解析连接信息。需要系统安装并允许执行 `iw`。
-
-### 6. 蓝牙与 USB
-
-调用位置：[BluetoothInfo.cpp](../src/core/bluetooth/BluetoothInfo.cpp)、[UsbInfo.cpp](../src/core/usb/UsbInfo.cpp)。
-
-- 蓝牙：读取 `/sys/class/bluetooth/hci*` 下的适配器地址和名称；缺少 sysfs 名称时尝试 `hcitool dev`。当前 Linux 实现不枚举已连接蓝牙设备。
-- USB：枚举 `/sys/bus/usb/devices/` 并读取设备属性。
-
-### 7. 电池与电源
-
-调用位置：[PowerInfo.cpp](../src/core/power/PowerInfo.cpp)。
-
-- `/sys/class/power_supply/*`：电池状态、电量、容量、电压、电流、温度及 AC 在线状态。
-- `/sys/class/powercap` 下 Intel/AMD RAPL `energy_uj`：CPU package 功耗；节点权限不足或硬件不支持时无读数。
-
-### 8. 进程
-
-调用位置：[ProcessMonitor.cpp](../src/core/process/ProcessMonitor.cpp)。
-
-- `/proc/<pid>/stat`、`statm`、`status`：进程名称、CPU 时间、内存和用户信息。
-
-### 9. 显示与其他未实现项
-
-- 当前没有 Linux 显示器信息采集实现；[DisplayInfo.mm](../src/core/display/DisplayInfo.mm) 是 macOS 实现。
-- 各 Linux 模块可能因驱动和硬件差异只提供部分数据；具体支持范围另见 [linux-support-scope.md](./linux-support-scope.md)。
+# TCMT-M System and Hardware API Reference
+
+> **Source review date:** 2026-12-10  
+> **Project version:** 0.0.80 (ALPHA)
+
+## Scope and Conventions
+
+- This document describes operating-system and hardware interfaces used by the collectors under `src/core`. It is not an exhaustive list of every API exposed by TCMT.
+- Coverage includes CPU, memory, temperature, fan, power, GPU, storage, network, Wi-Fi, Bluetooth, battery, display, USB, and process information.
+- TCMT's internal IPC, MCP, and server telemetry interfaces are outside the scope of this document.
+- API availability depends on the platform, hardware, drivers, permissions, operating-system version, and optional dependencies. Some values may be unavailable even when the corresponding collector is implemented.
+- Source-level implementation, build-system integration, runtime availability, and hardware verification are separate concerns. The presence of implementation code does not by itself establish that a feature is integrated into every platform build or verified on physical hardware.
+- Windows and macOS are the primary development targets. Linux has platform-specific collector implementations, but its development and physical-device verification priority is low.
+- This document reflects the source tree at the review date. Update it when collector implementations or platform build configurations change.
+
+---
+
+# macOS
+
+## 1. System Identification and Hardware Model
+
+**Source files:** `OSInfo.cpp`, `BoardInfo.cpp`, `CpuInfo.cpp`, `main_mac.cpp`
+
+- `sysctlbyname`:
+  - `kern.osproductversion`
+  - `kern.osrelease`
+  - `hw.model`
+  - `machdep.cpu.vendor`
+  - `machdep.cpu.brand_string`
+  - `hw.machine`
+  - `hw.hypervisor`
+  - `hw.memsize`
+- IOKit:
+  - `IOServiceGetMatchingService`
+  - `IORegistryEntryCreateCFProperty("model")`
+  - Used to retrieve available motherboard or system model information.
+- `kern.boottime` is used to obtain the system boot time and calculate uptime.
+
+## 2. CPU Utilization, Core Count, and Frequency
+
+**Source files:** `CpuInfo.cpp`, `ModuleCoordinator_cpu.cpp`
+
+- Mach interfaces:
+  - `mach_host_self`
+  - `host_statistics` with `HOST_CPU_LOAD_INFO`
+  - `host_processor_info` with `PROCESSOR_CPU_LOAD_INFO`
+  - Used to retrieve aggregate and per-core CPU utilization.
+- `sysctlbyname`:
+  - `hw.physicalcpu`
+  - `hw.logicalcpu`
+  - `hw.performancecores`
+  - `hw.perflevel0.logicalcpu`
+  - `hw.perflevel1.logicalcpu`
+  - `hw.cpufrequency`
+  - `hw.cpufrequency_min`
+  - `hw.cpufrequency_max`
+
+Availability of individual frequency and performance-level properties depends on the processor and macOS version.
+
+## 3. Memory and Swap
+
+**Source files:** `MemoryInfo.cpp`, `ModuleCoordinator_cpu.cpp`
+
+- `host_statistics64` with `HOST_VM_INFO64` / `vm_statistics64`:
+  - Physical memory statistics.
+  - Available memory information.
+  - Compressed memory.
+- `sysctlbyname("hw.memsize")` retrieves physical memory capacity.
+- `sysctlbyname("vm.swapusage")` retrieves swap usage information.
+
+## 4. Temperature
+
+**Source files:** `TemperatureWrapper.cpp`, `tcmt_sensor_helper.c`
+
+- AppleSMC:
+  - `IOServiceMatching("AppleSMC")`
+  - `IOServiceOpen`
+  - `IOConnectCallStructMethod`, selector 5
+  - Reads temperature values through SMC keys.
+  - Available keys may cover CPU, GPU, memory, battery, motherboard, SSD, and ambient sensors. Actual sensor availability varies by model.
+- IOKit HID:
+  - `IOHIDEventService`
+  - `IORegistryEntryCreateCFProperty("Temperature")`
+  - Provides an additional source for some temperature readings.
+- `powermetrics`:
+  - Invoked with `--samplers thermal -i N -n 1`.
+  - Used as an additional temperature source.
+  - Results are cached by a background thread.
+  - Access may require elevated privileges.
+- A privileged helper provides an additional AppleSMC access path.
+
+## 5. Fan Speed
+
+**Source file:** `FanSpeed.mm`
+
+- Intel Mac:
+  - Uses AppleSMC through `IOServiceMatching`, `IOServiceOpen`, and `IOConnectCallStructMethod`.
+  - Reads `FNum` and `F{n}Ac` to obtain fan count and fan speed.
+- Apple silicon:
+  - The current implementation does not provide a general fan RPM-reading path for Apple silicon systems.
+  - A missing fan reading must not be interpreted as proof that the device has no physical fan.
+- Fan availability is hardware-dependent. Some MacBook Air models are fanless, while other Mac models have active cooling.
+
+## 6. Power Consumption and Frequency
+
+**Source files:** `PowerMonitor_mac.mm`, `TemperatureWrapper.cpp`
+
+- Apple silicon power and frequency monitoring primarily uses the private IOReport framework.
+- The implementation dynamically loads `/usr/lib/libIOReport.dylib` using `dlopen` and `dlsym`.
+- Dynamically resolved functions include:
+  - `IOReportCopyChannelsInGroup`
+  - `IOReportCreateSubscription`
+  - `IOReportCreateSamples`
+  - `IOReportCreateSamplesDelta`
+- Relevant channel groups include:
+  - `Energy Model`
+  - `CPU Stats`
+  - `GPU Stats`
+- The implementation also reads state residency information.
+- IOKit `pmgr` properties are used to obtain available DVFS frequency tables.
+- macOS versions and system configurations may restrict access to IOReport energy data. The implementation can fall back to `powermetrics`.
+- For restricted cases on macOS 27 and later, `tcmt-powerd` can provide an additional data path.
+- `powermetrics` is also used as a supplementary source for CPU, GPU, and ANE power information.
+- CPU frequency information can additionally be obtained through sysctl properties such as `hw.cpufrequency`.
+
+These interfaces are dependent on system version, hardware, and privilege requirements. They should not be interpreted as guaranteed access to every power metric on every Mac.
+
+## 7. GPU
+
+**Source file:** `GpuInfo.cpp`
+
+- IOKit enumerates `IOAccelerator` services.
+- If no suitable result is found, enumeration falls back to `IOGraphics`.
+- `IORegistryEntryCreateCFProperty` reads available properties, including:
+  - `model`
+  - `IOName`
+  - `VRAM,mb`
+  - `VRAM`
+  - `PerformanceStatistics`, including `Device Utilization %` where available.
+- `hw.machine` and `hw.memsize` are used to identify Apple silicon systems and estimate unified memory capacity.
+- `DetectGpusViaMetal` is a historical function name. The current enumeration path uses IOKit and does not call the Metal API.
+
+## 8. Storage and SMART
+
+**Source files:** `DiskInfo.cpp`, `SmartReader_mac.mm`
+
+- `statfs`, `getfsstat`, and `readdir`:
+  - Volume capacity.
+  - Mounted filesystem information.
+  - Directory enumeration.
+- IOKit:
+  - `IOServiceGetMatchingService`
+  - `IORegistryEntryGetParentIterator`
+  - Used to locate physical storage devices and retrieve available SMART information.
+
+SMART availability depends on the storage device, controller, and connection type.
+
+## 9. Network and Wi-Fi
+
+**Source files:** `NetworkAdapter.cpp`, `WiFiInfo.mm`
+
+- `getifaddrs` and `sysctl`:
+  - Network interfaces.
+  - Interface addresses.
+  - Routing and network statistics.
+- CoreWLAN:
+  - `CWWiFiClient`
+  - `CWInterface`
+  - `CWChannel`
+  - `CWSecurity`
+  - Used to retrieve SSID, BSSID, RSSI, noise, channel, and connection rate where available.
+- CoreLocation:
+  - `CLLocationManager`
+  - Handles location authorization required by macOS for access to certain Wi-Fi information.
+- SSID retrieval requires launching the application from its `.app` bundle. Running the executable directly may not provide the required application context or permissions.
+
+## 10. Bluetooth
+
+**Source file:** `BluetoothInfo.mm`
+
+- `IOBluetoothHostController` retrieves Bluetooth controller state.
+- `IOBluetoothDevice` and `pairedDevices` provide information about paired devices and their connection states.
+- Periodic collection does not call `IOBluetoothDeviceInquiry` and does not actively scan for nearby devices.
+
+## 11. Battery and Power Supply
+
+**Source files:** `PowerInfo.cpp`, `BatteryHealth.mm`
+
+- IOPowerSources:
+  - `IOPSCopyPowerSourcesInfo`
+  - `IOPSCopyPowerSourcesList`
+  - `IOPSGetPowerSourceDescription`
+  - Retrieves power source information, battery level, and charging state.
+- IOKit `AppleSmartBattery`:
+  - `IOServiceMatching`
+  - `IOServiceGetMatchingService`
+  - `IORegistryEntryCreateCFProperties`
+  - Retrieves available cycle count, capacity, health, voltage, current, temperature, and adapter information.
+
+## 12. Display
+
+**Source file:** `DisplayInfo.mm`
+
+- AppKit `NSScreen` provides display and resolution information.
+- CoreGraphics:
+  - `CGDisplayCopyDisplayMode`
+  - `CGDisplayModeGetRefreshRate`
+  - `CGDisplayModeRelease`
+  - `CGDisplayIsBuiltin`
+  - Retrieves refresh rate and built-in display status.
+
+## 13. USB
+
+**Source file:** `UsbInfo.cpp`
+
+- IOKit enumerates `IOUSBHostDevice`, with a fallback to `IOUSBDevice` where necessary.
+- `IOServiceGetMatchingServices` and `IORegistryEntryCreateCFProperties` retrieve available device properties, including:
+  - Product name.
+  - Manufacturer.
+  - Serial number.
+  - `idVendor`.
+  - `idProduct`.
+  - `bcdUSB`.
+  - Maximum power and power-related properties.
+
+## 14. Processes
+
+**Source file:** `ProcessTop.mm`
+
+- libproc:
+  - `proc_listallpids` enumerates processes.
+  - `proc_pidinfo` with `PROC_PIDTASKINFO` retrieves per-process CPU time and memory information.
+  - `proc_pidinfo` with `PROC_PIDTBSDINFO` retrieves additional process information.
+
+## 15. System Events and Thermal State
+
+**Source files:** `SystemEventMonitor.cpp`, `DeviceChangeNotifier.h`
+
+- IOPowerSources:
+  - `IOPSNotificationCreateRunLoopSource`
+  - `IOPSKeys`
+  - Monitors power and battery changes.
+- DiskArbitration:
+  - `DASessionCreate`
+  - `DARegisterDiskAppearedCallback`
+  - `DARegisterDiskDisappearedCallback`
+  - `DASessionScheduleWithRunLoop`
+  - Monitors disk appearance and disappearance.
+- IOKit:
+  - `IONotificationPortCreate`
+  - `IOServiceAddMatchingNotification`
+  - Monitors USB and Bluetooth device changes.
+  - `IORegistryEntryFromPath("IODeviceTree:/")` is used for related system-event information.
+- `NSProcessInfo.thermalState` retrieves the system thermal pressure state.
+
+---
+
+# Windows
+
+## 1. WMI and COM
+
+**Source files:** `WMIManager.cpp` and the CPU, memory, GPU, storage, network, power, and motherboard collectors.
+
+- COM interfaces:
+  - `CoInitializeEx`
+  - `CoCreateInstance`
+  - `CoSetProxyBlanket`
+  - `CoUninitialize`
+  - `VariantInit`
+- WMI object chain:
+  - `IWbemLocator`
+  - `IWbemServices`
+  - `IWbemClassObject`
+- WMI classes used by the collectors include:
+  - `Win32_Processor`
+  - `Win32_PhysicalMemory`
+  - `Win32_VideoController`
+  - `Win32_NetworkAdapter`
+  - `Win32_DiskDrive`
+  - `Win32_DiskPartition`
+  - `Win32_DiskDriveToDiskPartition`
+  - `Win32_LogicalDiskToPartition`
+  - `Win32_Battery`
+  - `Win32_BaseBoard`
+  - `Win32_BIOS`
+  - `Win32_ComputerSystemProduct`
+  - `Win32_SystemEnclosure`
+- Some collectors, including `MemoryInfo.cpp`, create their own COM/WMI sessions instead of routing every query through `WMIManager`.
+
+## 2. Performance Data Helper (PDH)
+
+**Source file:** `CpuInfo.cpp`
+
+- `PdhOpenQuery`
+- `PdhAddEnglishCounter`
+- `PdhCollectQueryData`
+- `PdhGetFormattedCounterValue`
+- `PdhCloseQuery`
+- Counters include:
+  - `\Processor(_Total)\% Processor Time`
+  - `\Processor Information(0,0)\% Processor Performance`
+  - A `Processor Information` counter associated with the first E-core, where available.
+- Used for CPU utilization and real-time frequency estimation based on performance counters.
+
+## 3. Win32, Registry, and Process Information
+
+**Source files:** `CpuInfo.cpp`, `MemoryInfo.cpp`, `ProcessMonitor.cpp`, `DiskInfo.cpp`, `OSInfo.cpp`, `TimeUtils.cpp`
+
+- Memory:
+  - `GlobalMemoryStatusEx`
+- CPU:
+  - `GetSystemInfo`
+  - `GetLogicalProcessorInformationEx`
+- Processes:
+  - Dynamically loads `NtQuerySystemInformation` from `ntdll.dll`.
+  - Uses `SystemProcessInformation` to enumerate processes and retrieve CPU time, working set, thread information, and related data.
+  - `OpenProcess`, `OpenProcessToken`, `GetTokenInformation`, and `LookupAccountSidW` provide additional process user information.
+  - The current implementation no longer uses Toolhelp32 for process enumeration.
+- Storage:
+  - `GetDriveTypeW`
+  - `GetVolumeInformation`
+  - `GetDiskFreeSpaceEx`
+  - SMART/NVMe access uses `CreateFileW("\\\\.\\PhysicalDriveN")` and `DeviceIoControl`.
+- Operating system and registry:
+  - Dynamically loads `RtlGetVersion` from `ntdll.dll`.
+  - `RegOpenKeyEx` and `RegQueryValueEx` retrieve processor information.
+- Uptime:
+  - `GetTickCount64`
+
+## 4. Network and Wi-Fi
+
+**Source files:** `NetworkAdapter.cpp`, `WiFiInfo_wlan.c`
+
+- IP Helper:
+  - `GetAdaptersAddresses`
+  - `GetIfTable2`
+- WLAN API:
+  - `WlanOpenHandle`
+  - `WlanEnumInterfaces`
+  - `WlanQueryInterface`
+  - `WlanCloseHandle`
+  - `WlanFreeMemory`
+
+## 5. Bluetooth and Device Enumeration
+
+**Source files:** `BluetoothInfo.cpp`, `UsbInfo.cpp`, `DeviceChangeNotifier.h`
+
+- Bluetooth API:
+  - `BluetoothFindFirstRadio`
+  - `BluetoothFindNextRadio`
+  - `BluetoothGetRadioInfo`
+  - `BluetoothFindFirstDevice`
+  - `BluetoothFindNextDevice`
+  - Corresponding close functions.
+- Periodic collection enumerates connected devices and does not actively perform nearby-device discovery.
+- SetupAPI:
+  - `SetupDiGetClassDevs`
+  - `SetupDiEnumDeviceInfo`
+  - `SetupDiGetDeviceInstanceId`
+  - `SetupDiGetDeviceRegistryProperty`
+  - `SetupDiOpenDevRegKey`
+  - `SetupDiDestroyDeviceInfoList`
+- CfgMgr32:
+  - `CM_Get*` device-information interfaces.
+  - `CM_Register_Notification` is dynamically loaded to monitor USB and Bluetooth device changes.
+  - Polling is used as a fallback on older systems.
+
+## 6. Power, Battery, and CPU Package Power
+
+**Source files:** `PowerInfo.cpp`, `CpuPowerReader.cpp`
+
+- `GetSystemPowerStatus` retrieves AC and battery status.
+- Power API:
+  - `PowerGetActiveScheme`
+  - `PowerReadFriendlyName`
+  - Retrieves the active power plan.
+- WMI `Win32_Battery` provides basic battery properties.
+- Battery device interfaces:
+  - SetupAPI enumerates battery devices.
+  - `CreateFile` opens the device.
+  - `DeviceIoControl` sends:
+    - `IOCTL_BATTERY_QUERY_TAG`
+    - `IOCTL_BATTERY_QUERY_INFORMATION`
+    - `IOCTL_BATTERY_QUERY_STATUS`
+  - Provides additional device-reported capacity, voltage, and cycle-count information where available.
+- Intel CPU package power:
+  - PawnIO loads the `INTEL_MSR` module.
+  - Reads the RAPL energy-unit MSR `0x606` and package-energy MSR `0x611`.
+  - Power is calculated from the difference between energy-counter readings over time.
+
+## 7. Temperature
+
+**Source files:** `TemperatureWrapper.cpp`, `AcpiThermalZoneReader.cpp`
+
+- PawnIO-based sensor paths support available hardware interfaces, including:
+  - Intel MSR.
+  - AMD SMU.
+  - DDR5 SPD Hub / LM75.
+  - NCT6798D and related Super I/O sensors.
+- WMI `ROOT\\WMI` class `MSAcpi_ThermalZoneTemperature` retrieves ACPI thermal-zone readings.
+- ACPI thermal-zone results are cached for 30 seconds. Queries may be unavailable on some systems or under certain permission configurations.
+
+Actual sensor coverage depends on the motherboard, processor, memory modules, firmware, and available drivers.
+
+## 8. GPU
+
+**Source file:** `GpuInfo.cpp`
+
+- NVML:
+  - Dynamically loads `nvml.dll`.
+  - Uses functions including:
+    - `nvmlInit`
+    - `nvmlShutdown`
+    - `nvmlDeviceGetCount`
+    - `nvmlDeviceGetHandleByIndex_v2`
+    - `nvmlDeviceGetMemoryInfo`
+    - `nvmlDeviceGetUtilizationRates`
+    - `nvmlDeviceGetTemperature`
+    - `nvmlDeviceGetFanSpeed`
+    - `nvmlDeviceGetFanSpeed_v2`
+    - `nvmlDeviceGetClockInfo`
+    - `nvmlDeviceGetCudaComputeCapability`
+    - `nvmlDeviceGetPowerUsage`
+    - `nvmlDeviceGetEnforcedPowerLimit`
+- NVAPI:
+  - Dynamically loads `nvapi64.dll`.
+  - Uses `nvapi_QueryInterface` to resolve:
+    - `NVAPI_Initialize`
+    - `NVAPI_EnumPhysicalGPUs`
+    - `NVAPI_GPU_GetCoolerSettings`
+    - `NVAPI_GPU_ClientFanCoolersGetStatus`
+- DXGI:
+  - `CreateDXGIFactory`
+  - `IDXGIFactory`
+  - `IDXGIAdapter`
+  - Enumerates graphics adapters.
+
+NVML and NVAPI are optional runtime interfaces. Their availability depends on the installed GPU, driver, and supported API version.
+
+## 9. System Event Notifications
+
+**Source files:** `SystemEventMonitor.cpp`, `DeviceChangeNotifier.h`
+
+- `RegisterPowerSettingNotification` with AC/DC power-source GUIDs monitors power-source changes.
+- `RegisterDeviceNotificationW` with volume device-interface GUIDs and `WM_DEVICECHANGE` monitors volume changes.
+- `CM_Register_Notification` monitors USB, USB Hub, and Bluetooth device-interface changes.
+
+## 10. Event Tracing for Windows (ETW)
+
+**Source file:** `EtwMonitor.cpp`
+
+- Session and event-processing interfaces:
+  - `StartTraceW`
+  - `EnableTraceEx2`
+  - `OpenTraceW`
+  - `ProcessTrace`
+  - `ControlTraceW`
+  - `CloseTrace`
+- Subscribed providers include:
+  - Kernel-Power
+  - TCPIP
+  - WLAN-AutoConfig
+  - BTHPORT
+  - USB-UCX
+  - Kernel-Processor-Power
+- Events are used for power, network, Wi-Fi, Bluetooth, USB, and processor/power-state notifications.
+
+## 11. PawnIO Kernel Driver
+
+**Source files:** `PawnIOWrapper.cpp` and the associated hardware readers.
+
+- `CreateFileW("\\\\.\\GLOBALROOT\\Device\\PawnIO")` and `DeviceIoControl` communicate with the PawnIO driver and execute supported signed modules.
+- Consumers include:
+  - `CpuTempReader`: Intel MSR.
+  - `RyzenSmuReader`: AMD SMU.
+  - `CpuPowerReader`: Intel RAPL.
+  - `MemoryTempReader`: SMBus / DDR5 SPD Hub.
+  - `BoardTempReader`: NCT6798D / LpcIO.
+  - `IntelMchbarReader`.
+  - `IntelOobmsmReader`.
+- PawnIO is an optional capability. Corresponding readings may be unavailable when the driver or required module is missing or inaccessible.
+
+---
+
+# Linux
+
+Linux collectors are implemented in platform-specific `TCMT_LINUX` branches. Shared sysfs and procfs helper functions are provided by `Sysfs.h`.
+
+Linux is a low-priority development target, and physical-device verification is limited. The existence of a collector in the source tree should not be interpreted as a guarantee of successful builds, complete runtime coverage, or hardware validation on all distributions.
+
+Data availability depends on kernel drivers, exposed device nodes, system services, optional libraries, and access permissions.
+
+## 1. System, CPU, and Memory
+
+**Source files:** `OSInfo.cpp`, `CpuInfo.cpp`, `MemoryInfo.cpp`
+
+- `/etc/os-release`, `/proc`, and `/sys` provide operating-system version, processor information, uptime, and device properties.
+- `/proc/stat` provides CPU time counters used to calculate CPU utilization.
+- `/proc/cpuinfo` provides processor model and topology information.
+- `/sys/devices/system/cpu/cpu*/cpufreq` provides available CPU frequency and governor information.
+- `/proc/meminfo` and `/proc/swaps` provide physical-memory and swap information.
+- DMI properties are read from locations such as `/sys/devices/virtual/dmi/id`. Access to some properties may require additional permissions.
+
+## 2. Temperature, Fans, and Power
+
+**Source files:** `TemperatureWrapper.cpp`, `CpuInfo.cpp`, `PowerInfo.cpp`
+
+- Temperature:
+  - `/sys/class/thermal/thermal_zone*`
+  - `/sys/class/hwmon/hwmon*/temp*_input`
+- Fan speed:
+  - `/sys/class/hwmon/hwmon*/fan*_input`
+  - Available `fan*_label` properties are used to identify fan readings.
+- CPU package power:
+  - `/sys/class/powercap/intel-rapl*/energy_uj`
+  - `/sys/class/powercap/amd-rapl*/energy_uj`
+  - RAPL nodes may require elevated privileges. Power readings are unavailable when the required nodes cannot be accessed or the hardware does not expose them.
+
+## 3. GPU
+
+**Source file:** `GpuInfo.cpp`
+
+- DRM/sysfs:
+  - `/sys/class/drm/card*`
+  - Related device properties under `/sys`
+  - Used to retrieve available graphics-device information, utilization, and memory data.
+- hwmon:
+  - GPU-related `temp*_input`
+  - `power*_input`
+  - `fan*_input`
+  - `energy*_input`
+- NVIDIA GPUs may use NVML through runtime loading of `libnvidia-ml.so.1`.
+- The NVML path is skipped when the library or required driver interface is unavailable.
+
+The exact metrics exposed by DRM, hwmon, and NVML vary by GPU and driver.
+
+## 4. Storage and SMART
+
+**Source file:** `DiskInfo.cpp`
+
+- `/proc/diskstats`, `/sys/block`, mount information, and `statvfs` provide:
+  - Disk I/O statistics.
+  - Block-device information.
+  - Mounted-volume capacity.
+- SMART information for NVMe and SATA devices uses Linux device interfaces and ioctl operations.
+- Health information may be unavailable because of device, controller, or permission restrictions.
+- Available disk-temperature information may also be retrieved from the corresponding hwmon nodes.
+
+## 5. Network and Wi-Fi
+
+**Source files:** `NetworkAdapter.cpp`, `WiFiInfo_linux.cpp`
+
+- `getifaddrs` retrieves network-interface addresses and interface information.
+- `/proc/net/dev` provides network receive and transmit counters.
+- `SIOCETHTOOL` with `ETHTOOL_GLINKSETTINGS` retrieves link speed where supported.
+- If that interface is unavailable, the implementation falls back to `/sys/class/net/<interface>/speed`.
+- Wi-Fi information:
+  - The implementation identifies wireless interfaces under `/sys/class/net`.
+  - NetworkManager over D-Bus is the preferred source for connection information, including SSID, BSSID, frequency, and security properties.
+  - `/proc/net/wireless` provides signal-level information where available.
+  - When NetworkManager is unavailable, the implementation falls back to procfs-based information. Some fields may then be unavailable.
+- `libdbus-1` is optional. Without D-Bus support, the NetworkManager integration cannot be used.
+
+## 6. Bluetooth and USB
+
+**Source files:** `BluetoothInfo_linux.cpp`, `UsbInfo.cpp`
+
+- Bluetooth:
+  - BlueZ over the system D-Bus is the preferred source.
+  - `GetManagedObjects` retrieves available adapter and device properties, including adapter power state and device connection state.
+  - When BlueZ is unavailable, the implementation falls back to `/sys/class/bluetooth` for adapter information.
+  - The sysfs fallback cannot provide a complete Bluetooth device list.
+  - `libdbus-1` is optional. Without it, the BlueZ D-Bus path is unavailable.
+- USB:
+  - Enumerates `/sys/bus/usb/devices/`.
+  - Reads available device properties, including product name, vendor ID, and product ID.
+
+## 7. Battery and Power Supply
+
+**Source file:** `PowerInfo.cpp`
+
+- `/sys/class/power_supply/*` provides available:
+  - Battery state.
+  - Charge level and capacity.
+  - Voltage and current.
+  - Temperature.
+  - AC power-supply online state.
+- Intel and AMD RAPL `energy_uj` nodes under `/sys/class/powercap` provide CPU package energy readings.
+- Power readings may be unavailable when the required nodes are inaccessible or unsupported by the hardware.
+
+## 8. Processes
+
+**Source file:** `ProcessMonitor.cpp`
+
+- `/proc/<pid>/stat`, `/proc/<pid>/statm`, and `/proc/<pid>/status` provide process information, including:
+  - Process name.
+  - CPU time.
+  - Memory usage.
+  - User information.
+
+Access to some process details may be restricted by system permissions or security settings.
+
+## 9. Display and Other Limitations
+
+- There is currently no Linux display-monitor information collector corresponding to the macOS implementation.
+- `DisplayInfo.mm` is the macOS implementation.
+- Linux collectors may return partial data depending on kernel drivers, hardware, distribution configuration, and permissions.
+- For a broader overview of Linux implementation status and limitations, see [linux-support-scope.md](./linux-support-scope.md).
+
+---
+
+## Platform and Availability Notes
+
+The interfaces listed above describe implementation paths, not guaranteed metrics.
+
+When evaluating a particular metric, consider the following separately:
+
+1. **Source implementation:** Is the relevant collector implemented in the source tree?
+2. **Build integration:** Is the implementation included in the target for the platform being built?
+3. **Runtime prerequisites:** Does the system have the required hardware, driver, library, service, permission, or operating-system support?
+4. **Hardware verification:** Has the implementation been tested on a physical device with the relevant hardware?
+
+A collector may be present in source code while one or more of these conditions remain unmet. In such cases, the corresponding metric should be treated as conditionally available rather than universally supported.
