@@ -1,5 +1,7 @@
 # TCMT-M
 
+[简体中文](README.zh-CN.md)
+
 **Cross-platform Telemetry and Monitoring Toolkit**
 
 TCMT-M is a cross-platform system telemetry and hardware monitoring toolkit written in C++20. It provides system monitoring capabilities through a Terminal User Interface (TUI), structured JSON output, and a Model Context Protocol (MCP) interface.
