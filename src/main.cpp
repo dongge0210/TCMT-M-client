@@ -70,8 +70,10 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 #include "core/bluetooth/BluetoothInfo.h"
 #include "core/notifications/DeviceChangeNotifier.h"
 #include "core/MCP/MCPServer.h"
+#include "core/MCP/StandardTools.h"
 #include "core/IPC/IPCClient.h"
 #include "core/temperature/TemperatureWrapper.h"
+#include "core/power/PowerInfo.h"
 #include "core/cpu/CpuTempReader.h"
 #include "core/coordinator/ModuleCoordinator.h"
 #include "tui/TuiApp.h"
@@ -1372,72 +1374,11 @@ static int RunMcpMode() {
         Logger::Debug("MCP: IPC unavailable, using direct hardware reads");
     }
 
-    server.RegisterTool("get_cpu_status", "CPU usage, cores, frequency, temperature",
-    [&ipc, useIpc]() -> nlohmann::json {
-        nlohmann::json j;
-        if (useIpc) {
-            j["name"]    = ipc.ReadString("cpu/name").value_or("");
-            j["usage"]   = ipc.ReadFloat("cpu/usage").value_or(0.0);
-            j["cores"]["physical"]    = ipc.ReadInt32("cpu/cores/physical").value_or(0);
-            j["cores"]["performance"] = ipc.ReadInt32("cpu/cores/performance").value_or(0);
-            j["cores"]["efficiency"]  = ipc.ReadInt32("cpu/cores/efficiency").value_or(0);
-            j["frequencies"]["pCore"] = ipc.ReadFloat("cpu/freq/pCore").value_or(0.0);
-            j["frequencies"]["eCore"] = ipc.ReadFloat("cpu/freq/eCore").value_or(0.0);
-            j["temperature"] = ipc.ReadFloat("cpu/temperature").value_or(0.0);
-        } else {
-            CpuInfo cpu;
-            j["name"] = cpu.GetName();
-            j["usage"] = cpu.GetUsage();
-            j["cores"]["physical"] = cpu.GetLargeCores() + cpu.GetSmallCores();
-            j["temperature"] = 0.0;
-        }
-        return j;
-    });
-    server.RegisterTool("get_memory", "System memory statistics",
-    [&ipc, useIpc]() -> nlohmann::json {
-        nlohmann::json j;
-        if (useIpc) {
-            j["total"] = ipc.ReadUInt64("memory/total").value_or(0);
-            j["used"]  = ipc.ReadUInt64("memory/used").value_or(0);
-            j["available"] = ipc.ReadUInt64("memory/available").value_or(0);
-        } else {
-            MemoryInfo mem;
-            j["total"] = mem.GetTotalPhysical();
-            j["available"] = mem.GetAvailablePhysical();
-            j["used"] = mem.GetTotalPhysical() - mem.GetAvailablePhysical();
-        }
-        return j;
-    });
-    server.RegisterTool("get_gpu_status", "GPU usage and memory",
-    [&ipc, useIpc]() -> nlohmann::json {
-        nlohmann::json j;
-        if (useIpc) {
-            j["name"]  = ipc.ReadString("gpu/0/name").value_or("");
-            j["usage"] = ipc.ReadFloat("gpu/0/usage").value_or(0.0);
-            j["memory"] = ipc.ReadUInt64("gpu/0/memory").value_or(0);
-        }
-        return j;
-    });
-    server.RegisterTool("get_system_info", "OS version and hardware summary",
-    [&ipc, useIpc]() -> nlohmann::json {
-        nlohmann::json j;
-        if (useIpc) {
-            j["os"] = ipc.ReadString("os/version").value_or("");
-            j["cpu"] = ipc.ReadString("cpu/name").value_or("");
-            j["cores"] = ipc.ReadInt32("cpu/cores/physical").value_or(0);
-            j["memoryTotal"] = ipc.ReadUInt64("memory/total").value_or(0);
-        } else {
-            OSInfo os; CpuInfo cpu; MemoryInfo mem;
-            j["os"] = os.GetVersion();
-            j["cpu"] = cpu.GetName();
-            j["cores"] = cpu.GetTotalCores();
-            j["memoryTotal"] = mem.GetTotalPhysical();
-        }
-        return j;
-    });
+    tcmt::mcp::InitializeStandardReaders();
+    tcmt::mcp::RegisterStandardTools(server, ipc, useIpc);
 
     server.Run();
-    TemperatureWrapper::Cleanup();
+    tcmt::mcp::ShutdownStandardReaders();
     return 0;
 }
 

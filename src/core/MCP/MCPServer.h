@@ -19,7 +19,13 @@ public:
 
     // Hardware collection callbacks (set before Run())
     using ToolHandler = std::function<nlohmann::json()>;
+    using ToolHandlerWithArgs = std::function<nlohmann::json(const nlohmann::json&)>;
     void RegisterTool(const std::string& name, const std::string& description, ToolHandler handler);
+    // Schema-aware variant: inputSchema is advertised verbatim, args are the
+    // caller's "arguments" object (may be null), readOnly drives readOnlyHint.
+    void RegisterTool(const std::string& name, const std::string& description,
+                      nlohmann::json inputSchema, bool readOnly,
+                      ToolHandlerWithArgs handler);
 
 private:
     void WriteMessage(const nlohmann::json& msg);
@@ -37,7 +43,9 @@ private:
     struct ToolDef {
         std::string name;
         std::string description;
-        ToolHandler handler;
+        nlohmann::json inputSchema;
+        bool readOnly = true;
+        ToolHandlerWithArgs handler;
     };
     std::vector<ToolDef> tools_;
 

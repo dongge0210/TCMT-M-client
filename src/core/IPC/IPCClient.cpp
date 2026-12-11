@@ -65,6 +65,33 @@ bool IPCClient::Connect() {
     return true;
 }
 
+bool IPCClient::IsPeerAlive() {
+    if (!connected_) return false;
+#ifndef _WIN32
+    if (sockFd_ == -1) return false;
+    struct pollfd pfd = {sockFd_, POLLIN, 0};
+    const int rc = poll(&pfd, 1, 0);
+    if (rc < 0) return false;               // socket already torn down
+    if (rc == 0) return true;               // no event, peer still there
+    // Readable with nothing to read or an error/hangup means the far end is gone.
+    return (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
+#else
+    if (pipeHandle_ == INVALID_HANDLE_VALUE) return false;
+    DWORD available = 0;
+    return PeekNamedPipe(pipeHandle_, nullptr, 0, nullptr, &available, nullptr) != 0;
+#endif
+}
+
+uint32_t IPCClient::WriteSequence() const {
+    if (!shmPtr_ || shmSize_ < sizeof(uint32_t)) return 0;
+#ifndef _WIN32
+    if (shmPtr_ == MAP_FAILED) return 0;
+#endif
+    uint32_t seq = 0;
+    std::memcpy(&seq, shmPtr_, sizeof(seq));
+    return seq;
+}
+
 void IPCClient::ClosePipe() {
 #ifndef _WIN32
     if (sockFd_ != -1) { close(sockFd_); sockFd_ = -1; }

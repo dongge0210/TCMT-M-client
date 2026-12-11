@@ -79,27 +79,24 @@ TCMT-M provides an MCP interface using JSON-RPC 2.0 over standard input and stan
 
 It allows compatible AI applications and MCP clients to retrieve system telemetry through exposed tools.
 
-Available tools differ by platform.
+All builds expose the same tools; only the data behind them differs by platform.
 
-**Windows:**
+- `get_cpu_status` - CPU model, core topology, usage percent, frequency, temperature
+- `get_memory` - total, available and used memory in bytes
+- `get_gpu_status` - GPU name, usage percent, memory and temperature
+- `get_disk_health` - logical volumes plus physical disks and SMART health
+- `get_battery_info` - charge, AC state, capacity, health, temperature, wattage
+- `get_network_info` - adapters, link speed and throughput in bytes per second
+- `get_temperatures` - every readable temperature sensor in degrees Celsius
+- `get_system_info` - OS version, CPU model, core count, total memory
+- `get_processes` - top processes by CPU or memory (`limit`, `sort`)
+- `get_fans` - fan count, names and current RPM
+- `get_system_overview` - one-call summary of CPU, memory, GPU, network, uptime and load
 
-- `get_cpu_status`
-- `get_memory`
-- `get_gpu_status`
-- `get_system_info`
+Every tool is read-only and annotated as such. Tools that need the running collector
+report an error instead of returning zeroed data when the collector is not running.
 
-**macOS and Linux:**
-
-- `get_cpu_status`
-- `get_memory`
-- `get_gpu_status`
-- `get_disk_health`
-- `get_battery_info`
-- `get_network_info`
-- `get_temperatures`
-- `get_system_info`
-
-The actual availability and completeness of returned data depend on the active data collection path and platform implementation.
+The completeness of returned data depends on the active data collection path and platform implementation.
 
 ### Inter-Process Communication
 
@@ -507,7 +504,20 @@ A running TUI or monitoring process is not strictly required because MCP can use
 
 However, the returned data may differ depending on the selected data path and platform.
 
-Available MCP tools are also platform-dependent.
+### Tools
+
+| Tool | Returns |
+|---|---|
+| `get_cpu_status` | CPU name, usage, core counts, per-cluster frequency, temperature |
+| `get_memory` | Total, used and available physical memory |
+| `get_gpu_status` | GPU name, utilisation and memory |
+| `get_disk_health` | Logical volumes plus physical disks and their SMART support |
+| `get_battery_info` | Charge percentage and AC state |
+| `get_network_info` | Adapters with address, link type, speed and throughput |
+| `get_temperatures` | Every temperature sensor the platform exposes |
+| `get_system_info` | OS version, CPU name, core count, memory total |
+
+All eight are registered on every platform. What each one can fill in still depends on the platform and on which data path was selected at startup — for example, per-cluster frequencies and battery data are empty on desktops without them, and the temperature list on Windows only contains what the hardware bridge exposes.
 
 ---
 

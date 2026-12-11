@@ -248,6 +248,9 @@
     <ClCompile Include="src\core\MCP\MCPServer.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\MCP\StandardTools.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\IPC\IPCClient.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

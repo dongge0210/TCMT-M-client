@@ -32,6 +32,14 @@ public:
     void ClosePipe();
     void Disconnect();
     bool IsConnected() const { return connected_; }
+    /// True while the collector end of the socket/pipe is still open. Shared
+    /// memory stays mapped after the collector exits, so IsConnected() alone
+    /// cannot tell a live collector from a stale snapshot.
+    bool IsPeerAlive();
+    /// The seqlock counter at the head of the shared block. It changes on every
+    /// collector write, which is the only liveness signal left once the socket
+    /// has been closed to free the server slot.
+    uint32_t WriteSequence() const;
 
     // Field readers — return nullopt if field not found
     std::optional<std::string> ReadString(const std::string& name);

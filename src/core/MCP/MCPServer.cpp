@@ -27,8 +27,22 @@ MCPServer::~MCPServer() { Stop(); }
 
 void MCPServer::Stop() { running_ = false; }
 
+void MCPServer::RegisterTool(const std::string& name, const std::string& desc,
+                             nlohmann::json inputSchema, bool readOnly,
+                             ToolHandlerWithArgs handler) {
+    ToolDef def;
+    def.name = name;
+    def.description = desc;
+    def.inputSchema = std::move(inputSchema);
+    def.readOnly = readOnly;
+    def.handler = std::move(handler);
+    tools_.push_back(std::move(def));
+}
+
 void MCPServer::RegisterTool(const std::string& name, const std::string& desc, ToolHandler handler) {
-    tools_.push_back({name, desc, std::move(handler)});
+    // Legacy registration: no schema, args ignored.
+    RegisterTool(name, desc, nlohmann::json::object(), true,
+                 [h = std::move(handler)](const nlohmann::json&) { return h(); });
 }
 
 void MCPServer::Run() {
@@ -142,8 +156,15 @@ nlohmann::json MCPServer::HandleToolsList(const nlohmann::json& id) {
         nlohmann::json td;
         td["name"] = t.name;
         td["description"] = t.description;
-        td["inputSchema"]["type"] = "object";
-        td["inputSchema"]["properties"] = nlohmann::json::object();
+        if (t.inputSchema.is_object() && !t.inputSchema.empty()) {
+            td["inputSchema"] = t.inputSchema;
+        } else {
+            td["inputSchema"]["type"] = "object";
+            td["inputSchema"]["properties"] = nlohmann::json::object();
+        }
+        td["annotations"]["readOnlyHint"] = t.readOnly;
+        td["annotations"]["destructiveHint"] = false;
+        td["annotations"]["idempotentHint"] = true;
         tools.push_back(td);
     }
     nlohmann::json r;
@@ -158,18 +179,28 @@ nlohmann::json MCPServer::HandleToolsCall(const nlohmann::json& params, const nl
     if (!CheckRateLimit())    return ErrorResponse(-32029, "Rate limit exceeded", id);
 
     std::string toolName = params.value("name", "");
+    const nlohmann::json args = params.contains("arguments") ? params["arguments"]
+                                                            : nlohmann::json::object();
     for (const auto& t : tools_) {
-        if (t.name == toolName) {
-            auto data = t.handler();
-            nlohmann::json r;
-            r["jsonrpc"] = "2.0";
-            r["id"] = id;
-            nlohmann::json content;
-            content["type"] = "text";
-            content["text"] = data.dump();
-            r["result"]["content"] = nlohmann::json::array({content});
-            return r;
+        if (t.name != toolName) continue;
+
+        nlohmann::json r;
+        r["jsonrpc"] = "2.0";
+        r["id"] = id;
+        std::string text;
+        bool isError = false;
+        try {
+            text = t.handler(args).dump();
+        } catch (const std::exception& e) {
+            text = std::string("tool failed: ") + e.what();
+            isError = true;
         }
+        nlohmann::json content;
+        content["type"] = "text";
+        content["text"] = std::move(text);
+        r["result"]["content"] = nlohmann::json::array({content});
+        r["result"]["isError"] = isError;
+        return r;
     }
     return ErrorResponse(-32000, "Tool not found: " + toolName, id);
 }

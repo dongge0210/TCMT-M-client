@@ -100,6 +100,7 @@ set(CONFIG_SOURCES
 # MCP server (JSON-RPC 2.0 over stdio)
 set(MCP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/core/MCP/MCPServer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/MCP/StandardTools.cpp
 )
 
 

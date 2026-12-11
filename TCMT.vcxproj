@@ -266,6 +266,7 @@ if errorlevel 1 exit /b 1</Command>
     <ClCompile Include="src\core\IPC\IPCClient.cpp" />
     <ClCompile Include="src\core\IPC\IPCServer.cpp" />
     <ClCompile Include="src\core\MCP\MCPServer.cpp" />
+    <ClCompile Include="src\core\MCP\StandardTools.cpp" />
     <ClCompile Include="src\core\memory\MemoryInfo.cpp" />
     <ClCompile Include="src\core\memory\PawnIOWrapper.cpp" />
     <ClCompile Include="src\core\memory\MemoryTempReader.cpp" />
