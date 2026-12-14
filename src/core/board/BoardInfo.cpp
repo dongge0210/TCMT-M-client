@@ -223,12 +223,7 @@ void BoardInfo::Detect() {
     Logger::Debug("BoardInfo: Detecting board/BIOS data via IOKit + sysctl");
 
     // --- IOPlatformExpertDevice: manufacturer, product, serial, UUID ---
-    mach_port_t masterPort;
-    if (@available(macOS 12.0, *)) {
-        masterPort = kIOMainPortDefault;
-    } else {
-        masterPort = kIOMasterPortDefault;
-    }
+    mach_port_t masterPort = kIOMainPortDefault;
 
     io_registry_entry_t platform = IOServiceGetMatchingService(
         masterPort,

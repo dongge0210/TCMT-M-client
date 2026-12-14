@@ -431,12 +431,7 @@ void PowerInfo::Detect() {
 
     // Fallback: AppleSmartBattery IOKit service (for detailed data not in IOPowerSources)
     if (batteries.empty()) {
-        mach_port_t masterPort;
-        if (@available(macOS 12.0, *)) {
-            masterPort = kIOMainPortDefault;
-        } else {
-            masterPort = kIOMasterPortDefault;
-        }
+        mach_port_t masterPort = kIOMainPortDefault;
 
         io_registry_entry_t batteryEntry = IOServiceGetMatchingService(
             masterPort,

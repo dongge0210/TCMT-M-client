@@ -1127,13 +1127,7 @@ void GpuInfo::DetectGpusViaMetal() {
                            strncmp(machine, "Mac", 3) == 0);
 
     // Use IOKit IOAccelerator to enumerate GPUs
-    mach_port_t masterPort;
-    if (@available(macOS 12.0, *)) {
-        masterPort = kIOMainPortDefault;
-    } else {
-        masterPort = 0; // Will fallback to kIOMasterPortDefault on older systems
-    }
-
+    mach_port_t masterPort = kIOMainPortDefault;
     io_iterator_t iter = 0;
     kern_return_t kr = IOServiceGetMatchingServices(
         masterPort,
@@ -1261,12 +1255,7 @@ static std::vector<io_registry_entry_t> g_gpuEntries;
 
 void GpuInfo::RefreshUsage() {
     if (gpuList.empty()) return;
-    mach_port_t masterPort;
-    if (@available(macOS 12.0, *)) {
-        masterPort = kIOMainPortDefault;
-    } else {
-        masterPort = 0;
-    }
+    mach_port_t masterPort = kIOMainPortDefault;
 
     // (Re)enumerate only when we have no cached entries yet.
     if (g_gpuEntries.empty()) {
