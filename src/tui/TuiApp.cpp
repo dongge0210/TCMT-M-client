@@ -12,6 +12,7 @@ extern "C" bool pdc_ansi;
 #include "core/DataStruct/DataStruct.h"
 #include "core/I18n.h"
 #include "core/Utils/Logger.h"   // log page header shows the active level
+#include "core/Utils/ThreadName.h"
 #if defined(_MSC_VER) && !defined(TCMT_GIT_SHA) && __has_include("TCMTBuildInfo.generated.h")
 #include "TCMTBuildInfo.generated.h"
 #endif
@@ -21,10 +22,19 @@ extern "C" bool pdc_ansi;
 #ifndef TCMT_VERSION_LABEL
 #define TCMT_VERSION_LABEL TCMT_VERSION_STR
 #endif
+#include <csignal>
 #include <ctime>
 #include <cstring>
 #include <cstdio>
 #include <cmath>
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/ioctl.h>
+#endif
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
 #include <algorithm>
 #include <map>
 #include <iomanip>
@@ -4506,7 +4516,42 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
     return ERR;
 }
 
+namespace {
+// A debugger stops the process with SIGSTOP and resumes it with SIGCONT. The
+// screen may have been painted over by anything else meanwhile, and keys typed
+// at the debugger prompt are queued for us; both are cleared on resume so the
+// TUI repaints from scratch instead of drawing onto a stale screen.
+volatile std::sig_atomic_t g_tuiResumed = 0;
+extern "C" void TuiResumeHandler(int) { g_tuiResumed = 1; }
+
+bool RunningUnderDebugger() {
+#if defined(__APPLE__)
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info{};
+    size_t size = sizeof(info);
+    if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0) return false;
+    return (info.kp_proc.p_flag & P_TRACED) != 0;
+#elif defined(__linux__)
+    std::FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return false;
+    char line[256];
+    bool traced = false;
+    while (std::fgets(line, sizeof(line), f)) {
+        if (std::strncmp(line, "TracerPid:", 10) == 0) {
+            traced = std::atoi(line + 10) != 0;
+            break;
+        }
+    }
+    std::fclose(f);
+    return traced;
+#else
+    return false;
+#endif
+}
+}  // namespace
+
 void TuiApp::Run() {
+    tcmt::SetCurrentThreadName("tui");
 #ifdef _WIN32
     // PDC_WIDE decodes narrow addstr() input through the C locale. On Windows
     // setlocale("") resolves to the "C" locale, which would decode our UTF-8
@@ -4573,6 +4618,29 @@ void TuiApp::Run() {
     barFill_ = "=";
     barTrack_ = "-";
 #endif
+
+#ifndef _WIN32
+    // A debugger launched from an IDE often has no usable TERM (VS Code's
+    // integrated console reports "unknown"), and ncurses then aborts before
+    // the first frame. Treat it like a plain xterm instead of exiting.
+    const char* termEnv = std::getenv("TERM");
+    if (!termEnv || !*termEnv || std::strcmp(termEnv, "unknown") == 0 ||
+        std::strcmp(termEnv, "dumb") == 0) {
+        Logger::Warn(std::string("TUI: TERM=") + (termEnv ? termEnv : "(unset)") +
+                     ", falling back to xterm-256color");
+        setenv("TERM", "xterm-256color", 1);
+    }
+
+    // Resume (SIGCONT) is what a debugger sends on continue; repaint then.
+    struct sigaction resumeAction{};
+    resumeAction.sa_handler = TuiResumeHandler;
+    sigemptyset(&resumeAction.sa_mask);
+    resumeAction.sa_flags = SA_RESTART;
+    sigaction(SIGCONT, &resumeAction, nullptr);
+#endif
+    if (RunningUnderDebugger()) {
+        Logger::Info("TUI: running under a debugger; the screen repaints after each continue");
+    }
 
     initscr();
     cursesActive_ = true;
@@ -4645,8 +4713,33 @@ void TuiApp::Run() {
             clear();
         }
 #else
+        // Ask the pty directly instead of waiting for SIGWINCH: under a
+        // debugger the TUI is not always the foreground process group, so the
+        // kernel may never deliver the signal when the terminal is resized.
+        {
+            struct winsize ws {};
+            if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 &&
+                ws.ws_col > 0 &&
+                (static_cast<int>(ws.ws_row) != rows ||
+                 static_cast<int>(ws.ws_col) != cols)) {
+                resizeterm(ws.ws_row, ws.ws_col);
+                rows = ws.ws_row;
+                cols = ws.ws_col;
+                termRows_ = rows;
+                termCols_ = cols;
+                clearok(stdscr, TRUE);
+            }
+        }
         getmaxyx(stdscr, rows, cols);
 #endif
+
+        // Back from a debugger stop: drop keys typed at its prompt and force a
+        // full repaint, since the terminal contents are no longer ours.
+        if (g_tuiResumed) {
+            g_tuiResumed = 0;
+            flushinp();
+            clearok(stdscr, TRUE);
+        }
 
         int ch = getch();
 
@@ -5476,7 +5569,9 @@ void TuiApp::Run() {
         wattron(stdscr, A_REVERSE);
         mvwprintw(stdscr, rows - 2, 1, "%s", versionChip.c_str());
         wattroff(stdscr, A_REVERSE);
-        const std::string buildInfo = versionLabel + " | Git " + shortSha;
+        const std::string buildInfo =
+            versionLabel + " | Git " + shortSha + " | PID " +
+            std::to_string(static_cast<long>(getpid()));
         mvwprintw(stdscr, rows - 2, versionX, "%s",
                   TrimRight(buildInfo, cols - versionX - 2).c_str());
 
