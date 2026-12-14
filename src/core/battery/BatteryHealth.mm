@@ -100,6 +100,7 @@ void BatteryHealth::Detect() {
             const int remaining = readInt(@"TimeRemaining");
             data_.timeRemainingMin = (remaining > 0 && remaining < 24 * 60) ? remaining : 0;
             data_.present = true;
+            CFRelease(properties);
         }
         IOObjectRelease(service);
     }
