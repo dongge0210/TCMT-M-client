@@ -26,6 +26,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <cstdlib>
+#include <filesystem>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
@@ -126,6 +127,17 @@ static void SignalHandler(int sig) {
     }
 }
 
+// Logs live under ~/Library/Logs/TCMT-M so they do not depend on the working
+// directory (Xcode launches the app with an unwritable cwd).
+static std::string MacLogPath(const char* name) {
+    const char* home = std::getenv("HOME");
+    std::string dir = (home && *home) ? std::string(home) + "/Library/Logs/TCMT-M"
+                                      : std::string("/tmp");
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir + "/" + name;
+}
+
 // ── Exit watchdog ───────────────────────────────────────────────────────────
 // A forked child that survives SIGKILL and crashes. It waits on a pipe; a
 // clean shutdown writes 'Q' before the parent exits. EOF without that byte
@@ -151,7 +163,7 @@ static const char* WatchdogSignalName(int sig) {
 
 // Last "[exit] ..." line the process managed to write before it vanished.
 static std::string WatchdogLastExitLine() {
-    const int fd = open("system_monitor.log", O_RDONLY);
+    const int fd = open(MacLogPath("system_monitor.log").c_str(), O_RDONLY);
     if (fd < 0) return {};
     struct stat st {};
     if (fstat(fd, &st) != 0 || st.st_size <= 0) {
@@ -316,7 +328,8 @@ static void WatchdogLoop(pid_t parent, int readFd) {
             const std::string ttyLine = std::string("\r\n") + line + "\r\n";
             if (tty >= 0) (void)!write(tty, ttyLine.data(), ttyLine.size());
             const int logFd =
-                open("system_monitor.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+                open(MacLogPath("system_monitor.log").c_str(),
+                     O_WRONLY | O_APPEND | O_CREAT, 0644);
             if (logFd >= 0) {
                 char logged[1152];
                 std::snprintf(logged, sizeof(logged), "[%s][%s] %s", stamp,
@@ -814,13 +827,14 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mcp") == 0) mcpMode = true;
     }
-    const char* logPath = mcpMode ? "system_monitor-mcp.log" : "system_monitor.log";
+    const std::string logPath =
+        MacLogPath(mcpMode ? "system_monitor-mcp.log" : "system_monitor.log");
 
     try {
         Logger::Initialize(logPath);
         // Direct descriptor for the signal and crash handlers: the Logger queue
         // is not safe to touch there, but the final line still has to land.
-        g_exitLogFd = open(logPath, O_WRONLY | O_APPEND | O_CREAT, 0644);
+        g_exitLogFd = open(logPath.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0644);
         Logger::EnableConsoleOutput(false);  // TUI takes over console
         // Start at INFO, not WARN: the in-app log page is a diagnostic surface,
         // and a WARN-only gate meant INFO never reached g_tuiLogBuffer at all —
