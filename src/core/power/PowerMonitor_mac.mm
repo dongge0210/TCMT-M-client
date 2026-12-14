@@ -129,8 +129,10 @@ static int ReadPmgrFreqTable(const char* propName, double* outFreqs, int maxCoun
     kern_return_t kr = IORegistryEntryCreateCFProperties(pmgr, &props, kCFAllocatorDefault, 0);
     IOObjectRelease(pmgr);
     if (kr != KERN_SUCCESS || !props) return 0;
-    CFDataRef data = (CFDataRef)CFDictionaryGetValue(props,
-        CFStringCreateWithCString(kCFAllocatorDefault, propName, kCFStringEncodingASCII));
+    CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, propName, kCFStringEncodingASCII);
+    if (!key) { CFRelease((CFTypeRef)props); return 0; }
+    CFDataRef data = (CFDataRef)CFDictionaryGetValue(props, key);
+    CFRelease(key);
     int count = 0;
     if (data && CFGetTypeID(data) == CFDataGetTypeID()) {
         CFIndex len = CFDataGetLength(data);

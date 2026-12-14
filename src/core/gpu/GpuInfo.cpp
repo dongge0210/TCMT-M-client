@@ -1009,9 +1009,10 @@ std::vector<GpuInfo::GpuFanInfo> GpuInfo::GetGpuFans() {
 
 // Get IOKit property as string
 static std::string IORegistryString(io_registry_entry_t entry, const char* key) {
-    CFTypeRef ref = IORegistryEntryCreateCFProperty(
-        entry, CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8),
-        kCFAllocatorDefault, 0);
+    CFStringRef cfKey = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+    if (!cfKey) return "";
+    CFTypeRef ref = IORegistryEntryCreateCFProperty(entry, cfKey, kCFAllocatorDefault, 0);
+    CFRelease(cfKey);
     if (!ref) return "";
     std::string result;
     if (CFGetTypeID(ref) == CFStringGetTypeID()) {
@@ -1025,9 +1026,10 @@ static std::string IORegistryString(io_registry_entry_t entry, const char* key) 
 
 // Get IOKit property as uint64
 static uint64_t IORegistryUInt64(io_registry_entry_t entry, const char* key) {
-    CFTypeRef ref = IORegistryEntryCreateCFProperty(
-        entry, CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8),
-        kCFAllocatorDefault, 0);
+    CFStringRef cfKey = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+    if (!cfKey) return 0;
+    CFTypeRef ref = IORegistryEntryCreateCFProperty(entry, cfKey, kCFAllocatorDefault, 0);
+    CFRelease(cfKey);
     if (!ref) return 0;
     uint64_t result = 0;
     if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
