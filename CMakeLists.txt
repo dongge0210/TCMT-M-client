@@ -96,7 +96,7 @@ tcmt_set_compile_options()
 # Add subdirectories
 add_subdirectory(src)
 
-# Install configuration (if needed)
+# Install configuration
 if(TCMT_INSTALL)
     install(TARGETS TCMT-M
         RUNTIME DESTINATION bin
@@ -104,13 +104,23 @@ if(TCMT_INSTALL)
         ARCHIVE DESTINATION lib
     )
 
-    if(TCMT_WINDOWS)
-        # Windows-specific install configuration
-        install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION .)
-    elseif(TCMT_MACOS)
-        # macOS-specific install configuration
-        install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION .)
-    endif()
+    # Install project license
+    install(FILES
+        ${PROJECT_SOURCE_DIR}/LICENSE
+        DESTINATION .
+    )
+
+    # Install third-party notices
+    install(FILES
+        ${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
+        DESTINATION .
+    )
+
+    # Install third-party license texts
+    install(DIRECTORY
+        ${PROJECT_SOURCE_DIR}/LICENSES/
+        DESTINATION LICENSES
+    )
 endif()
 
 # Overall build configuration

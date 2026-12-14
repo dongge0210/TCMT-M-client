@@ -629,6 +629,9 @@ Platform-specific issues should include the affected platform and the relevant h
 
 ---
 
-## License
+TCMT-M is licensed under the
+[GNU General Public License v3.0 only](LICENSE).
 
-See [LICENSE](LICENSE) for licensing information.
+Third-party dependencies are distributed under their respective licenses.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+for details and attribution information.

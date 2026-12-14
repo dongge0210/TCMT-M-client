@@ -619,4 +619,9 @@ TCMT-M 区分功能实现状态、构建验证状态和真实设备验证状态�
 
 ## 许可证
 
-许可证相关信息请参阅仓库根目录中的 [LICENSE](LICENSE) 文件。
+TCMT-M 项目本身采用
+[GNU General Public License v3.0 only](LICENSE)。
+
+项目使用的第三方组件仍遵循各自的许可证。
+有关依赖组件、版权声明和许可证信息，请参阅
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
