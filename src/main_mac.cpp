@@ -1926,6 +1926,7 @@ int main(int argc, char* argv[]) {
                     procCtr = 0;
                     procRefreshing.store(true);
                     std::thread([] {
+                        tcmt::SetCurrentThreadName("proc-top");
                         try { s_procTopWork.Refresh(); } catch (...) {}
                         {
                             std::lock_guard<std::mutex> lk(procMutex);
@@ -2007,6 +2008,7 @@ int main(int argc, char* argv[]) {
                 lastSmartRefresh = nowSt;
                 smartRefreshing.store(true);
                 std::thread([] {
+                    tcmt::SetCurrentThreadName("smart-refresh");
                     try {
                         SystemInfo tmp;
                         DiskInfo().CollectSmartData(tmp);

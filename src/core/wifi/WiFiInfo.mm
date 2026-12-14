@@ -3,6 +3,7 @@
 
 #include "WiFiInfo.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 
 #ifdef TCMT_MACOS
 
@@ -131,6 +132,7 @@ static std::string FormatWifiChipset(const std::string& raw) {
 }
 
 static void RunSystemProfiler() {
+    tcmt::SetCurrentThreadName("wifi-profiler");
     std::string json;
     // Absolute path: Finder launches carry a minimal PATH, and system_profiler
     // lives in /usr/sbin rather than /usr/bin.

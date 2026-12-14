@@ -148,6 +148,7 @@ private:
 #include <CoreFoundation/CoreFoundation.h>
 #include <thread>
 #include <string>
+#include "../Utils/ThreadName.h"
 
 class DeviceChangeNotifier {
 public:
@@ -159,7 +160,10 @@ public:
                       : "IOBluetoothHostController") {
         changed_.store(true);
 
-        runLoopThread_ = std::thread([this]() {
+        runLoopThread_ = std::thread([this, devClass]() {
+            tcmt::SetCurrentThreadName(devClass == USB_Hub ? "hub-notify"
+                                       : devClass == Bluetooth ? "bt-notify"
+                                                                : "usb-notify");
             CFRunLoopRef rl = CFRunLoopGetCurrent();
             // kIOMasterPortDefault deprecated on 12+; kIOMainPortDefault requires 12+;
             // IONotificationPortCreate(0) works identically on all versions with zero warnings.

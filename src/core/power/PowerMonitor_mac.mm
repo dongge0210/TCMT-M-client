@@ -5,6 +5,7 @@
 
 #include "power/PowerMonitor.h"
 #include "Utils/Logger.h"
+#include "Utils/ThreadName.h"
 
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -316,6 +317,7 @@ void PowerMonitor::Stop() {
 // ====================================================================
 
 void PowerMonitor::SampleLoop() {
+    tcmt::SetCurrentThreadName("power-monitor");
     Logger::Info("PowerMonitor: sample thread started");
     CFDictionaryRef prevSample = g_CreateSamples(subs_, static_cast<CFDictionaryRef>(chan_), nullptr);
     if (!prevSample) {
