@@ -68,7 +68,6 @@ std::atomic<int64_t>  g_lastSeqChangeMs{0};
 constexpr int64_t kStaleAfterMs = 10'000;
 
 constexpr auto kDirectCacheTtl = std::chrono::seconds(1);
-constexpr auto kProbeInterval   = std::chrono::seconds(5);
 
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(

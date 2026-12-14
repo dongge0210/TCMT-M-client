@@ -477,7 +477,10 @@ if(TCMT_MACOS OR TCMT_LINUX)
         endif()
 
         target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
-        target_link_libraries(TCMTCore PRIVATE TCMT::OpenSSL_SSL TCMT::OpenSSL_Crypto)
+        # The static libcurl below already propagates OpenSSL::SSL/Crypto to the
+        # final link; linking them here as well puts both archives on the link
+        # line twice. Only the headers are needed directly for Updater.cpp.
+        target_include_directories(TCMTCore PRIVATE ${_ossl_includes})
         # FindOpenSSL may short-circuit on the imported targets above and leave
         # OPENSSL_VERSION empty, which makes curl's >= 3.0 gate fail. Read the
         # version from the submodule directly.
@@ -502,7 +505,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
                 "src/third_party/openssl 不存在（跑 git submodule update --init），"
                 "本次退回系统 OpenSSL ${OPENSSL_VERSION} —— 它的版本不受本仓库控制")
             target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
-            target_link_libraries(TCMTCore PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+            target_include_directories(TCMTCore PRIVATE ${OPENSSL_INCLUDE_DIR})
         else()
             message(WARNING
                 "OpenSSL 不可用（子模块没拉、系统里也没有）—— ServerProbe https 关闭")

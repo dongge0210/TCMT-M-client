@@ -1016,7 +1016,7 @@ void IPCServer::HandleClient(int clientFd) {
             write(clientFd, &pong, PIPE_MSG_HEADER_SIZE);
         } else if (msg.type == static_cast<uint8_t>(PipeMsgType::ConfigSet)) {
             const int uid = PeerUid(clientFd);
-            if (uid != getuid() && uid != 0) {
+            if (uid != static_cast<int>(getuid()) && uid != 0) {
                 Logger::Warn("IPC: ConfigSet from another user, refused");
             } else {
                 HandleConfigSetPayload(reinterpret_cast<void*>(static_cast<intptr_t>(clientFd)), msg.payloadSize);
