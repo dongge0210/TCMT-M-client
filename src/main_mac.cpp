@@ -29,6 +29,7 @@
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#include <sys/mman.h>
 #include <libproc.h>
 #include <mach/vm_statistics.h>
 #include <sys/stat.h>
@@ -64,6 +65,7 @@
 #include "core/accel/SpsManager.h"
 #include "core/coordinator/ModuleCoordinator.h"
 #include "core/Utils/Logger.h"
+#include "core/Utils/ThreadName.h"
 #include "core/Utils/UserIdentity.h"
 #include "core/Utils/WinUtils.h"
 #include "tui/TuiApp.h"
@@ -103,6 +105,8 @@ static const char* ExitCauseText(int cause) {
     }
 }
 
+static void RemoveIpcArtifacts();
+
 static void SignalHandler(int sig) {
     int expected = 0;
     const int cause = sig == SIGINT ? 1 : (sig == SIGTERM ? 2 : 3);
@@ -117,6 +121,7 @@ static void SignalHandler(int sig) {
     static std::atomic<int> sigCount{0};
     if (++sigCount >= 2) {
         WriteExitLine("[exit] exiting immediately: a second signal arrived\n");
+        RemoveIpcArtifacts();
         _exit(1);
     }
 }
@@ -248,28 +253,21 @@ static std::string WatchdogDescribeStatus(bool have, int status) {
     return raw;
 }
 
-static void StartExitWatchdog() {
-    int fds[2];
-    if (pipe(fds) != 0) return;
-    const pid_t parent = getpid();
-    const pid_t pid = fork();
-    if (pid < 0) {
-        close(fds[0]);
-        close(fds[1]);
-        return;
-    }
-    if (pid == 0) {
-        close(fds[1]);
+static void WatchdogPrepare() {
+    // Own process group so Ctrl+C cannot reach us, but stay in the session:
+    // a process that has left its session cannot write to the pane's pty.
+    setpgid(0, 0);
+    std::signal(SIGINT, SIG_IGN);
+    std::signal(SIGTERM, SIG_IGN);
+    std::signal(SIGHUP, SIG_IGN);
+    std::signal(SIGQUIT, SIG_IGN);
+    std::signal(SIGTTOU, SIG_IGN);
+    std::signal(SIGPIPE, SIG_IGN);
+}
+
+static void WatchdogLoop(pid_t parent, int readFd) {
+    {
         const int tty = open("/dev/tty", O_WRONLY);
-        // Own process group so Ctrl+C cannot reach us, but stay in the session:
-        // a process that has left its session cannot write to the pane's pty.
-        setpgid(0, 0);
-        std::signal(SIGINT, SIG_IGN);
-        std::signal(SIGTERM, SIG_IGN);
-        std::signal(SIGHUP, SIG_IGN);
-        std::signal(SIGQUIT, SIG_IGN);
-        std::signal(SIGTTOU, SIG_IGN);
-        std::signal(SIGPIPE, SIG_IGN);
         // Ask the kernel for the parent's wait status. NOTE_EXITSTATUS hands
         // back the terminating signal even though the parent is not our child,
         // which lets the message name SIGKILL and report 128+signal.
@@ -285,7 +283,7 @@ static void StartExitWatchdog() {
         char buf[8];
         ssize_t n;
         do {
-            n = read(fds[0], buf, sizeof(buf));
+            n = read(readFd, buf, sizeof(buf));
         } while (n < 0 && errno == EINTR);
         const bool clean = n > 0 && buf[0] == 'Q';
         if (!clean) {
@@ -326,9 +324,49 @@ static void StartExitWatchdog() {
                 (void)!write(logFd, logged, std::strlen(logged));
                 close(logFd);
             }
+            // Nothing else runs after a SIGKILL or a crash: drop the IPC
+            // artifacts and the watchdog hard link here.
+            RemoveIpcArtifacts();
+            unlink("/tmp/TCMT-M-watchdog");
         }
         if (kq >= 0) close(kq);
         if (tty >= 0) close(tty);
+        _exit(0);
+    }
+}
+
+// The watchdog re-execs itself under a distinct name ("TCMT-M-watchdog") so
+// that tools which match processes by executable name (pgrep, lldb's attach by
+// name) see exactly one TCMT-M. A hard link keeps the code signature intact.
+static void StartExitWatchdog(const char* exePath) {
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    const pid_t parent = getpid();
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return;
+    }
+    if (pid == 0) {
+        close(fds[1]);
+        WatchdogPrepare();
+        if (exePath && *exePath) {
+            const char* linkPath = "/tmp/TCMT-M-watchdog";
+            // A link left by a previous run points at the old binary; relink
+            // so the watchdog always runs the code that is on disk now.
+            unlink(linkPath);
+            if (link(exePath, linkPath) == 0) {
+                char parentText[16];
+                char fdText[16];
+                std::snprintf(parentText, sizeof(parentText), "%d",
+                              static_cast<int>(parent));
+                std::snprintf(fdText, sizeof(fdText), "%d", fds[0]);
+                execl(linkPath, "TCMT-M-watchdog", "--watchdog-child", parentText,
+                      fdText, static_cast<char*>(nullptr));
+            }
+        }
+        WatchdogLoop(parent, fds[0]);
         _exit(0);
     }
     close(fds[0]);
@@ -342,6 +380,16 @@ static void StopExitWatchdogCleanly() {
     (void)!write(g_watchdogFd, &q, 1);
     close(g_watchdogFd);
     g_watchdogFd = -1;
+    unlink("/tmp/TCMT-M-watchdog");
+}
+
+// A SIGKILL or a crash skips every destructor, so the IPC socket and the
+// shared-memory object would outlive the process. Start() recreates both, but
+// leaving them behind confuses a second instance and `lsof`. unlink(2) and
+// shm_unlink(2) are async-signal-safe, so the crash handler can call this.
+static void RemoveIpcArtifacts() {
+    unlink(tcmt::ipc::IPC_SOCK_PATH);
+    shm_unlink(tcmt::ipc::IPC_SHM_PATH);
 }
 
 static void FatalSignalHandler(int sig) {
@@ -353,6 +401,7 @@ static void FatalSignalHandler(int sig) {
     char line[128];
     std::snprintf(line, sizeof(line), "[exit] fatal signal %s (%d), crashing\n", name, sig);
     WriteExitLine(line);
+    RemoveIpcArtifacts();
     // Restore the default action so the crash still produces a core image and
     // the exit status the shell expects.
     std::signal(sig, SIG_DFL);
@@ -716,6 +765,17 @@ std::string BuildConfigSnapshotJson() {
 
 // ======================== Main ========================
 int main(int argc, char* argv[]) {
+    // The exit watchdog re-execs this binary under a distinct name so process
+    // tools can tell it apart from the TUI. Handled before anything else: it
+    // must not touch the log, the terminal or the collection stack.
+    if (argc >= 4 && std::strcmp(argv[1], "--watchdog-child") == 0) {
+        WatchdogPrepare();
+        WatchdogLoop(static_cast<pid_t>(std::atoi(argv[2])), std::atoi(argv[3]));
+        return 0;
+    }
+
+    tcmt::SetCurrentThreadName("main");
+
     // Location Services is granted per login user: a root process can never
     // request it, so sudo turns the WiFi panel into a permanent "unavailable"
     // and hides nothing else that the user gains. Refuse to start instead of
@@ -1227,7 +1287,7 @@ int main(int argc, char* argv[]) {
         Logger::Info("Server settings saved: enabled=" +
                      std::string(s.enabled ? "true" : "false") + " url=" + s.url);
     });
-    StartExitWatchdog();
+    StartExitWatchdog(argv[0]);
     tuiApp.Start();
 
     // In-process native log window (AppKit). The default is single-terminal:
@@ -1365,6 +1425,7 @@ int main(int argc, char* argv[]) {
     // run the AppKit event loop (fully interactive log window). The loop
     // exits when the TUI quits or a signal arrives, then stops the run loop.
     std::thread monitorThread([&] {
+    tcmt::SetCurrentThreadName("monitor");
 
     while (!g_shouldExit.load() && tuiApp.IsRunning()) {
         try {
