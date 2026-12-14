@@ -431,9 +431,15 @@ if(TCMT_MACOS OR TCMT_LINUX)
             file(WRITE "${_ossl_rev_stamp}" "${_ossl_rev}\n")
         endif()
 
+        if(CMAKE_GENERATOR MATCHES "Xcode")
+            # Xcode's make program is xcodebuild, which cannot run OpenSSL's Makefile.
+            set(_ossl_make "/usr/bin/make")
+        else()
+            set(_ossl_make "${CMAKE_MAKE_PROGRAM}")
+        endif()
         add_custom_command(
             OUTPUT "${_ossl_build}/libssl.a" "${_ossl_build}/libcrypto.a"
-            COMMAND ${CMAKE_MAKE_PROGRAM} build_libs
+            COMMAND "${_ossl_make}" build_libs
             WORKING_DIRECTORY "${_ossl_build}"
             COMMENT "构建 third_party/openssl"
             VERBATIM)
@@ -808,7 +814,12 @@ elseif(TCMT_MACOS)
     # TCMT_DEBUG_ATTACH (defined at the top level) keeps the Release binary but
     # signs the bundle with get-task-allow so lldb can attach.
     set(TCMT_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M.entitlements")
-    if(TCMT_DEBUG_ATTACH OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if(TCMT_DEBUG_ATTACH)
+        set(TCMT_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M-Debug.entitlements")
+    elseif(CMAKE_CONFIGURATION_TYPES)
+        # Multi-config generators (Xcode) have no CMAKE_BUILD_TYPE; pick per config.
+        set(TCMT_ENTITLEMENTS "$<IF:$<CONFIG:Debug>,${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M-Debug.entitlements,${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M.entitlements>")
+    elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
         set(TCMT_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M-Debug.entitlements")
     endif()
     add_custom_command(TARGET TCMT-M POST_BUILD
