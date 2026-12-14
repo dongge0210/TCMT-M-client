@@ -154,3 +154,6 @@ AvaloniaUI/_archive/
 # Xcode-generated build tree and local profiler dumps
 /build-xcode/
 /profile.json.gz
+
+# NuGet restore artifact (lock file not enabled in the csproj)
+AvaloniaUI/packages.lock.json
