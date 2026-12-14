@@ -2,6 +2,7 @@
 
 #if defined(TCMT_MACOS) || defined(TCMT_LINUX) || defined(_WIN32)
 #include "LogBuffer.h"
+#include "ThreadName.h"
 #endif
 
 std::ofstream Logger::logFile;
@@ -28,6 +29,7 @@ static tcmt::LogBuffer g_tuiLogBuffer;
 
 // ======================== Async Worker Thread ========================
 void Logger::WorkerThreadFunc() {
+    tcmt::SetCurrentThreadName("logger");
     std::vector<std::string> localQueue;
     while (true) {
         {

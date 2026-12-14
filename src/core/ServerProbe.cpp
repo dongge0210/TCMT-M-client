@@ -6,6 +6,7 @@
 #include "ServerProbe.h"
 #include "Utils/Logger.h"
 #include "net/HttpClient.h"
+#include "Utils/ThreadName.h"
 #include "nlohmann/json.hpp"
 
 #ifdef _WIN32
@@ -555,6 +556,7 @@ int ServerProbe::SendBatch(const std::string& path, const std::string& token) {
 }
 
 void ServerProbe::ProbeThread() {
+    tcmt::SetCurrentThreadName("server-probe");
     bool registered = false;
     bool wasOnline = false;
     auto nextRegisterAttempt = std::chrono::steady_clock::now();

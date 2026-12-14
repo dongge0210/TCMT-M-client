@@ -1,5 +1,6 @@
 #include "IPCServer.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 
 #ifdef _WIN32
 // ======================== Windows Implementation (Named Pipe) ========================
@@ -160,6 +161,7 @@ std::string DescribePipeClient(HANDLE pipe) {
 // Accept loop → spawns detached thread per client for handshake + keep-alive.
 // PeekNamedPipe + Sleep prevents CPU spin; PIPE_UNLIMITED_INSTANCES allows concurrency.
 void IPCServer::ServerLoop() {
+    tcmt::SetCurrentThreadName("ipc-server");
 #ifdef _WIN32
     const char* pipeName = "\\\\.\\pipe\\TCMT_IPC_Pipe";
 
@@ -711,6 +713,7 @@ void IPCServer::Stop() {
 }
 
 void IPCServer::AcceptLoop() {
+    tcmt::SetCurrentThreadName("ipc-accept");
     while (running_) {
         struct pollfd pfd = {listenFd_, POLLIN, 0};
         int ret = poll(&pfd, 1, 500);

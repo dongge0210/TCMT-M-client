@@ -750,6 +750,12 @@ target_compile_definitions(TCMTCore PUBLIC
     TCMT_GIT_SHA="${TCMT_GIT_SHA}"
     TCMT_VERSION_LABEL="ALPHA_${PROJECT_VERSION}"
 )
+# Thread names only exist in profiled builds: they are useful under samply and
+# lldb, and pure overhead (a syscall plus its string) in a shipped release.
+if(TCMT_DEBUG_ATTACH OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(TCMTCore PUBLIC TCMT_THREAD_NAMES=1)
+endif()
+
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 
@@ -798,6 +804,13 @@ elseif(TCMT_MACOS)
     # macOS: build .app bundle so CoreLocation/SSID permission dialog works.
     # Use generator expressions so the bundle lands alongside the binary
     # regardless of CMAKE_RUNTIME_OUTPUT_DIRECTORY.
+    # Debug builds carry get-task-allow so lldb can attach; release must not.
+    # TCMT_DEBUG_ATTACH (defined at the top level) keeps the Release binary but
+    # signs the bundle with get-task-allow so lldb can attach.
+    set(TCMT_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M.entitlements")
+    if(TCMT_DEBUG_ATTACH OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(TCMT_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M-Debug.entitlements")
+    endif()
     add_custom_command(TARGET TCMT-M POST_BUILD
         # Always start fresh to avoid stale signature hash mismatch
         COMMAND ${CMAKE_COMMAND} -E rm -rf
@@ -819,7 +832,7 @@ elseif(TCMT_MACOS)
         # Conditionally sign: skip if identity not in keychain (e.g. CI)
         COMMAND ${CMAKE_SOURCE_DIR}/scripts/codesign.sh
             "$<TARGET_FILE_DIR:TCMT-M>"
-            "${CMAKE_CURRENT_SOURCE_DIR}/TCMT-M.entitlements"
+            "${TCMT_ENTITLEMENTS}"
         COMMENT "Creating TCMT-M.app bundle (codesign if identity available)"
     )
 elseif(TCMT_LINUX)

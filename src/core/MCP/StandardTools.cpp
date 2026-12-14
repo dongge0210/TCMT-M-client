@@ -17,6 +17,7 @@
 #include "../DataStruct/DataStruct.h"
 #include "../IPC/IPCClient.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 #include "../Utils/WinUtils.h"
 #include "../cpu/CpuInfo.h"
 #include "../disk/DiskInfo.h"
@@ -134,6 +135,7 @@ void StartCollectorProbe() {
     g_probeStarted.store(true, std::memory_order_release);
     g_probeStop.store(false, std::memory_order_release);
     g_probeThread = std::thread([] {
+        tcmt::SetCurrentThreadName("mcp-probe");
         while (!g_probeStop.load(std::memory_order_acquire)) {
             for (int i = 0; i < 50 && !g_probeStop.load(std::memory_order_acquire); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));

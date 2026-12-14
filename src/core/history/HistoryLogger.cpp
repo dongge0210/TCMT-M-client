@@ -1,4 +1,5 @@
 #include "HistoryLogger.h"
+#include "../Utils/ThreadName.h"
 
 #include <sqlite3.h>
 #include <chrono>
@@ -188,6 +189,7 @@ HistoryLogger::GetSnapshots(int64_t sinceTimestampMs, int limit)
 
 void HistoryLogger::RunLoop()
 {
+    tcmt::SetCurrentThreadName("history");
     while (running_.load()) {
         std::vector<SensorSnapshot> batch;
 

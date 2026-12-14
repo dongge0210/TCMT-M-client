@@ -1,6 +1,7 @@
 #include "DeviceWebSocket.h"
 
 #include "HttpClient.h"
+#include "../Utils/ThreadName.h"
 
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -71,6 +72,7 @@ void DeviceWebSocket::PostStatus(int queueDepth, int64_t lastAckMs) {
 }
 
 void DeviceWebSocket::Worker() {
+    tcmt::SetCurrentThreadName("device-ws");
     // A cached token lets Start() open this channel before ProbeThread has
     // made its first HTTP call, so curl may not be initialised yet.
     if (!tcmt::net::GlobalInit()) return;

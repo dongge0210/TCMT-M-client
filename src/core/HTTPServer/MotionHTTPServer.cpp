@@ -1,6 +1,7 @@
 #if !defined(_WIN32) && !defined(_WIN64)
 #include "MotionHTTPServer.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
@@ -62,6 +63,7 @@ int MotionHTTPServer::ActiveClients() const {
 }
 
 void MotionHTTPServer::AcceptLoop() {
+    tcmt::SetCurrentThreadName("motion-http");
     while (_running) {
         sockaddr_in client{};
         socklen_t len = sizeof(client);

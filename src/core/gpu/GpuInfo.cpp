@@ -1,5 +1,6 @@
 #include "GpuInfo.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 
 #ifdef TCMT_WINDOWS
 // ======================== Windows Implementation ========================
@@ -1061,6 +1062,7 @@ std::string TrimSpaces(const std::string& s) {
 }
 
 void RunDisplayProfiler() {
+    tcmt::SetCurrentThreadName("display-profiler");
     std::map<std::string, std::string> found;
     FILE* fp = popen("/usr/sbin/system_profiler SPDisplaysDataType 2>/dev/null", "r");
     if (fp) {

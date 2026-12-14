@@ -6,6 +6,7 @@
 #include "temperature/TemperatureWrapper.h"
 #include "Utils/Logger.h"
 #include "Utils/WinUtils.h"
+#include "Utils/ThreadName.h"
 #include "memory/MemoryInfo.h"
 #include <algorithm>
 #include <cctype>
@@ -593,6 +594,7 @@ void ModuleCoordinator::Snapshot(SystemInfo& sysInfo, tcmt::TuiData& tuiData) {
 // Phase 2: Temperature thread
 // =====================================================================
 void ModuleCoordinator::TemperatureLoop(tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-temp");
     while (!st.stop_requested()) {
         try {
             auto temps = TemperatureWrapper::GetTemperatures();

@@ -9,6 +9,7 @@
 #include "memory/MemoryInfo.h"
 #include "power/PowerInfo.h"
 #include "Utils/Logger.h"
+#include "Utils/ThreadName.h"
 
 #include <thread>
 #include <chrono>
@@ -38,6 +39,7 @@
 // E-core freq then sleeps for 500 ms (minus the elapsed collection time).
 // =====================================================================
 void CpuLoop(ModuleData& data, tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-cpu");
 #ifdef TCMT_LINUX
     // Linux: /proc/stat is the source of truth for both the aggregate and the
     // per-CPU values. SampleCpu() caches the result for Snapshot(), so the UI
@@ -133,6 +135,7 @@ void CpuLoop(ModuleData& data, tcmt::compat::StopToken st) {
 // directly via host_statistics64.
 // =====================================================================
 void MemoryLoop(ModuleData& data, tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-memory");
     Logger::Info("MemoryLoop: started");
 
     while (!st.stop_requested()) {
@@ -227,6 +230,7 @@ void MemoryLoop(ModuleData& data, tcmt::compat::StopToken st) {
 // battery percentage and AC adapter status.
 // =====================================================================
 void PowerLoop(ModuleData& data, tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-power");
     Logger::Info("PowerLoop: started");
 
     while (!st.stop_requested()) {

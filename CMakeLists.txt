@@ -87,6 +87,22 @@ include(Platform)
 include(Options)
 include(Dependencies)
 
+# Local development: keep the optimised build but make it debuggable. The
+# option also switches the bundle to the get-task-allow entitlements, without
+# which macOS refuses to attach.
+option(TCMT_DEBUG_ATTACH "Build with debug info and a debuggable bundle signature" OFF)
+if(TCMT_DEBUG_ATTACH)
+    string(APPEND CMAKE_CXX_FLAGS_RELEASE " -g")
+    string(APPEND CMAKE_C_FLAGS_RELEASE " -g")
+endif()
+
+# Keep frame pointers so Instruments, sample(1) and lldb give usable stacks
+# instead of guessing through omitted frames.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer")
+    string(APPEND CMAKE_C_FLAGS_DEBUG " -fno-omit-frame-pointer")
+endif()
+
 # 平台检测和配置
 tcmt_detect_platform()
 

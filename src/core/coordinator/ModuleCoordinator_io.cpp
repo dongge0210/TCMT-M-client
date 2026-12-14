@@ -3,6 +3,7 @@
 #include "disk/DiskInfo.h"
 #include "network/NetworkAdapter.h"
 #include "Utils/Logger.h"
+#include "Utils/ThreadName.h"
 
 #ifdef TCMT_WINDOWS
 #include "Utils/WMIManager.h"
@@ -16,6 +17,7 @@
 //   Each cycle: create DiskInfo, call GetDisks(), lock and copy to data_.
 // ============================================================================
 void ModuleCoordinator::DiskLoop(tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-disk");
     Logger::Debug("DiskLoop: started");
 
     while (!st.stop_requested()) {
@@ -63,6 +65,7 @@ void ModuleCoordinator::DiskLoop(tcmt::compat::StopToken st) {
 //     macOS:   NetworkAdapter() default constructor is fine.
 // ============================================================================
 void ModuleCoordinator::NetworkLoop(tcmt::compat::StopToken st) {
+    tcmt::SetCurrentThreadName("collect-net");
     Logger::Debug("NetworkLoop: started");
 
     while (!st.stop_requested()) {

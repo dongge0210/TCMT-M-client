@@ -3,6 +3,7 @@
 #include "Updater.h"
 #include "I18n.h"
 #include "Utils/Logger.h"
+#include "Utils/ThreadName.h"
 #include "nlohmann/json.hpp"
 
 #include <cstring>
@@ -294,6 +295,7 @@ bool Updater::VerifyManifest(const std::string& manifestJson, const std::string&
 }
 
 void Updater::CheckThread() {
+    tcmt::SetCurrentThreadName("update-check");
     SetStatus(State::Checking, tcmt::Tr("update.checking"), &state_, &mutex_, &status_);
 
     std::string releaseJson;
@@ -366,6 +368,7 @@ void Updater::CheckThread() {
 }
 
 void Updater::DownloadThread() {
+    tcmt::SetCurrentThreadName("update-download");
     if (assetUrl_.empty() || exePath_.empty()) {
         SetStatus(State::Failed, tcmt::Tr("update.fail.url"), &state_, &mutex_, &status_);
         return;

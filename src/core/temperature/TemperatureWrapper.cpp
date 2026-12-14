@@ -1,5 +1,6 @@
 #include "TemperatureWrapper.h"
 #include "../Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 
 #include <algorithm>
 #include <cmath>
@@ -982,6 +983,7 @@ static double parse_temp_line(const char* line) {
 }
 
 static void powermetrics_thread_func(void) {
+    tcmt::SetCurrentThreadName("powermetrics");
     Logger::Debug("TemperatureWrapper: powermetrics thread started");
 
     // Warm up: wait 5s before first run so system settles

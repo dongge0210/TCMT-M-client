@@ -81,7 +81,7 @@
            command line on newer toolsets, so ConfigManager.obj was built for
            EnC and the linker kept warning LNK4075. Pin the format. -->
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <PreprocessorDefinitions>_DEBUG;_CONSOLE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;WIN32_LEAN_AND_MEAN;TCMT_WINDOWS;
+      <PreprocessorDefinitions>_DEBUG;TCMT_THREAD_NAMES=1;_CONSOLE;_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS;WIN32_LEAN_AND_MEAN;TCMT_WINDOWS;
 NOMINMAX;
 PDC_NCMOUSE;
 CURL_STATICLIB;
