@@ -4683,15 +4683,19 @@ void TuiApp::Run() {
     // Pointer-position reports drive the hover cue on panel titles, process
     // rows and the Connections row. Terminals that do not send them simply
     // never show the cue; PDCurses has no such mode, so Windows is excluded.
-    mmask_t mouseMask = ALL_MOUSE_EVENTS;
+    // Xcode's debug console and other captured stdout are not a terminal: the
+    // mouse-tracking escapes would be printed as text and pile up there, so
+    // only turn mouse reporting on for a real tty.
+    const bool stdoutIsTty = isatty(STDOUT_FILENO) != 0;
+    mmask_t mouseMask = stdoutIsTty ? ALL_MOUSE_EVENTS : 0;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
-    mouseMask |= REPORT_MOUSE_POSITION;
+    if (stdoutIsTty) mouseMask |= REPORT_MOUSE_POSITION;
 #endif
-    mousemask(mouseMask, nullptr);
+    if (stdoutIsTty) mousemask(mouseMask, nullptr);
     // The log page is read-and-copy territory: drop mouse reporting while it
     // is open so the terminal's own selection works, then restore the mask.
     auto syncLogMouse = [&](bool logMode) {
-        mousemask(logMode ? 0 : mouseMask, nullptr);
+        if (stdoutIsTty) mousemask(logMode ? 0 : mouseMask, nullptr);
     };
 
     InitColors();
