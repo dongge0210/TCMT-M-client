@@ -150,3 +150,7 @@ cpp-results.sarif
 
 # Old Avalonia five-screen views, already merged into the overview
 AvaloniaUI/_archive/
+
+# Xcode-generated build tree and local profiler dumps
+/build-xcode/
+/profile.json.gz
