@@ -449,8 +449,13 @@ void PowerInfo::Detect() {
             CFMutableDictionaryRef props = nullptr;
             if (IORegistryEntryCreateCFProperties(batteryEntry, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
                 auto readInt = [props](const char* key) -> uint32_t {
-                    CFNumberRef val = (CFNumberRef)CFDictionaryGetValue(props, CFStringCreateWithCString(
-                        kCFAllocatorDefault, key, kCFStringEncodingUTF8));
+                    CFStringRef cfKey = CFStringCreateWithCString(
+                        kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+                    if (!cfKey) return 0;
+
+                    CFNumberRef val = (CFNumberRef)CFDictionaryGetValue(props, cfKey);
+                    CFRelease(cfKey);
+
                     if (val && CFGetTypeID(val) == CFNumberGetTypeID()) {
                         int v = 0;
                         CFNumberGetValue(val, kCFNumberIntType, &v);
