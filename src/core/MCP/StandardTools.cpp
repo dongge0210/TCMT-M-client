@@ -378,14 +378,14 @@ nlohmann::json SystemSummary(ipc::IPCClient& ipc, bool useIpc) {
         j["os"] = ipc.ReadString("os/version").value_or("");
         j["cpu"] = ipc.ReadString("cpu/name").value_or("");
         j["cores"] = ipc.ReadInt32("cpu/cores/physical").value_or(0);
-        j["memoryTotal"] = ipc.ReadUInt64("memory/total").value_or(0);
+        j["ramTotal"] = ipc.ReadUInt64("memory/total").value_or(0);
         return j;
     }
     OSInfo os; CpuInfo cpu; MemoryInfo mem;
     j["os"] = os.GetVersion();
     j["cpu"] = cpu.GetName();
     j["cores"] = cpu.GetTotalCores();
-    j["memoryTotal"] = mem.GetTotalPhysical();
+    j["ramTotal"] = mem.GetTotalPhysical();
     return j;
 }
 
@@ -428,8 +428,8 @@ nlohmann::json Processes(ipc::IPCClient& ipc, bool useIpc, const nlohmann::json&
     if (limit > 100) limit = 100;
 
     const char* key = "cpu";
-    if (sort == "memory" || sort == "mem") key = "mem";
-    else if (sort != "cpu") throw std::runtime_error("sort must be cpu or memory");
+    if (sort == "ram" || sort == "memory" || sort == "mem") key = "mem";
+    else if (sort != "cpu") throw std::runtime_error("sort must be cpu or ram");
 
     std::vector<nlohmann::json> rows;
     rows.reserve(parsed.size());
@@ -456,7 +456,7 @@ nlohmann::json Overview(ipc::IPCClient& ipc, bool useIpc) {
     nlohmann::json j;
     j["os"] = sys.value("os", "");
     j["cpu"] = {{"name", cpu.value("name", "")}, {"usage", cpu.value("usage", 0.0)}};
-    j["memory"] = {
+    j["ram"] = {
         {"usedBytes",  mem.value("used", 0ULL)},
         {"totalBytes", mem.value("total", 0ULL)},
         {"availableBytes", mem.value("available", 0ULL)},
@@ -514,8 +514,8 @@ void RegisterStandardTools(MCPServer& server, ipc::IPCClient& ipc, bool useIpc) 
                 {"description", "Maximum number of processes to return."},
             }},
             {"sort", {
-                {"type", "string"}, {"enum", {"cpu", "memory"}}, {"default", "cpu"},
-                {"description", "Rank processes by CPU percent or resident memory."},
+                {"type", "string"}, {"enum", {"cpu", "ram"}}, {"default", "cpu"},
+                {"description", "Rank processes by CPU percent or resident RAM."},
             }},
         }},
         {"additionalProperties", false},
@@ -528,11 +528,11 @@ void RegisterStandardTools(MCPServer& server, ipc::IPCClient& ipc, bool useIpc) 
             return Dispatch("cpu", [&](bool u) { return CpuStatus(ipc, u); });
         });
 
-    server.RegisterTool("get_memory",
-        "Physical memory in bytes: total, available, used, and the macOS compressed "
+    server.RegisterTool("get_ram",
+        "Physical RAM in bytes: total, available, used, and the macOS compressed "
         "segment when the collector reports it.",
         noArgs, true, [&ipc](const nlohmann::json&) {
-            return Dispatch("memory", [&](bool u) { return MemoryStatus(ipc, u); });
+            return Dispatch("ram", [&](bool u) { return MemoryStatus(ipc, u); });
         });
 
     server.RegisterTool("get_gpu_status",
@@ -571,14 +571,14 @@ void RegisterStandardTools(MCPServer& server, ipc::IPCClient& ipc, bool useIpc) 
         });
 
     server.RegisterTool("get_system_info",
-        "OS version, CPU model, core count and total physical memory in bytes.",
+        "OS version, CPU model, core count and total physical RAM in bytes.",
         noArgs, true, [&ipc](const nlohmann::json&) {
             return Dispatch("system", [&](bool u) { return SystemSummary(ipc, u); });
         });
 
     server.RegisterTool("get_processes",
-        "Top processes ranked by CPU percent or resident memory, with pid, name, "
-        "resident memory in bytes and CPU percent. Requires the running collector; "
+        "Top processes ranked by CPU percent or resident RAM, with pid, name, "
+        "resident RAM in bytes and CPU percent. Requires the running collector; "
         "the list is the collector's own top sample, not a full process table.",
         processSchema, true,
         [&ipc](const nlohmann::json& args) {
@@ -595,7 +595,7 @@ void RegisterStandardTools(MCPServer& server, ipc::IPCClient& ipc, bool useIpc) 
 
     server.RegisterTool("get_system_overview",
         "One-call summary: OS, uptime in seconds, process count, load average (1/5/15), "
-        "CPU usage percent, memory used/total bytes, GPU usage percent, aggregate network "
+        "CPU usage percent, RAM used/total bytes, GPU usage percent, aggregate network "
         "throughput in bytes per second, and fan count. Use get_temperatures for sensors.",
         noArgs, true, [&ipc](const nlohmann::json&) {
             return Dispatch("overview", [&](bool u) { return Overview(ipc, u); });

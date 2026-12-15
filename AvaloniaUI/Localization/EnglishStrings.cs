@@ -86,7 +86,7 @@ internal static class EnglishStrings
         ["未连接采集端 —— 下面的值等连上再填"] = "Collector not connected — values fill in once it does",
         ["CPU"] = "CPU",
         ["GPU"] = "GPU",
-        ["内存"] = "Memory",
+        ["内存"] = "RAM",
         ["磁盘"] = "Disk",
         ["卷"] = "Volume",
         ["网卡"] = "NIC",

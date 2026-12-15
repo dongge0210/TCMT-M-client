@@ -39,7 +39,7 @@ TCMT-M collects system and hardware information using native operating system in
 Monitoring capabilities include:
 
 - CPU information and utilization.
-- Memory usage and system memory information.
+- RAM usage and system RAM information.
 - GPU information and utilization.
 - Storage and disk health information.
 - Network information.
@@ -82,16 +82,16 @@ It allows compatible AI applications and MCP clients to retrieve system telemetr
 All builds expose the same tools; only the data behind them differs by platform.
 
 - `get_cpu_status` - CPU model, core topology, usage percent, frequency, temperature
-- `get_memory` - total, available and used memory in bytes
-- `get_gpu_status` - GPU name, usage percent, memory and temperature
+- `get_ram` - total, available and used RAM in bytes
+- `get_gpu_status` - GPU name, usage percent, VRAM and temperature
 - `get_disk_health` - logical volumes plus physical disks and SMART health
 - `get_battery_info` - charge, AC state, capacity, health, temperature, wattage
 - `get_network_info` - adapters, link speed and throughput in bytes per second
 - `get_temperatures` - every readable temperature sensor in degrees Celsius
-- `get_system_info` - OS version, CPU model, core count, total memory
-- `get_processes` - top processes by CPU or memory (`limit`, `sort`)
+- `get_system_info` - OS version, CPU model, core count, total RAM
+- `get_processes` - top processes by CPU or RAM (`limit`, `sort`)
 - `get_fans` - fan count, names and current RPM
-- `get_system_overview` - one-call summary of CPU, memory, GPU, network, uptime and load
+- `get_system_overview` - one-call summary of CPU, RAM, GPU, network, uptime and load
 
 Every tool is read-only and annotated as such. Tools that need the running collector
 report an error instead of returning zeroed data when the collector is not running.
@@ -509,13 +509,13 @@ However, the returned data may differ depending on the selected data path and pl
 | Tool | Returns |
 |---|---|
 | `get_cpu_status` | CPU name, usage, core counts, per-cluster frequency, temperature |
-| `get_memory` | Total, used and available physical memory |
-| `get_gpu_status` | GPU name, utilisation and memory |
+| `get_ram` | Total, used and available physical RAM |
+| `get_gpu_status` | GPU name, utilisation and VRAM |
 | `get_disk_health` | Logical volumes plus physical disks and their SMART support |
 | `get_battery_info` | Charge percentage and AC state |
 | `get_network_info` | Adapters with address, link type, speed and throughput |
 | `get_temperatures` | Every temperature sensor the platform exposes |
-| `get_system_info` | OS version, CPU name, core count, memory total |
+| `get_system_info` | OS version, CPU name, core count, RAM total |
 
 All eight are registered on every platform. What each one can fill in still depends on the platform and on which data path was selected at startup — for example, per-cluster frequencies and battery data are empty on desktops without them, and the temperature list on Windows only contains what the hardware bridge exposes.
 

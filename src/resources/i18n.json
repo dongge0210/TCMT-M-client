@@ -1036,7 +1036,7 @@
     "zh-Hans": "GPU 占用"
   },
   "process.memory": {
-    "en": "Memory",
+    "en": "RAM",
     "zh-Hans": "内存"
   },
   "process.cpu_time": {
@@ -1113,7 +1113,7 @@
   "mem.pressure.normal": { "en": "normal", "zh-Hans": "正常" },
   "mem.pressure.warning": { "en": "warning", "zh-Hans": "警告" },
   "mem.pressure.critical": { "en": "critical", "zh-Hans": "严重" },
-  "details.ram": { "en": " Memory Details ", "zh-Hans": " 内存详情 " },
+  "details.ram": { "en": " RAM Details ", "zh-Hans": " 内存详情 " },
   "power.thermal": { "en": "Thermal:", "zh-Hans": "热状态：" },
   "power.battery": { "en": "Battery:", "zh-Hans": "电池：" },
   "power.cycles": { "en": "Cycles:", "zh-Hans": "循环：" },

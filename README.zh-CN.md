@@ -82,14 +82,14 @@ TCMT-M 提供基于标准输入和标准输出（stdio）的 MCP 接口，使用
 **Windows：**
 
 - `get_cpu_status`
-- `get_memory`
+- `get_ram`
 - `get_gpu_status`
 - `get_system_info`
 
 **macOS 和 Linux：**
 
 - `get_cpu_status`
-- `get_memory`
+- `get_ram`
 - `get_gpu_status`
 - `get_disk_health`
 - `get_battery_info`
