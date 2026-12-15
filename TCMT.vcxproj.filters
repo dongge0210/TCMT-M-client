@@ -224,7 +224,10 @@
     <ClCompile Include="src\core\temperature\IntelMchbarReader.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="src\main.cpp">
+    <ClCompile Include="src\main_windows.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\main_common.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\core\Config\ConfigManager.cpp">

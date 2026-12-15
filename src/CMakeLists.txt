@@ -208,6 +208,7 @@ list(APPEND CORE_MODULES_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/generated/i18n_dat
 # Build TCMTCore static library
 # ============================================================
 add_library(TCMTCore STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/main_common.cpp
     ${PLATFORM_SOURCES}
     ${UTILS_SOURCES}
     ${CORE_MODULES_SOURCES}
@@ -734,9 +735,9 @@ endif()
 # Build executable
 # ============================================================
 if(TCMT_WINDOWS)
-    # Windows: use main.cpp (with TUI support via #ifdef)
+    # Windows: use main_windows.cpp (with TUI support via #ifdef)
     add_executable(TCMT-M
-        ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/main_windows.cpp
     )
 
 elseif(TCMT_MACOS)

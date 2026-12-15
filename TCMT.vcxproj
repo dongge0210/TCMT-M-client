@@ -305,7 +305,8 @@ if errorlevel 1 exit /b 1</Command>
     <ClCompile Include="src\core\Utils\WinUtils.cpp" />
     <ClCompile Include="src\core\Utils\WMIManager.cpp" />
     <ClCompile Include="src\core\Utils\TpmBridge.cpp" />
-    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\main_windows.cpp" />
+    <ClCompile Include="src\main_common.cpp" />
     <ClCompile Include="src\tui\TuiApp.cpp" />
     <ClCompile Include="src\tui\LogWindow.cpp" />
     <ClCompile Include="src\core\etw\EtwMonitor.cpp" />

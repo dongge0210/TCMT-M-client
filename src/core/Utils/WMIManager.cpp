@@ -11,7 +11,7 @@ WmiManager::~WmiManager() {
 }
 
 void WmiManager::Initialize() {
-    // COM is already initialized by main.cpp, only need to verify security here
+    // COM is already initialized by main_windows.cpp, only need to verify security here
     HRESULT hres = CoInitializeSecurity(
         NULL,
         -1,

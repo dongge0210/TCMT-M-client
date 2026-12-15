@@ -19,6 +19,7 @@
 
 #include "core/Utils/LogBuffer.h"
 #include "core/I18n.h"
+#include "main_common.h"
 #include <functional>
 #include <string>
 // pid_t: POSIX on macOS/Linux, need explicit definition on Windows
@@ -37,12 +38,6 @@ typedef struct _win_st WINDOW;
 #endif
 
 namespace tcmt {
-
-// Hardware sampling cadence (ms). These bounds mirror the "sampling.intervalMs"
-// rule in ConfigManager — keep the two in sync.
-inline constexpr int kSampleIntervalDefaultMs = 500;
-inline constexpr int kSampleIntervalMinMs = 200;
-inline constexpr int kSampleIntervalMaxMs = 5000;
 
 // Server push settings, editable from the TUI settings page (press S).
 // The TUI renders these; on save it invokes the handler with the edited

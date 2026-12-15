@@ -530,7 +530,8 @@ TCMT-M-client/
 │   │   ├── IPC/
 │   │   └── ...
 │   ├── third_party/        # 第三方依赖
-│   ├── main.cpp            # Windows 入口
+│   ├── main_windows.cpp    # Windows 入口
+│   ├── main_common.cpp     # 三个入口共用的部分
 │   ├── main_mac.cpp        # macOS 入口
 │   └── main_linux.cpp      # Linux 入口
 ├── tests/                  # 测试

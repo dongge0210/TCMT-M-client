@@ -542,7 +542,8 @@ TCMT-M-client/
 │   │   ├── IPC/
 │   │   └── ...
 │   ├── third_party/        # Third-party dependencies
-│   ├── main.cpp            # Windows entry point
+│   ├── main_windows.cpp    # Windows entry point
+│   ├── main_common.cpp     # Pieces shared by the three entry points
 │   ├── main_mac.cpp        # macOS entry point
 │   └── main_linux.cpp      # Linux entry point
 ├── tests/                  # Tests

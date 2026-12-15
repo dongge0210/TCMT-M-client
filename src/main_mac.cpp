@@ -492,7 +492,7 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
     addF("gpu/freq",              offsetof(B, gpuFreq));
     addB("gpu/0/isVirtual",       offsetof(B, gpuIsVirtual));
     addB("gpu/0/unified",         offsetof(B, gpuUnified));
-    // 整份 GPU 列表：gpu/0/* 只有主卡，多卡机器上其余的卡走这里
+    
     addS("gpu/json",              offsetof(B, gpuJson), sizeof(B::gpuJson));
 
     // Disks (up to 4)
@@ -500,7 +500,7 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
         char p[32]; snprintf(p, sizeof(p), "disk/%d/", i);
         uint32_t base = offsetof(B, disks) + i * sizeof(B::DiskSlot);
         addS((std::string(p)+"label").c_str(), base + offsetof(B::DiskSlot, label), 32);
-        // 挂载点。字段名上限 31 字符（IPC_FIELD_NAME_LEN=32），"disk/3/mountPoint" 是 18，够。
+        // Mount point. The field name limit is 31 characters (IPC_FIELD_NAME_LEN=32), "disk/3/mountPoint" is 18, It's enough.
         addS((std::string(p)+"mountPoint").c_str(), base + offsetof(B::DiskSlot, mountPoint), 64);
         addU64((std::string(p)+"total").c_str(), base + offsetof(B::DiskSlot, totalSize));
         addU64((std::string(p)+"used").c_str(),  base + offsetof(B::DiskSlot, usedSpace));
@@ -522,7 +522,7 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
         addU64((std::string(p)+"uploadSpeed").c_str(),   base + offsetof(B::NetSlot, uploadSpeed));
     }
 
-    // 温度传感器：一个字段装完整份，形状见 IPCData.h 的 sensorsJson
+    // Temperature sensors: a single field holds the complete data, see IPCData.h for the shape of sensorsJson
     addS("sensors/json", offsetof(B, sensorsJson), 4096);
 
     // Physical disks (up to 8)
@@ -545,8 +545,8 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
     addI("wifi/rssi",        offsetof(B, wifi.rssi));
     addI("wifi/channel",     offsetof(B, wifi.channel));
     addS("wifi/security",    offsetof(B, wifi.security), 16);
-    // band / gen 采集端一直在收（WiFiInfo.mm），Windows 侧也一直有注册，
-    // 只有 macOS 这边漏了两行 —— 结果是 C# 用 ?? "" 读到空串，界面上频段和代数永远空着。
+    // Band and generation are collected by WiFiInfo.mm; the Windows schema
+    // registers the same two fields.
     addS("wifi/band",        offsetof(B, wifi.band), 8);
     addS("wifi/gen",         offsetof(B, wifi.wifiGen), 12);
     addB("wifi/powerOn",     offsetof(B, wifi.powerOn));
@@ -565,7 +565,7 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
     }
     addU8("fan/count", offsetof(B, fanCount));
 
-    // ─── 5. 进程列表：一个字段装完整份，形状见 IPCData.h 的 processesJson ───
+    // ─── 5. Process list: a single field holds the complete data, see IPCData.h for the shape of processesJson ───
     addS("proc/json", offsetof(B, processesJson), 16384);
 
     // ─── 7. Battery detail ───
@@ -580,7 +580,7 @@ static void BuildIPCDataBlockSchema(tcmt::ipc::SchemaHeader& header,
     addB("battery/isCharging",       offsetof(B, batteryIsCharging));
     addB("battery/isPresent",        offsetof(B, batteryIsPresent));
 
-    // ─── 6. 逐核传感器：一个字段装完整份，形状见 IPCData.h 的 cpuCoresJson ───
+    // ─── 6. Per-core sensors: a single field holds the complete data, see IPCData.h for the shape of cpuCoresJson ───
     addS("cpu/cores/json", offsetof(B, cpuCoresJson), sizeof(B::cpuCoresJson));
 
     // ─── System info (load avg, process count, uptime) ───
@@ -603,14 +603,8 @@ static std::string FormatSize(uint64_t bytes) {
     return ss.str();
 }
 
-// Sanitize strings embedded in the hand-built snapshot JSON (strip quotes).
-static std::string JsonSafe(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) {
-        if (c == '"' || c == '\\') c = '_';
-    }
-    return out;
-}
+// Sanitize strings embedded in the hand-built snapshot JSON (shared helper).
+using tcmt::app::JsonSafe;
 
 // Loop stall diagnostics: the stage marker is set before each major block of
 // the monitor loop so a hung sensor call can be located after the fact
@@ -675,104 +669,24 @@ static tcmt::ServerSettings s_pendingSettings;
 // Guarded by s_settingsMutex; never read the raw enrollCode across threads.
 static std::string s_enrollCode;
 
-// ── IPC 配置通道：允许客户端改的键 ────────────────────────────────────────
+// ── IPC configs pipeline: keys that the client is allowed to modify ────────────────────────────────────────
 //
-// 白名单是**必须**的，不是保守。g_cfg 里除了用户配置，还存着采集端自己每个周期
-// 写进去的运行时快照（os.version / cpu.name / memory.total …）和一堆内部键。
-// 没有白名单，客户端一个请求就能把它们写坏 —— 而且写进去的还是合法 JSON，
-// 要等下次重启读配置才发现不对。
+// whitelists is **mandatory**, not conservative. In g_cfg, besides user configuration, there are also runtime snapshots written by the collector every cycle
+// (os.version / cpu.name / memory.total …) and a bunch of internal keys.
+// Without a whitelist, a single client request can corrupt them — and the written JSON is still valid,
+// the misconfiguration will only be discovered on the next restart when reading the configuration.
 //
-// 每个键带类型，是因为 JSON 里的 true / 1 / "1" 必须落到 ConfigManager 不同的
-// Set* 上。类型猜错的后果比不生效更糟：值写进去了、界面也显示改了，但它永远不生效。
+// Each key has a type because true / 1 / "1" in JSON must be mapped to different Set* methods in ConfigManager.
+// Guessing the type wrong is worse than it not taking effect: the value is written, the UI shows it changed, but it will never take effect.
 namespace {
 
-enum class CfgType { Bool, Int, Str };
+// Server-pushed collection switches and reporting interval (shared with the
+// other platform entry points, see main_common.cpp).
+static tcmt::app::PushedConfig g_pushed;
 
-struct CfgKey {
-    const char* key;
-    CfgType     type;
-};
-
-constexpr CfgKey kClientConfigKeys[] = {
-    { "server.enabled",      CfgType::Bool },
-    { "server.url",          CfgType::Str  },
-    { "server.insecure",     CfgType::Bool },
-    { "server.intervalSec",  CfgType::Int  },
-    { "server.enroll",       CfgType::Str  },
-    { "sampling.intervalMs", CfgType::Int  },
-    { "ui.language",         CfgType::Str  },
-    { "ui.hover",            CfgType::Bool },
-    { "ui.charts",           CfgType::Bool },
-    { "ui.temp_na_warn",     CfgType::Bool },
-};
-
-const CfgKey* FindCfgKey(const std::string& key) {
-    for (const auto& k : kClientConfigKeys) {
-        if (key == k.key) return &k;
-    }
-    return nullptr;
-}
-
-// ── 服务端下发的开关 ──
-// 由上传线程写入、采集线程读取。空表表示「服务端没下过命令，全采」，
-// 这和「全部打开」不是一回事：前者在服务端新增 section 时自动跟随。
-std::mutex g_pushedMutex;
-std::map<std::string, bool> g_pushedCollect;
-int g_pushedIntervalSec = 0;  // 0 = 没有待应用的上报间隔
-
-/// 每个 section 对应的快照键。关掉某个 section 只删这些键，
-/// 表里没有的东西一律保留：丢掉没人要求的读数等于丢数据。
-const std::map<std::string, std::vector<const char*>>& SectionKeys() {
-    static const std::map<std::string, std::vector<const char*>> table = {
-        {"cpu",     {"cpu_usage", "cpu_name"}},
-        {"memory",  {"memory_used", "memory_total"}},
-        {"gpu",     {"gpu_usage", "gpu_temp", "gpu_name"}},
-        {"thermal", {"cpu_temp", "temperatures"}},
-        {"motion",  {"ax", "ay", "az", "gx", "gy", "gz", "lidAngle", "hb", "imut"}},
-        {"storage", {"disks"}},
-        {"network", {"net"}},
-        {"power",   {"battery"}},
-    };
-    return table;
-}
-
-/// 按服务端的开关裁剪一条快照。全部打开时原样返回，热路径不解析 JSON。
-std::string ApplySectionFilter(std::string body) {
-    std::vector<std::string> off;
-    {
-        std::lock_guard<std::mutex> lk(g_pushedMutex);
-        for (const auto& entry : g_pushedCollect) {
-            if (!entry.second) off.push_back(entry.first);
-        }
-    }
-    if (off.empty()) return body;
-    try {
-        nlohmann::json j = nlohmann::json::parse(body);
-        for (const auto& section : off) {
-            const auto keys = SectionKeys().find(section);
-            if (keys == SectionKeys().end()) continue;
-            for (const char* key : keys->second) j.erase(key);
-        }
-        return j.dump();
-    } catch (...) {
-        return body;  // 裁不掉也比丢一条样本强
-    }
-}
-
-/// 当前配置值，交给 IPCServer 在客户端握手完成后推过去。
-std::string BuildConfigSnapshotJson() {
-    nlohmann::json j;
-    j["server.enabled"]      = g_cfg.GetBool("server.enabled", false);
-    j["server.url"]          = g_cfg.GetString("server.url", "");
-    j["server.insecure"]     = g_cfg.GetBool("server.insecure", false);
-    j["server.intervalSec"]  = g_cfg.GetInt("server.intervalSec", 2);
-    j["sampling.intervalMs"] = g_sampleIntervalMs.load();
-    j["ui.language"]         = g_cfg.GetString("ui.language", "en");
-    j["ui.hover"]            = g_cfg.GetBool("ui.hover", true);
-    j["ui.charts"]           = g_cfg.GetBool("ui.charts", true);
-    j["ui.temp_na_warn"]     = g_cfg.GetBool("ui.temp_na_warn", true);
-    return j.dump();
-}
+// ── switches that issued by server ──
+// Collect table, reporting interval and snapshot filtering live in
+// tcmt::app::PushedConfig (main_common.cpp); g_pushed is the per-process state.
 
 } // namespace
 
@@ -1040,7 +954,7 @@ int main(int argc, char* argv[]) {
             Logger::Info("MCP: connected to running TCMT-M via IPC");
             ipc.ClosePipe(); // free server slot for other clients (Avalonia)
         } else {
-            // 可选能力的探测：走直读是正常路径，不是降级，按约定压到 DEBUG
+            // option abiliatily check: direct reading is the normal path, not a fallback, according to convention, log at DEBUG level
             Logger::Debug("MCP: IPC unavailable, using direct hardware reads");
         }
 
@@ -1094,72 +1008,29 @@ int main(int argc, char* argv[]) {
         Logger::Warn("IPC server start failed: " + ipcServer.GetLastError());
     }
 
-    // 客户端（Avalonia 设置页）读写配置的入口。服务端不认识键名，只负责搬 JSON；
-    // 认键、校验、落盘、让探针重启，都在这里 —— 只有 main 有 g_cfg 和那套 pending 机制。
+    // Entry point for the Avalonia settings page to read and write configuration.
+    // Whitelist, type checks and saving live in tcmt::app::ApplyClientConfigSet;
+    // applying the new settings to the probe stays here because only main owns
+    // the pending settings and the enrollment code.
     ipcServer.SetConfigBridge(
-        [] { return BuildConfigSnapshotJson(); },
+        [] { return tcmt::app::BuildConfigSnapshotJson(g_cfg, g_sampleIntervalMs.load()); },
         [&ipcServer, &enrollCode](const std::string& payload) {
-            nlohmann::json in;
-            try {
-                in = nlohmann::json::parse(payload);
-            } catch (const std::exception& e) {
-                Logger::Warn(std::string("IPC: ConfigSet 不是合法 JSON，丢弃: ") + e.what());
-                return;
-            }
-            if (!in.is_object()) {
-                Logger::Warn("IPC: ConfigSet 不是 JSON 对象，丢弃");
-                return;
-            }
+            const auto res = tcmt::app::ApplyClientConfigSet(payload, g_cfg);
+            if (res.applied == 0) return;
 
-            int applied = 0;
-            for (auto it = in.begin(); it != in.end(); ++it) {
-                const CfgKey* k = FindCfgKey(it.key());
-                if (!k) {
-                    // 不认识的键说出来，不静默忽略：它意味着客户端和服务端的版本对不上，
-                    // 而静默会让对面以为改成功了。
-                    Logger::Warn("IPC: ConfigSet 含白名单外的键，忽略: " + it.key());
-                    continue;
-                }
-                try {
-                    switch (k->type) {
-                        case CfgType::Bool:
-                            if (!it.value().is_boolean()) throw std::runtime_error("要布尔值");
-                            g_cfg.SetBool(k->key, it.value().get<bool>());
-                            break;
-                        case CfgType::Int:
-                            if (!it.value().is_number_integer()) throw std::runtime_error("要整数");
-                            g_cfg.SetInt(k->key, it.value().get<int>());
-                            break;
-                        case CfgType::Str:
-                            if (!it.value().is_string()) throw std::runtime_error("要字符串");
-                            g_cfg.SetString(k->key, it.value().get<std::string>());
-                            break;
-                    }
-                    applied++;
-                } catch (const std::exception& e) {
-                    Logger::Warn(std::string("IPC: ConfigSet 的 ") + k->key + " 类型不对（" +
-                                 e.what() + "），忽略");
-                }
-            }
-
-            if (applied == 0) return;
-
-            g_cfg.Save();
-
-            // 采样间隔除了落盘还要喂那个原子量 —— 主循环读的是它，不是文件。
+            // The main loop reads the atomic, not the config file.
             const int ms = g_cfg.GetInt("sampling.intervalMs", g_sampleIntervalMs.load());
-            g_sampleIntervalMs.store(
-                std::max(tcmt::kSampleIntervalMinMs, std::min(tcmt::kSampleIntervalMaxMs, ms)));
+            g_sampleIntervalMs.store(tcmt::app::ClampSampleIntervalMs(ms));
 
-            // 上传那几项要让探针按新值重启，和 TUI 按 S 保存走的是同一条路。
+            // Restart the probe with the new value, same as S in the TUI.
             tcmt::ServerSettings s;
             s.enabled     = g_cfg.GetBool("server.enabled", false);
             s.url         = g_cfg.GetString("server.url", "");
             s.insecure    = g_cfg.GetBool("server.insecure", false);
             s.intervalSec = g_cfg.GetInt("server.intervalSec", 2);
-            // Only take the code when the client actually sent it — otherwise
-            // an unrelated config change would look like an identity change.
-            if (in.contains("server.enroll")) {
+            // Only take the code when the client actually sent it; otherwise an
+            // unrelated change would look like an identity change.
+            if (res.enrollProvided) {
                 s.enroll = g_cfg.GetString("server.enroll", "");
             } else {
                 std::lock_guard<std::mutex> lock(s_settingsMutex);
@@ -1171,9 +1042,8 @@ int main(int argc, char* argv[]) {
                 s_settingsPending = true;
             }
 
-            Logger::Info("IPC: 客户端改了 " + std::to_string(applied) + " 项配置，已保存并生效");
-
-            // 回推一份：改的那个客户端要靠它把界面和落盘的值对齐
+            Logger::Info("IPC: client change " + std::to_string(res.applied) +
+                         " config(s), saved and applied");
             ipcServer.BroadcastConfigSnapshot();
         });
 
@@ -1368,15 +1238,12 @@ int main(int argc, char* argv[]) {
     static ServerProbe s_probe;
     s_probe.SetEnrollCode(enrollCode);
     s_probe.SetUploadIntervalSec(intervalSec);
-    // 这台机器拿得到哪些 section。服务端据此区分「没有电池」和「读数丢了」。
+    // What sections that the machine got. The server uses this to distinguish between "no battery" and "reading lost".
     s_probe.SetSections({"cpu", "memory", "gpu", "thermal", "motion",
                          "storage", "network", "power"});
     s_probe.SetOnServerSettings([](const ServerProbe::ServerSettings& pushed) {
-        {
-            std::lock_guard<std::mutex> lk(g_pushedMutex);
-            g_pushedCollect = pushed.collect;
-            if (pushed.intervalSec >= 1) g_pushedIntervalSec = pushed.intervalSec;
-        }
+        g_pushed.SetCollect(pushed.collect);
+        g_pushed.SetIntervalSec(pushed.intervalSec);
         std::string off;
         for (const auto& entry : pushed.collect) {
             if (!entry.second) off += (off.empty() ? "" : ",") + entry.first;
@@ -1461,15 +1328,10 @@ int main(int argc, char* argv[]) {
                         havePending = true;
                     }
                 }
-                // 服务端下发的上报间隔。上传线程已经按新节奏发了，采集端跟着改，
-                // 否则队列里会按旧节奏堆积。
+                // update the upload interval if the server has pushed a new value
+                // AVOID PILE IN IN UPDATE INTERVAL
                 {
-                    int pushed = 0;
-                    {
-                        std::lock_guard<std::mutex> lock(g_pushedMutex);
-                        pushed = g_pushedIntervalSec;
-                        g_pushedIntervalSec = 0;
-                    }
+                    const int pushed = g_pushed.TakeIntervalSec();
                     if (pushed >= 1) {
                         const int cadence = (std::max)(1, (std::min)(pushed, 60));
                         if (cadence != intervalSec) {
@@ -1704,8 +1566,7 @@ int main(int argc, char* argv[]) {
                 btSampled = true;
             }
             {
-              const auto& wd = s_wifi.GetData();
-              // 网卡存在与无线电开没开分开报告，关掉时界面显示 Off 而不是隐藏
+              const auto& wd = s_wifi.GetData(); // wireless adapter and wifi status (data) should be merge in a same structure for display
               data.hasWiFi = wd.hasAdapter;
               data.wifiPowerOn = wd.powerOn;
               data.wifiConnected = wd.isConnected;
@@ -2206,8 +2067,8 @@ int main(int argc, char* argv[]) {
                         b->gpuFreq = static_cast<float>(data.gpuFreq);
                         b->gpuIsVirtual = false;
                         b->gpuUnified = data.gpuUnified;
-                        // 整份 GPU 列表（第 0 项为主卡）。上面的单值字段只装得下主卡，
-                        // 多卡机器（Intel Mac 的核显 + 独显）其余几块只在这里留得下。
+                        // whole GPU list（main GPU at index 0). The single-value fields above can only hold the main GPU,
+                        // On multi-GPU machines (Intel Mac with integrated + discrete GPU), the remaining GPUs can only be stored here.
                         {
                             std::vector<GpuSpec> specs;
                             if (gpuInfo) {
@@ -2225,9 +2086,9 @@ int main(int argc, char* argv[]) {
                                 }
                             }
                             if (!specs.empty()) {
-                                // 主卡换成这一帧的实时值 —— gpu/0/* 用的是同一批数。
-                                // coreClock 尤其要换：GpuInfo 那份里是 0，频率在 PowerMonitor 那边
-                                // （data.gpuFreq），不换就等于把「核心频率」这一行弄没了。
+                                // Replace the main GPU with the real-time values of this frame — gpu/0/* uses the same batch of data.
+                                // Especially need to update coreClock: in GpuInfo it's 0, the frequency is in PowerMonitor
+                                // (data.gpuFreq), if not updated, the "core clock" row will be missing.
                                 specs[0].memoryPercent = data.gpuMemoryPercent;
                                 specs[0].usage = data.gpuUsage;
                                 specs[0].temperature = data.gpuTemp;
@@ -2273,7 +2134,7 @@ int main(int argc, char* argv[]) {
                             n.uploadSpeed = data.adapters[ai].uploadSpeed;
                             b->adapterCount++;
                         }
-                        // 温度传感器：整份打包进一个字段，不再截到 10 个
+                        // temperature sensors
                         {
                             const std::string sensorsJson = SensorsToJson(data.temperatures);
                             std::strncpy(b->sensorsJson, sensorsJson.c_str(), sizeof(b->sensorsJson) - 1);
@@ -2330,8 +2191,8 @@ int main(int argc, char* argv[]) {
                     const auto& bd2 = s_bt.GetData();
                     b->bluetooth.powerOn = bd2.adapter.powerOn;
                     b->bluetooth.deviceCount = static_cast<int32_t>(bd2.devices.size());
-                    // name 装"已连接设备名"，不装适配器名（原来是后者，而且两端都没人读）。
-                    // 拼装逻辑与 Windows 侧共用 BluetoothInfo.h 的 JoinConnectedDeviceNames。
+                    // name holds "connected device names", not the adapter name (previously it was the latter, and no one reads it on either side).
+                    // share logic is shared with the Windows side in BluetoothInfo.h's JoinConnectedDeviceNames.
                     const std::string btNames =
                         JoinConnectedDeviceNames(bd2, sizeof(b->bluetooth.name) - 1);
                     std::strncpy(b->bluetooth.name, btNames.c_str(), sizeof(b->bluetooth.name) - 1);
@@ -2349,14 +2210,14 @@ int main(int argc, char* argv[]) {
                         }
                     }
 
-                    // ─── 5. 进程列表：整份打包进一个字段，不再截到 7 个 ───
+                    // ─── 5. processes lists/table ───
                     {
                         const std::string procsJson = ProcessesToJson(data.topProcesses);
                         std::strncpy(b->processesJson, procsJson.c_str(), sizeof(b->processesJson) - 1);
                         b->processesJson[sizeof(b->processesJson) - 1] = '\0';
                     }
 
-                    // ─── 7. Battery detail ───
+                    // ─── 6. Battery detail ───
                     const auto& bd = s_battery.GetData();
                     b->batteryCycleCount = bd.cycleCount;
                     b->batteryDesignCapacity = bd.designCapacity;
@@ -2369,9 +2230,9 @@ int main(int argc, char* argv[]) {
                     b->batteryIsCharging = bd.isCharging;
                     b->batteryIsPresent = bd.present;
 
-                    // ─── 6. 逐核传感器：整份打包进一个字段 ───
-                    // macOS 侧还拿不到逐核数据（要等 TemperatureWrapper 扩出来），这里照实写空数组，
-                    // 不占位造数。
+                    // ─── 7. Per-core sensors: pack the whole thing into one field ───
+                    // macOS side cannot get per-core data yet (waiting for TemperatureWrapper to be extended), here we just write an empty array,
+                    // do not fabricate data.
                     {
                         const std::string coresJson =
                             CoresToJson(data.perCoreTemp, data.perCoreFreq,
@@ -2598,7 +2459,7 @@ int main(int argc, char* argv[]) {
                     body += pb;
                 }
                 body += "}";
-                s_probe.PostSnapshot(ApplySectionFilter(std::move(body)));
+                s_probe.PostSnapshot(g_pushed.ApplySectionFilter(std::move(body)));
                 if (pushDue) {
                     s_probe.RequestFlush();
                     lastPushMs = nowMs;

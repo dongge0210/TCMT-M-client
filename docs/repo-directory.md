@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-322 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+336 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -121,6 +121,7 @@
 |   |   |-- 0002-mcp-pure-client-no-ipcserver.md    -- ADR: MCP pure client architecture
 |   |   |-- 0004-nvml-dynamic-loading.md    -- ADR: NVML dynamic loading
 |   |   |-- 0005-unified-ipcserver-with-ifdef.md    -- ADR: Unified IPCServer with #ifdef
+|   |   |-- README.md
 |   |-- session/
 |   |   |-- 2026-07-22-jmicron-smart.md
 |   |-- specs/
@@ -133,6 +134,7 @@
 |   |   |   |-- 2026-04-18-wpf-to-avalonia-migration.md    -- WPF→Avalonia migration
 |   |   |   |-- 2026-04-19-tcmt-ui-fixes-design.md    -- UI fixes design
 |   |-- API.md
+|   |-- TCMT_Open_Source_Project_Reference_List.md
 |   |-- apple-silicon-private-apis.md
 |   |-- docs_architecture_and_protocol_plan_v0.14_full_Version11.md    -- Architecture design doc v11
 |   |-- elements_BAN_list.md
@@ -170,6 +172,8 @@
 |   |   |-- MCP/
 |   |   |   |-- MCPServer.cpp    -- JSON-RPC 2.0 MCP over stdin/stdout
 |   |   |   |-- MCPServer.h    -- MCP protocol server header
+|   |   |   |-- StandardTools.cpp
+|   |   |   |-- StandardTools.h
 |   |   |-- Platform/
 |   |   |   |-- Platform.cpp    -- Platform-independent helpers
 |   |   |   |-- Platform.h    -- SystemTime, CriticalSection, SharedMemory, mutex
@@ -184,6 +188,7 @@
 |   |   |   |-- Logger.cpp    -- File + console + TUI buffer output
 |   |   |   |-- Logger.h    -- 7-level thread-safe logger
 |   |   |   |-- Sysfs.h
+|   |   |   |-- ThreadName.h
 |   |   |   |-- TimeUtils.cpp    -- std::chrono helpers
 |   |   |   |-- TimeUtils.h    -- Boot time, uptime, timestamps
 |   |   |   |-- TpmBridge.cpp    -- TBS API wrappers
@@ -326,6 +331,7 @@
 |   |   |   |-- AMDFamily17.bin
 |   |   |   |-- AMDReset.bin
 |   |   |   |-- ARMMSR.bin
+|   |   |   |-- AppleT2Smc.bin
 |   |   |   |-- DellSMM.bin
 |   |   |   |-- Echo.bin
 |   |   |   |-- IntelMCHBAR.bin
@@ -337,12 +343,16 @@
 |   |   |   |-- LpcACPIEC.bin
 |   |   |   |-- LpcCrOSEC.bin
 |   |   |   |-- LpcIO.bin
+|   |   |   |-- LpcThinkpadEC.bin
 |   |   |   |-- Nvidia.bin
+|   |   |   |-- PcSpeaker.bin
+|   |   |   |-- RadeonSMU.bin
 |   |   |   |-- RyzenSMU.bin
 |   |   |   |-- SmbusI801.bin
 |   |   |   |-- SmbusIntelSkylakeIMC.bin
 |   |   |   |-- SmbusNCT6793.bin
 |   |   |   |-- SmbusPIIX4.bin
+|   |   |   |-- XiaomiTm2424Fan.bin
 |   |   |   |-- ZhaoxinMSR.bin
 |   |   |-- i18n.json
 |   |   |-- i18n_data.cpp.in
@@ -371,11 +381,14 @@
 |   |   |-- TuiApp.cpp    -- CPU/Mem/GPU/Disk/Net/Bluetooth/WiFi/TPM/Temp panels
 |   |   |-- TuiApp.h    -- ncurses dashboard header
 |   |-- CMakeLists.txt    -- Core library + executable build
+|   |-- TCMT-M-Debug.entitlements
 |   |-- TCMT-M-Info.plist
 |   |-- TCMT-M.entitlements
-|   |-- main.cpp    -- Windows entry (C++/CLI, SEH, WMI/PDH/NVML, Bluetooth/WiFi)
+|   |-- main_common.cpp
+|   |-- main_common.h
 |   |-- main_linux.cpp
 |   |-- main_mac.cpp    -- macOS entry (ncurses TUI, mach/sysctl/IOKit, Bluetooth/WiFi)
+|   |-- main_windows.cpp
 |   |-- resources.rc
 |   |-- tcmt.manifest
 |-- tests/
@@ -398,9 +411,10 @@
 |-- CLAUDE.md    -- Claude Code project guidelines
 |-- CMakeLists.txt    -- Core library + executable build
 |-- LICENSE
-|-- README-WF.md    -- Submodule licenses
 |-- README.md    -- Project overview (zh)
+|-- README.zh-CN.md
 |-- TCMT.sln    -- Visual Studio solution
 |-- TCMT.vcxproj    -- Visual Studio project (Win32 C++/CLI)
 |-- TCMT.vcxproj.filters    -- VS project filters
+|-- THIRD_PARTY_NOTICES.md
 ```

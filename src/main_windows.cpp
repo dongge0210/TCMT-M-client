@@ -133,68 +133,13 @@ struct ServerPushState {
 static ServerPushState g_push;
 
 // ── Server-pushed config ────────────────────────────────────────────
-// The upload thread writes these, the collection tick reads them. An empty
-// collect table means "the server never said anything": collect everything,
-// which is also what keeps a newly added section flowing without a client
-// update.
-namespace {
-std::mutex g_pushedMutex;
-std::map<std::string, bool> g_pushedCollect;   // section -> enabled
-std::atomic<int> g_pushedIntervalSec{0};       // 0 = nothing to apply
+// Collect table, reporting interval and snapshot filtering live in
+// tcmt::app::PushedConfig (main_common.cpp).
+static tcmt::app::PushedConfig g_pushed;
 
-/// Snapshot keys each section owns. A section the server turns off loses only
-/// these keys; keys the table does not know stay, because dropping a reading
-/// nobody asked about is lost data.
-const std::map<std::string, std::vector<const char*>>& SectionKeys() {
-    static const std::map<std::string, std::vector<const char*>> table = {
-        {"cpu",     {"cpu_usage", "cpu_name"}},
-        {"memory",  {"memory_used", "memory_total"}},
-        {"gpu",     {"gpu_usage", "gpu_temp", "gpu_name"}},
-        {"thermal", {"cpu_temp", "temperatures", "perCore", "fans"}},
-        {"storage", {"disks"}},
-        {"network", {"net"}},
-        {"power",   {"battery"}},
-    };
-    return table;
-}
-
-/// Trim one snapshot to the sections the server asked for. Everything enabled
-/// returns the body untouched, so the hot path does not parse JSON.
-std::string ApplySectionFilter(std::string body) {
-    std::vector<std::string> off;
-    {
-        std::lock_guard<std::mutex> lk(g_pushedMutex);
-        for (const auto& entry : g_pushedCollect) {
-            if (!entry.second) off.push_back(entry.first);
-        }
-    }
-    if (off.empty()) return body;
-    try {
-        nlohmann::json j = nlohmann::json::parse(body);
-        for (const auto& section : off) {
-            const auto keys = SectionKeys().find(section);
-            if (keys == SectionKeys().end()) continue;
-            for (const char* key : keys->second) j.erase(key);
-        }
-        return j.dump();
-    } catch (...) {
-        return body;  // an untrimmed sample beats a dropped one
-    }
-}
-}  // namespace
-
-static std::string JsonSafeStr(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) {
-        if (c == '"' || c == '\\') c = '_';
-    }
-    return out;
-}
-// 采样周期（毫秒）。TUI 设置页那个「采样间隔」改的就是它。
-// macOS 那边同样的东西叫 g_sampleIntervalMs，这里是 Windows 的对应物 —— 以前根本没有：
-// 主循环里写死 int targetCycleTime = 1000，所以设置页里改采样间隔在这台机器上是空操作。
-// 默认值沿用 Windows 原来的 1 秒（不是 macOS 的 500ms —— 那是另一台机器的既有行为，
-// 要统一得单独说）。
+using tcmt::app::JsonSafe;
+// 采样间隔，默认沿用 Windows 原来的 1 秒（macOS 默认 500ms，统一间隔另说）。
+// RunMonitoringLoop 每轮按这个值做自适应休眠，设置页改动会更新它。
 static std::atomic<int> g_sampleIntervalMs{1000};
 
 // ── IPC ConfigSet：Avalonia 设置页改配置的唯一入口 ──
@@ -202,111 +147,26 @@ static std::atomic<int> g_sampleIntervalMs{1000};
 // 客户端一个请求就能把 os.version / cpu.name 这类运行时快照写进配置文件。
 namespace {
 
-enum class CfgType { Bool, Int, Str };
-
-struct CfgKey {
-    const char* key;
-    CfgType     type;
-};
-
-constexpr CfgKey kClientConfigKeys[] = {
-    { "server.enabled",      CfgType::Bool },
-    { "server.url",          CfgType::Str  },
-    { "server.insecure",     CfgType::Bool },
-    { "server.intervalSec",  CfgType::Int  },
-    { "server.enroll",       CfgType::Str  },
-    { "sampling.intervalMs", CfgType::Int  },
-    { "ui.language",         CfgType::Str  },
-    { "ui.hover",            CfgType::Bool },
-    { "ui.charts",           CfgType::Bool },
-    { "ui.temp_na_warn",     CfgType::Bool },
-};
-
-const CfgKey* FindCfgKey(const std::string& key) {
-    for (const auto& k : kClientConfigKeys) {
-        if (key == k.key) return &k;
-    }
-    return nullptr;
-}
-
-std::string BuildConfigSnapshotJson() {
-    auto& cfg = GetServerCfg();
-    nlohmann::json j;
-    j["server.enabled"]      = cfg.GetBool("server.enabled", false);
-    j["server.url"]          = cfg.GetString("server.url", "");
-    j["server.insecure"]     = cfg.GetBool("server.insecure", false);
-    j["server.intervalSec"]  = cfg.GetInt("server.intervalSec", 2);
-    j["sampling.intervalMs"] = g_sampleIntervalMs.load();
-    j["ui.language"]         = cfg.GetString("ui.language", "en");
-    j["ui.hover"]            = cfg.GetBool("ui.hover", true);
-    j["ui.charts"]           = cfg.GetBool("ui.charts", true);
-    j["ui.temp_na_warn"]     = cfg.GetBool("ui.temp_na_warn", true);
-    return j.dump();
-}
-
+// Avalonia settings page → ConfigSet. Whitelist, type checks and saving live
+// in tcmt::app::ApplyClientConfigSet; applying to the probe stays here because
+// only main owns g_push.
 void ApplyClientConfigSet(const std::string& payload, tcmt::ipc::IPCServer& ipcServer) {
-    nlohmann::json in;
-    try {
-        in = nlohmann::json::parse(payload);
-    } catch (const std::exception& e) {
-        Logger::Warn(std::string("IPC: ConfigSet 不是合法 JSON，丢弃: ") + e.what());
-        return;
-    }
-    if (!in.is_object()) {
-        Logger::Warn("IPC: ConfigSet 不是 JSON 对象，丢弃");
-        return;
-    }
-
     auto& cfg = GetServerCfg();
-    int applied = 0;
-    for (auto it = in.begin(); it != in.end(); ++it) {
-        const CfgKey* k = FindCfgKey(it.key());
-        if (!k) {
-            Logger::Warn("IPC: ConfigSet 含白名单外的键，忽略: " + it.key());
-            continue;
-        }
-        try {
-            switch (k->type) {
-                case CfgType::Bool:
-                    if (!it.value().is_boolean()) throw std::runtime_error("要布尔值");
-                    cfg.SetBool(k->key, it.value().get<bool>());
-                    break;
-                case CfgType::Int:
-                    if (!it.value().is_number_integer()) throw std::runtime_error("要整数");
-                    cfg.SetInt(k->key, it.value().get<int>());
-                    break;
-                case CfgType::Str:
-                    if (!it.value().is_string()) throw std::runtime_error("要字符串");
-                    cfg.SetString(k->key, it.value().get<std::string>());
-                    break;
-            }
-            applied++;
-        } catch (const std::exception& e) {
-            Logger::Warn(std::string("IPC: ConfigSet 的 ") + k->key + " 类型不对（" +
-                         e.what() + "），忽略");
-        }
-    }
+    const auto res = tcmt::app::ApplyClientConfigSet(payload, cfg);
+    if (res.applied == 0) return;
 
-    if (applied == 0) return;
-    cfg.Save();
-
-    // 采样间隔除了落盘还要喂那个原子量 —— RunMonitoringLoop 每轮读它，
-    // 发现变了才调 coordinator.SetSampleIntervalMs。
+    // The monitoring loop reads the atomic, not the config file.
     const int ms = cfg.GetInt("sampling.intervalMs", g_sampleIntervalMs.load());
-    g_sampleIntervalMs.store(
-        (std::max)(tcmt::kSampleIntervalMinMs,
-                   (std::min)(tcmt::kSampleIntervalMaxMs, ms)));
+    g_sampleIntervalMs.store(tcmt::app::ClampSampleIntervalMs(ms));
 
-    // 上传设置走 TUI 设置页同一条 pending 通道，主循环会重启探针。
     tcmt::ServerSettings s;
     s.enabled     = cfg.GetBool("server.enabled", false);
     s.url         = cfg.GetString("server.url", "");
     s.insecure    = cfg.GetBool("server.insecure", false);
     s.intervalSec = cfg.GetInt("server.intervalSec", 2);
     // Only when the client sent it: an unrelated change must not look like an
-    // enrollment change and wipe the cached token. Read the current value
-    // under the push mutex; the monitor loop writes it there too.
-    if (in.contains("server.enroll")) {
+    // enrollment change and wipe the cached token.
+    if (res.enrollProvided) {
         s.enroll = cfg.GetString("server.enroll", "");
     } else {
         std::lock_guard<std::mutex> lock(g_push.mutex);
@@ -318,7 +178,8 @@ void ApplyClientConfigSet(const std::string& payload, tcmt::ipc::IPCServer& ipcS
         g_push.pendingReady = true;
     }
 
-    Logger::Info("IPC: 客户端改了 " + std::to_string(applied) + " 项配置，已保存并生效");
+    Logger::Info("IPC: client change " + std::to_string(res.applied) +
+                 " config(s), saved and applied");
     ipcServer.BroadcastConfigSnapshot();
 }
 
@@ -947,15 +808,14 @@ static void PrintInfoItem(const std::string& label, const std::string& value, in
     SafeConsoleOutput(line);
 }
 
-// GpuInfo::GpuData → SystemInfo::GpuSpec。多卡机器上每一块都要过这一手，
-// 所以主卡和其余的卡走的是同一个转换，不会两处写法漂移。
+// GpuInfo::GpuData → SystemInfo::GpuSpec。muti-card machines need to process each GPU through this function.
 static GpuSpec MakeGpuSpec(const GpuInfo::GpuData& gpu) {
     GpuSpec spec;
     spec.name = WinUtils::WstringToString(gpu.name);
     spec.brand = GetGpuBrand(gpu.name);
     spec.driver = gpu.driver;
     spec.memory = gpu.dedicatedMemory;
-    spec.memoryPercent = 0.0;   // 只有主卡能拿到 NVML 的 VRAM 占用，写入端再补
+    spec.memoryPercent = gpu.memoryPercent;
     spec.coreClock = gpu.coreClock;
     spec.temperature = static_cast<double>(gpu.temperature);
     spec.isVirtual = gpu.isVirtual;
@@ -989,8 +849,7 @@ private:
     uint32_t cachedGpuCoreFreq_ = 0;
     bool cachedGpuIsVirtual_ = false;
     double cachedGpuUsage_ = 0.0;
-    // 识别到的全部 GPU，第 0 项为主卡。上面那组单值字段只装得下主卡，
-    // 多卡机器上其余的卡以前没有任何出口 —— 现在整份进 IPC 的 gpu/json。
+    // In multi-card machines, the other GPUs previously had no outlet — now the whole set goes into IPC's gpu/json.
     std::vector<GpuSpec> cachedGpus_;
 
 public:
@@ -1030,7 +889,7 @@ public:
                 Logger::Info("Selected primary GPU: " + cachedGpuName_ +
                            " (Virtual: " + (cachedGpuIsVirtual_ ? "Yes" : "No") + ")");
 
-                // 主卡排第 0，其余按原顺序跟上 —— 与 schema 里 gpu/0/* 是主卡的约定一致。
+                // main graphic card arranged first, the rest follow in original order — consistent with the convention that gpu/0/* in the schema is the primary card.
                 cachedGpus_.clear();
                 cachedGpus_.push_back(MakeGpuSpec(*selectedGpu));
                 for (const auto& gpu : gpus) {
@@ -1065,7 +924,7 @@ public:
         usage = cachedGpuUsage_;
     }
 
-    // 整份 GPU 列表（第 0 项为主卡）。返回副本：加锁期间把引用交出去没有意义。
+    // Whole GPU list (the 0th item is the primary card). Returns a copy: giving out a reference while holding the lock is meaningless.
     std::vector<GpuSpec> GetCachedGpus() const {
         std::lock_guard<std::mutex> lock(mtx_);
         return cachedGpus_;
@@ -1234,10 +1093,10 @@ static void BuildWindowsIpcSchema(tcmt::ipc::SchemaHeader& schemaHdr,
     }
     addField("fan/count", offsetof(B, fanCount), 1, (uint8_t)FT::UInt8);
 
-    // ─── 5. 进程列表：一个字段装完整份，形状见 IPCData.h 的 processesJson ───
+    // ─── 5. process list: one field holds the complete set, see IPCData.h's processesJson ───
     addField("proc/json", offsetof(B, processesJson), sizeof(B::processesJson), (uint8_t)FT::String);
 
-    // ─── 7. Battery detail ───
+    // ─── 6. Battery detail ───
     addField("battery/cycleCount",     offsetof(B, batteryCycleCount), sizeof(int32_t), (uint8_t)FT::Int32);
     addField("battery/designCapacity", offsetof(B, batteryDesignCapacity), sizeof(int32_t), (uint8_t)FT::Int32);
     addField("battery/maxCapacity",    offsetof(B, batteryMaxCapacity), sizeof(int32_t), (uint8_t)FT::Int32);
@@ -1249,7 +1108,7 @@ static void BuildWindowsIpcSchema(tcmt::ipc::SchemaHeader& schemaHdr,
     addField("battery/isCharging",     offsetof(B, batteryIsCharging), 1, (uint8_t)FT::Bool);
     addField("battery/isPresent",      offsetof(B, batteryIsPresent), 1, (uint8_t)FT::Bool);
 
-    // ─── 6. 逐核传感器：一个字段装完整份，形状见 IPCData.h 的 cpuCoresJson ───
+    // ─── 7. Per-core sensors: one field holds the complete set, see IPCData.h's cpuCoresJson ───
     addField("cpu/cores/json", offsetof(B, cpuCoresJson), sizeof(B::cpuCoresJson), (uint8_t)FT::String);
 
     // ─── System info ───
@@ -1444,11 +1303,11 @@ static bool InitSharedMemoryAndIpc(std::unique_ptr<tcmt::ipc::IPCServer>& ipcSer
             Logger::Warn("IPC server failed: " + ipcServer->GetLastError());
         }
 
-        // Avalonia 设置页的 ConfigSet 入口。macOS 的 main_mac.cpp 一直有这条，
-        // Windows 以前没接 —— 设置页写出去的 server.* / sampling.intervalMs
-        // 全被丢弃，界面还会被回推的快照打回原值。
+        // Avalonia settings page's ConfigSet entry. macOS's main_mac.cpp has always had this,
+        // Windows didn't connect it before — server.* / sampling.intervalMs written by the settings page
+        // were all discarded, and the UI would be reverted by the snapshot pushed back.
         ipcServer->SetConfigBridge(
-            [] { return BuildConfigSnapshotJson(); },
+            [] { return tcmt::app::BuildConfigSnapshotJson(GetServerCfg(), g_sampleIntervalMs.load()); },
             [srv = ipcServer.get()](const std::string& payload) {
                 ApplyClientConfigSet(payload, *srv);
             });
@@ -1611,14 +1470,16 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
     coordinator.Start();
     coordinator.SetSampleIntervalMs(g_sampleIntervalMs.load());
 
-    // 采样间隔的 handler 必须挂在 coordinator 还活着的作用域里。它以前写在
-    // main() 的设置块中，而 coordinator 是 RunMonitoringLoop 的局部变量，
-    // MSVC 直接报 C2065 / C3481。启动值上面已经喂过一次，这里只处理运行中修改。
+    // The sampling interval handler must live in the scope where coordinator is still alive.
+    // It used to be registered in main()'s settings block, but coordinator is a local of
+    // RunMonitoringLoop (MSVC reported C2065 / C3481). The initial value is applied above;
+    // here only runtime changes are handled.
     tuiApp.SetSampleIntervalHandler([&coordinator](int ms) {
         if (ms < tcmt::kSampleIntervalMinMs) ms = tcmt::kSampleIntervalMinMs;
         if (ms > tcmt::kSampleIntervalMaxMs) ms = tcmt::kSampleIntervalMaxMs;
         g_sampleIntervalMs.store(ms);
-        // 采集循环也按这个周期跑，否则改了设置只有界面刷新变快
+        // The collection loop must follow the same interval, otherwise only the UI
+        // refreshes faster when the setting changes.
         coordinator.SetSampleIntervalMs(ms);
         auto& cfg = GetServerCfg();
         cfg.SetInt("sampling.intervalMs", ms);
@@ -1630,8 +1491,8 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
     // Windows the TUI runs in-process, so its shutdown must stop the loop.
     int appliedSampleMs = g_sampleIntervalMs.load();
     while (!g_shouldExit.load() && tuiApp.IsRunning()) {
-        // TUI 设置页直接调 setter；Avalonia 经 IPC 改的只是全局原子量。
-        // 两条路最终都落到 g_sampleIntervalMs，这里发现变化再喂给采集线程。
+        // TUI settings page directly calls the setter; Avalonia changes only the global atomic via IPC.
+        // Both paths ultimately end up at g_sampleIntervalMs, here we detect changes and feed them to the collection thread.
         {
             const int wantedMs = g_sampleIntervalMs.load();
             if (wantedMs != appliedSampleMs) {
@@ -1686,7 +1547,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     g_push.status = "disabled";
                     Logger::Info("ServerProbe stopped (disabled in settings)");
                 }
-                // 七个成员全传；少传一个聚合初始化会把后面的值整体错位
+                // Pass all seven members; if one is missing, the aggregate initialization will misalign the subsequent values.
                 tuiApp.SetServerSettings(
                     {g_push.enabled, g_push.url, g_push.insecure, g_push.intervalSec,
                      g_sampleIntervalMs.load(), g_push.status, g_push.enroll});
@@ -1821,10 +1682,10 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 sysInfo.gpuIsVirtual = cachedGpuIsVirtual;
                 sysInfo.gpuUsage = cachedGpuUsage;
 
-                // NVML 实时读数（只有 NVIDIA 有）。按固定 1 秒采一次，不跟着主循环跑：
-                // NVML 的 utilization 报的是「上一段采样窗口内的占用」，窗口由驱动维护（约 1 秒）。
-                // 主循环最快 100ms 一轮，跟着它读是把窗口切碎，一次短促的 GPU 突发就会被报成
-                // 接近满载。固定 1 秒采一次，报出来的才是完整一秒的平均。
+                // NVML current data (only available for NVIDIA). Sample at a fixed 1-second interval, not following the main loop:
+                // NVML's utilization reports the "usage within the previous sampling window", which is maintained by the driver (about 1 second).
+                // The main loop runs as fast as 100ms per round, reading along with it chops the window into pieces, and a short GPU burst will be reported as
+                // nearly full load. Sampling at a fixed 1-second interval gives the complete one-second average.
                 static double nvmlUsageCached = -1.0;
                 static double nvmlTempCached  = -1.0;
                 static double nvmlVramCached  = -1.0;
@@ -1852,28 +1713,24 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 double nvmlVramPct = nvmlVramCached;
                 if (nvmlUsage  >= 0) sysInfo.gpuUsage = nvmlUsage;
                 if (nvmlTemp   >= 0) sysInfo.gpuTemperature = nvmlTemp;
-                // 显卡功耗（毫瓦）。Windows 上只有 N 卡拿得到 —— 用户态没有别的功耗出口，
-                // A 卡/核显留 0，不估。
+                // GPU power consumption (milliwatts). Only available for NVIDIA cards on Windows — there is no other power outlet in user mode,
+                // Leave 0 for AMD cards / integrated graphics, do not estimate.
                 if (nvmlPowerCached >= 0) sysInfo.gpuPower = nvmlPowerCached;
                 if (nvmlVramPct >= 0) {
-                    sysInfo.gpuCoreFreq = nvmlVramPct;       // 老字段被借去装 VRAM%，见下
-                    // 显存占用要写进 gpuMemoryPercent —— 以前只写到了 tuiData 上，
-                    // sysInfo 这一份从来没人填，IPC 出去的 gpu/0/memoryPercent 恒 0，
-                    // 界面上就是一条永远 0.0% 的假读数。
                     sysInfo.gpuMemoryPercent = nvmlVramPct;
                 }
 
-                // GPU 列表：整份从缓存搬过来（第 0 项为主卡），再把主卡的实时值刷上去。
+                // GPU list: copy the entire list from the cache (the 0th item is the primary card), then overwrite the primary card's real-time values.
                 sysInfo.gpus = gpuCache.GetCachedGpus();
                 if (!sysInfo.gpus.empty()) {
-                    // 主卡时钟只在合理区间里采纳，异常值退回 0 —— 见过 10000+ 的读数
+                    // The primary card's clock is only accepted within a reasonable range, abnormal values revert to 0 — have seen readings over 10000
                     if (!(cachedGpuCoreFreq > 0 && cachedGpuCoreFreq < 10000)) {
                         if (isFirstRun && cachedGpuCoreFreq > 10000) {
                             Logger::Warn("GPU core clock abnormal: " + std::to_string(cachedGpuCoreFreq) + "MHz, reset to 0");
                         }
                         sysInfo.gpus[0].coreClock = 0;
                     }
-                    // 实时占用/温度/显存百分比只有主卡拿得到（NVML 只开了一块卡的句柄）
+                    // Real-time usage/temperature/VRAM percentage is only available for the primary card (NVML only opens a handle for one card)
                     sysInfo.gpus[0].usage = sysInfo.gpuUsage;
                     sysInfo.gpus[0].temperature = sysInfo.gpuTemperature;
                     if (nvmlVramPct >= 0) sysInfo.gpus[0].memoryPercent = nvmlVramPct;
@@ -2486,9 +2343,9 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     tuiData.clientTypes.clear();
                     for (auto t : ct) tuiData.clientTypes.push_back(static_cast<uint8_t>(t));
                 }
-                // 磁盘温度并进统一温度表。要并进 sysInfo 那一份 —— IPC 写的是
-                // systemInfo.temperatures（见 SharedMemoryManager_Windows），
-                // 以前只 append 给了 tuiData，所以 TUI 里看得到、界面上一条都没有。
+                // DIsk's temperature is merged into the unified temperature table. It should also be merged into sysInfo — IPC writes to
+                // systemInfo.temperatures (see SharedMemoryManager_Windows),
+                // Previously it was only appended to tuiData, so it was visible in the TUI but not on the interface.
                 for (const auto& pd : tuiData.physicalDisks) {
                     if (pd.temperature > 0) {
                         std::string label = pd.model;
@@ -2507,7 +2364,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                         sysInfo.temperatures.push_back({"GPU Core", sysInfo.gpuTemperature});
                 }
                 tuiData.temperatures = sysInfo.temperatures;
-                // 主板风扇：Super I/O 的 tach，随温度那次读取一起刷新，这里只取缓存。
+                // Motherboard fans: Super I/O's tachometer, refreshed together with the temperature reading, here we only take the cache.
                 tuiData.fans = TemperatureWrapper::GetFans();
                 if (!sysInfo.tpms.empty() && sysInfo.tpms[0].isPresent) {
                     auto& tpm = sysInfo.tpms[0];
@@ -2529,8 +2386,8 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                       if (s_btNotify.Poll() || forcePoll) { try { s_bt.Detect(); } catch (...) {} }
                   }
                   const auto& wd = s_wifi.GetData();
-                  // hasWiFi 表示"这台机器有无线网卡"，和无线电开不开是两件事：
-                  // 关掉无线电时接口仍然枚举得到，界面要能说 Off 而不是整块消失。
+                  // hasWiFi express "This machine has a wireless network card", and whether the radio is on or off is a different matter:
+                  // When the radio is turned off, the interface is still enumerated, and the interface should be able to say Off rather than disappearing entirely.
                   tuiData.hasWiFi = wd.hasAdapter;
                   tuiData.wifiPowerOn = wd.powerOn;
                   tuiData.wifiConnected = wd.isConnected;
@@ -2578,8 +2435,8 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 }
 
                 tuiData.timestamp = FormatDateTime(std::chrono::system_clock::now());
-                // dashboard header 左上角那个 "Sample: Nms"。macOS 一直有，
-                // Windows 这条路径从来没填过，所以那边一直不显示。
+                // The "Sample: Nms" in the top left corner of the dashboard header. macOS always has it,
+                // Windows never fills this path, so it never shows there.
                 tuiData.sampleIntervalMs = g_sampleIntervalMs.load();
 
                 tuiApp.UpdateData(tuiData);
@@ -2610,7 +2467,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     // follows it; the collection tick has to as well, or the
                     // queue keeps filling at the old rhythm. Written back to
                     // the config so a restart does not undo it.
-                    const int pushed = g_pushedIntervalSec.exchange(0);
+                    const int pushed = g_pushed.TakeIntervalSec();
                     if (pushed >= 1) {
                         const int cadence = (std::max)(1, (std::min)(pushed, 60));
                         if (cadence != g_push.intervalSec) {
@@ -2642,9 +2499,9 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             (unsigned long long)tuiData.usedMemory,
                             (unsigned long long)tuiData.totalMemory,
                             tuiData.gpuUsage, tuiData.gpuTemp,
-                            JsonSafeStr(tuiData.cpuName).c_str(),
-                            JsonSafeStr(tuiData.gpuName).c_str(),
-                            JsonSafeStr(tuiData.osVersion).c_str(),
+                            JsonSafe(tuiData.cpuName).c_str(),
+                            JsonSafe(tuiData.gpuName).c_str(),
+                            JsonSafe(tuiData.osVersion).c_str(),
                             (unsigned long long)tuiData.uptimeSeconds);
                         body += buf;
                         // Disks (volumes): name + used/total bytes. Health is a
@@ -2672,7 +2529,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                     if (owns) { health = static_cast<int>(pd.healthPct); break; }
                                 }
                             }
-                            std::string dobj = "{\"name\":\"" + JsonSafeStr(dname) + "\"";
+                            std::string dobj = "{\"name\":\"" + JsonSafe(dname) + "\"";
                             char db[96];
                             if (health >= 0) {
                                 snprintf(db, sizeof(db), ",\"health\":%d", health);
@@ -2691,7 +2548,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             if (ni) body += ",";
                             char nb[256];
                             snprintf(nb, sizeof(nb), "{\"name\":\"%s\",\"down\":%llu,\"up\":%llu}",
-                                     JsonSafeStr(tuiData.adapters[ni].name).c_str(),
+                                     JsonSafe(tuiData.adapters[ni].name).c_str(),
                                      (unsigned long long)tuiData.adapters[ni].downloadSpeed,
                                      (unsigned long long)tuiData.adapters[ni].uploadSpeed);
                             body += nb;
@@ -2717,7 +2574,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             char tb[192];
                             snprintf(tb, sizeof(tb),
                                      "{\"name\":\"%s\",\"value\":%.1f,\"unit\":\"C\"}",
-                                     JsonSafeStr(name).c_str(), value);
+                                     JsonSafe(name).c_str(), value);
                             body += tb;
                         }
                         body += "]";
@@ -2729,7 +2586,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                 if (fi) body += ",";
                                 char fb[192];
                                 snprintf(fb, sizeof(fb), "{\"name\":\"%s\",\"rpm\":%d}",
-                                         JsonSafeStr(tuiData.fans[fi].first).c_str(),
+                                         JsonSafe(tuiData.fans[fi].first).c_str(),
                                          tuiData.fans[fi].second);
                                 body += fb;
                             }
@@ -2749,7 +2606,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                             body += "]";
                         }
                         body += "}";
-                        g_push.probe.PostSnapshot(ApplySectionFilter(std::move(body)));
+                        g_push.probe.PostSnapshot(g_pushed.ApplySectionFilter(std::move(body)));
                         if (due) {
                             g_push.probe.RequestFlush();
                             g_push.lastPushMs = nowMs;
@@ -2773,7 +2630,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                 auto loopEnd = std::chrono::high_resolution_clock::now();
                 auto loopDuration = std::chrono::duration_cast<std::chrono::milliseconds>(loopEnd - loopStart);
                 
-                // 采样周期由设置页控制（原来是写死的 1000ms）
+                // 采样间隔由设置页控制，值来自 g_sampleIntervalMs。
                 int targetCycleTime = g_sampleIntervalMs.load();
                 int sleepTime = (std::max)(targetCycleTime - static_cast<int>(loopDuration.count()), 100); // Min sleep 100ms
                 
@@ -3109,11 +2966,8 @@ int main(int argc, char* argv[]) {
             g_push.probe.SetSections({"cpu", "memory", "gpu", "thermal",
                                       "storage", "network", "power"});
             g_push.probe.SetOnServerSettings([](const ServerProbe::ServerSettings& pushed) {
-                {
-                    std::lock_guard<std::mutex> lk(g_pushedMutex);
-                    g_pushedCollect = pushed.collect;
-                    if (pushed.intervalSec >= 1) g_pushedIntervalSec.store(pushed.intervalSec);
-                }
+                g_pushed.SetCollect(pushed.collect);
+                g_pushed.SetIntervalSec(pushed.intervalSec);
                 std::string off;
                 for (const auto& entry : pushed.collect) {
                     if (!entry.second) off += (off.empty() ? "" : ",") + entry.first;
@@ -3141,12 +2995,11 @@ int main(int argc, char* argv[]) {
             g_sampleIntervalMs.store(
                 (std::max)(tcmt::kSampleIntervalMinMs,
                            (std::min)(tcmt::kSampleIntervalMaxMs, ms)));
-            // 启动值由 RunMonitoringLoop 在其作用域内喂给 coordinator
+            // The initial sampling interval is applied to the coordinator in RunMonitoringLoop.
             Logger::Info("Sampling interval: " + std::to_string(g_sampleIntervalMs.load()) +
                          " ms");
         }
 
-        // 七个成员，别漏 sampleIntervalMs / enroll —— 而且这里要传真值，不是默认值
         tuiApp.SetServerSettings(
             {g_push.enabled, g_push.url, g_push.insecure, g_push.intervalSec,
              g_sampleIntervalMs.load(), g_push.status, g_push.enroll});
@@ -3164,9 +3017,10 @@ int main(int argc, char* argv[]) {
             Logger::Info("Server settings saved: enabled=" +
                          std::string(s.enabled ? "true" : "false") + " url=" + s.url);
         });
-        // 采样间隔的 handler 在 RunMonitoringLoop 里注册 —— coordinator 是那边的局部变量。
-        // 语言同样单独一个 handler：设置页选的语言以前只活在本次会话里，重启就回到默认。
-        // 启动时把存下来的值喂回去（TCMT_LANG 仍然优先）。
+        // Sampling interval handler is registered in RunMonitoringLoop (coordinator is local there).
+        // Language has its own handler: a language picked on the settings page used to live
+        // only for the session; it is persisted as ui.language. Restore the saved value here
+        // (TCMT_LANG still takes precedence).
         {
             auto& cfg = GetServerCfg();
             tuiApp.SetConfiguredLanguage(cfg.GetString("ui.language", ""));
@@ -3195,8 +3049,7 @@ int main(int argc, char* argv[]) {
         });
         Logger::Info("TUI started");
 
-        // 独立日志窗口（Win32，同进程）是可选的，跟 macOS 那边一样要 TCMT_LOG_WINDOW=1 才开。
-        // 以前 Windows 无条件弹一个额外窗口，而 TUI 自带日志页（按 L），等于每次都多一个。
+        //Same as Mac log window: optional, requires TCMT_LOG_WINDOW=1 to open
         tcmt::LogWindow logWindow;
         if (std::getenv("TCMT_LOG_WINDOW") != nullptr) {
             if (logWindow.Create(&Logger::GetTuiBuffer())) {

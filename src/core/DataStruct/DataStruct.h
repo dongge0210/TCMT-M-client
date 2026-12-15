@@ -108,7 +108,7 @@ inline std::string CoresToJson(const float* temps, const float* freqs, int count
 
 // GPU 列表打包成一行 JSON，形状见 IPCData.h 的 gpuJson。
 // 与 ProcessesToJson 同理用模板：写入点吃的是 SystemInfo::GpuSpec，字段名一致。
-// 从 GPU 名字里认厂商。Windows 有 GetGpuBrand（吃 wstring，见 main.cpp），这份给窄串用，
+// 从 GPU 名字里认厂商。Windows 有 GetGpuBrand（吃 wstring，见 main_windows.cpp），这份给窄串用，
 // macOS 侧没有对应实现，所以两边现在都从这里出。
 inline std::string GpuBrandFromName(const std::string& name) {
     if (name.find("NVIDIA") != std::string::npos) return "NVIDIA";

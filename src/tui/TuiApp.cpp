@@ -4575,7 +4575,7 @@ void TuiApp::Run() {
     // UCRT may report the locale as "...65001" instead of "...UTF-8", so the
     // code page number counts as well.
 #ifdef _WIN32
-    // What decodes our output is the console code page (main.cpp sets it to
+    // What decodes our output is the console code page (main_windows.cpp sets it to
     // UTF-8). The CRT locale can still be the ANSI one, which used to force
     // the whole UI into ASCII fallback even though every glyph rendered.
     const bool utf8Console = GetConsoleOutputCP() == 65001;
