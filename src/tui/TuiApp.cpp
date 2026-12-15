@@ -3196,6 +3196,17 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         data = data_;
     }
 
+    const int nPhys = static_cast<int>(data.physicalDisks.size());
+    if (nPhys > 0) {
+        if (diskDetailIndex_ < 0) diskDetailIndex_ = 0;
+        if (diskDetailIndex_ >= nPhys) diskDetailIndex_ = nPhys - 1;
+        if (ch == KEY_UP || ch == KEY_PPAGE) {
+            if (diskDetailIndex_ > 0) --diskDetailIndex_;
+        } else if (ch == KEY_DOWN || ch == KEY_NPAGE) {
+            if (diskDetailIndex_ + 1 < nPhys) ++diskDetailIndex_;
+        }
+    }
+
     // Edge to edge, like the main frame: model names and the SMART grid are
     // the content, and any margin here just hides columns that already fit.
     const int W = cols;
@@ -3357,8 +3368,14 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     }
 
     if (!data.physicalDisks.empty()) {
-        section(Tr("panel.physical_disks"));
-        for (size_t di = 0; di < data.physicalDisks.size(); ++di) {
+        std::string physTitle = Tr("panel.physical_disks");
+        if (nPhys > 1) {
+            physTitle += " (" + std::to_string(diskDetailIndex_ + 1) + "/" +
+                         std::to_string(nPhys) + ")";
+        }
+        section(physTitle.c_str());
+        const size_t di = static_cast<size_t>(diskDetailIndex_);
+        for (size_t once = 0; once < 1 && di < data.physicalDisks.size(); ++once) {
             const auto& pd = data.physicalDisks[di];
             if (y + 1 >= bottom) break;
             std::string head = pd.model;
@@ -3519,8 +3536,13 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                   utf8_truncate(Tr("disk.none"), W - 6).c_str());
     }
 
+    std::string hint = Tr("details.close");
+    if (nPhys > 1) {
+        hint += "   " + std::string(upArrow_) + "/" + downArrow_ + " " +
+                Tr("panel.physical_disks");
+    }
     mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
-              utf8_truncate(Tr("details.close"), W - 6).c_str());
+              utf8_truncate(hint, W - 6).c_str());
 }
 
 // Battery detail overlay — Space on the Power panel (the panel that owns the
@@ -5155,6 +5177,7 @@ void TuiApp::Run() {
                 clear();
                 pageOpened = true;
             } else if (focusedPanel_ == PanelId::Disk) {
+                diskDetailIndex_ = 0;
                 diskPage_ = true;
                 clear();
                 pageOpened = true;

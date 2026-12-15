@@ -743,6 +743,7 @@ private:
     int diskScroll_ = 0;
     int diskScrollMax_ = 0;
     int diskVisibleRows_ = 0;
+    int diskDetailIndex_ = 0;   // physical disk shown on the disk details page
 
     // Panel focus state. Only the TUI thread touches it (input + draw are
     // the same loop), so no lock is needed. Default = Top Processes: that
