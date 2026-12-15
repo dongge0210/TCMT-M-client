@@ -173,7 +173,25 @@ elseif(TCMT_MACOS)
     if(EXISTS "${_ncurses_src}/configure")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
             "${_ncurses_src}/configure")
-        if(NOT EXISTS "${_ncurses_build}/lib/libncursesw.a")
+        # The static library is built into the build tree (not installed), so
+        # point its terminfo search at the system database; otherwise it would
+        # look only under the build prefix and fail with "cannot initialize
+        # terminal type".
+        set(_ncurses_configure_args
+            --prefix=${_ncurses_build}
+            --with-terminfo-dirs=/usr/share/terminfo:/usr/share/lib/terminfo
+            --with-default-terminfo-dir=/usr/share/terminfo
+            --enable-widec --without-shared --without-debug
+            --without-ada --without-cxx --without-cxx-binding
+            --without-manpages --without-progs --without-tests)
+        set(_ncurses_stamp "${_ncurses_build}/.tcmt-configure-args")
+        set(_ncurses_stamp_text "")
+        if(EXISTS "${_ncurses_stamp}")
+            file(READ "${_ncurses_stamp}" _ncurses_stamp_text)
+        endif()
+        if(NOT EXISTS "${_ncurses_build}/lib/libncursesw.a" OR
+           NOT _ncurses_stamp_text STREQUAL "${_ncurses_configure_args}")
+            file(REMOVE_RECURSE "${_ncurses_build}")
             file(MAKE_DIRECTORY "${_ncurses_build}")
             message(STATUS "ncurses: building bundled submodule")
             set(_ncurses_env "${CMAKE_COMMAND}" -E env
@@ -184,10 +202,7 @@ elseif(TCMT_MACOS)
             endif()
             execute_process(
                 COMMAND ${_ncurses_env} "${_ncurses_src}/configure"
-                        --prefix=${_ncurses_build}
-                        --enable-widec --without-shared --without-debug
-                        --without-ada --without-cxx --without-cxx-binding
-                        --without-manpages --without-progs --without-tests
+                        ${_ncurses_configure_args}
                 WORKING_DIRECTORY "${_ncurses_build}"
                 RESULT_VARIABLE _ncurses_configure_result)
             if(NOT _ncurses_configure_result EQUAL 0)
@@ -200,6 +215,7 @@ elseif(TCMT_MACOS)
             if(NOT _ncurses_build_result EQUAL 0)
                 message(FATAL_ERROR "ncurses build failed")
             endif()
+            file(WRITE "${_ncurses_stamp}" "${_ncurses_configure_args}")
         endif()
         set(CURSES_INCLUDE_DIR "${_ncurses_build}/include")
         set(CURSES_LIBRARIES "${_ncurses_build}/lib/libncursesw.a")
