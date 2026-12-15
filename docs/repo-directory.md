@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-337 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+338 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -391,6 +391,7 @@
 |   |-- main_mac.cpp    -- macOS entry (ncurses TUI, mach/sysctl/IOKit, Bluetooth/WiFi)
 |   |-- main_windows.cpp
 |   |-- resources.rc
+|   |-- tcmt.debug.manifest
 |   |-- tcmt.manifest
 |-- tests/
 |   |-- TCMT.Tests.vcxproj    -- VS test project

@@ -312,7 +312,8 @@ if errorlevel 1 exit /b 1</Command>
     <ClCompile Include="src\core\etw\EtwMonitor.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <Manifest Include="src\tcmt.manifest" />
+    <Manifest Include="src\tcmt.manifest" Condition="'$(Configuration)'!='Debug'" />
+    <Manifest Include="src\tcmt.debug.manifest" Condition="'$(Configuration)'=='Debug'" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="mscorlib">
