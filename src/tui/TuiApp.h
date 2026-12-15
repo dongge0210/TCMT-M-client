@@ -738,6 +738,12 @@ private:
     int procBarMaxScroll_ = 0;
     int procBarPage_ = 1;       // rows per track click
 
+    // Disks panel scroll state: the panel caps the number of volume rows it
+    // shows and scrolls the rest with the wheel or the arrow keys.
+    int diskScroll_ = 0;
+    int diskScrollMax_ = 0;
+    int diskVisibleRows_ = 0;
+
     // Panel focus state. Only the TUI thread touches it (input + draw are
     // the same loop), so no lock is needed. Default = Top Processes: that
     // surface was keyboard-addressable before panels could be focused, and

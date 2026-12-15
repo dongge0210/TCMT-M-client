@@ -146,6 +146,8 @@ static constexpr double kDiskFullWarn = 85.0, kDiskFullCrit = 95.0;  // volume u
 static constexpr int kCompactRows = 34;
 static constexpr int kCompactProcRows = 3;    // process rows guaranteed at 80x24
 static constexpr int kCompactTempRows = 3;    // temp grid rows; paging still rotates
+static constexpr int kDiskPanelRows = 5;      // volume rows shown before scrolling
+static constexpr int kCompactDiskRows = 3;    // ...on compact terminals
 // title + column header + the guaranteed rows; the panel is anchored so that
 // exactly these fit above the status band.
 static constexpr int kCompactProcReserve = 1 + 1 + kCompactProcRows;
@@ -936,10 +938,25 @@ int TuiApp::DrawAnePanel(WINDOW* win, const TuiData& data, int y, int x0, int ma
 int TuiApp::DrawDiskPanel(WINDOW* win, const TuiData& data, int y, int x0, int maxW) {
     if (maxW < 10) return 0;
 
-    DrawPanelTitle(win, y, x0, maxW, Tr("panel.disks"), IsPanelFocused(PanelId::Disk));
+    const int n = static_cast<int>(data.disks.size());
+    const int maxVisible = (LINES < kCompactRows) ? kCompactDiskRows : kDiskPanelRows;
+    const int visible = (std::min)(n, maxVisible);
+    diskVisibleRows_ = visible;
+    diskScrollMax_ = (std::max)(0, n - visible);
+    if (diskScroll_ > diskScrollMax_) diskScroll_ = diskScrollMax_;
+    if (diskScroll_ < 0) diskScroll_ = 0;
+
+    std::string title = Tr("panel.disks");
+    if (n > visible) {
+        title += " (" + std::to_string(diskScroll_ + 1) + "-" +
+                 std::to_string(diskScroll_ + visible) + "/" + std::to_string(n) + ")";
+    }
+    DrawPanelTitle(win, y, x0, maxW, title.c_str(), IsPanelFocused(PanelId::Disk));
     int lines = 1;
 
-    for (const auto& d : data.disks) {
+    const int last = (std::min)(n, diskScroll_ + visible);
+    for (int i = diskScroll_; i < last; ++i) {
+        const auto& d = data.disks[static_cast<size_t>(i)];
         // Compact single-line format: [C:] Label  92% 210G/228G
         char headBuf[128] = {};
         if (d.letter >= 'A' && d.letter <= 'Z')
@@ -4440,11 +4457,18 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         // pointer happens to be over: scrolling the process list from the
         // temperature panel is a surprise, not a shortcut.
         bool overProcessPanel = false;
+        bool overDiskPanel = false;
         for (const auto& p : panelHits_) {
             if (p.id == PanelId::Process &&
                 mev.y >= p.y && mev.y < p.y + p.h &&
                 mev.x >= p.x && mev.x < p.x + p.w) {
                 overProcessPanel = true;
+                break;
+            }
+            if (p.id == PanelId::Disk &&
+                mev.y >= p.y && mev.y < p.y + p.h &&
+                mev.x >= p.x && mev.x < p.x + p.w) {
+                overDiskPanel = true;
                 break;
             }
         }
@@ -4462,6 +4486,11 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
                 else idx = (std::max)(0, (std::min)(n - 1, idx + steps));
                 selPid_ = data_.topProcesses[rows[idx]].pid;
             }
+        } else if (dashboardActive && overDiskPanel && diskVisibleRows_ > 0) {
+            focusedPanel_ = PanelId::Disk;
+            diskScroll_ += steps;
+            if (diskScroll_ < 0) diskScroll_ = 0;
+            if (diskScroll_ > diskScrollMax_) diskScroll_ = diskScrollMax_;
         } else if (logPage_) {
             logScrollOffset_ -= steps;
             if (logScrollOffset_ < 0) logScrollOffset_ = 0;
@@ -5174,6 +5203,14 @@ void TuiApp::Run() {
                 selPid_ = data.topProcesses[view[nextIdx]].pid;
                 selIdx = nextIdx;
             }
+        } else if (focusedPanel_ == PanelId::Disk) {
+            const int page = diskVisibleRows_ > 0 ? diskVisibleRows_ : 1;
+            if (ch == KEY_UP) diskScroll_--;
+            else if (ch == KEY_DOWN) diskScroll_++;
+            else if (ch == KEY_PPAGE) diskScroll_ -= page;
+            else if (ch == KEY_NPAGE) diskScroll_ += page;
+            if (diskScroll_ < 0) diskScroll_ = 0;
+            if (diskScroll_ > diskScrollMax_) diskScroll_ = diskScrollMax_;
         }
 
         erase();
