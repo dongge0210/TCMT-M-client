@@ -2798,6 +2798,9 @@ static bool TryRelaunchInWindowsTerminal(int argc, char* argv[]) {
             return false;   // non-interactive modes must not change hosts
         }
     }
+    // A debugger owns this process: handing off to wt.exe would exit the
+    // debuggee and leave the new copy in another window unattached.
+    if (IsDebuggerPresent()) return false;
     wchar_t probe[8] = {};
     if (GetEnvironmentVariableW(L"WT_SESSION", probe, 8) > 0) return false;   // already there
     if (GetEnvironmentVariableW(L"TCMT_NO_WT", probe, 8) > 0) return false;
