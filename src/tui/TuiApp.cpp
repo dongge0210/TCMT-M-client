@@ -313,12 +313,15 @@ void TuiApp::InitColors() {
     // Pair roles (semantic; severity helpers above map to 3/4):
     //   1 header cyan · 2 ok green (upload sparkline, update done) ·
     //   3 warning yellow · 4 critical red · 5 labels white · 6 blue (bars)
+    // Dark blue disappears on the default PowerShell console background
+    // (white on dark blue); callers combine pair 6 with A_BOLD to draw the
+    // bright blue variant instead.
     init_pair(1, COLOR_CYAN, -1);    // Header
     init_pair(2, COLOR_GREEN, -1);   // OK / normal-as-good (sparkline U:, update done)
     init_pair(3, COLOR_YELLOW, -1);  // Warning
     init_pair(4, COLOR_RED, -1);     // Critical
     init_pair(5, COLOR_WHITE, -1);   // Label / titles
-    init_pair(6, COLOR_BLUE, -1);    // Usage bars, traffic download
+    init_pair(6, COLOR_BLUE, -1);    // Usage bars, traffic download (with A_BOLD)
 }
 
 std::string TuiApp::FormatSize(uint64_t bytes) {
@@ -1097,15 +1100,15 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
             const char* hintKey = data.wifiLocationRoot ? "wifi.g_root"
                                 : denied              ? "wifi.grant"
                                                       : "wifi.press_r";
-            wattron(win, COLOR_PAIR(6));
+            wattron(win, COLOR_PAIR(6) | A_BOLD);
             mvwprintw(win, y + lines, x0 + 8, "%s",
                       utf8_truncate(Tr(headKey), maxW - 10).c_str());
-            wattroff(win, COLOR_PAIR(6));
+            wattroff(win, COLOR_PAIR(6) | A_BOLD);
             lines++;
-            wattron(win, COLOR_PAIR(6));
+            wattron(win, COLOR_PAIR(6) | A_BOLD);
             mvwprintw(win, y + lines, x0 + 8, "%s",
                       utf8_truncate(Tr(hintKey), maxW - 10).c_str());
-            wattroff(win, COLOR_PAIR(6));
+            wattroff(win, COLOR_PAIR(6) | A_BOLD);
             lines++;
         } else {
             wattron(win, COLOR_PAIR(3));
@@ -1158,7 +1161,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         if (caps_.wifiLocationServices &&
             (data.wifiLocationRoot || data.wifiLocationStatus == 0 ||
              data.wifiLocationStatus == 1 || data.wifiLocationDenied)) {
-            wattron(win, COLOR_PAIR(6));
+            wattron(win, COLOR_PAIR(6) | A_BOLD);
             if (data.wifiLocationRoot) {
                 // Root can never be granted Location Services, so neither
                 // the R key nor the System Settings path applies.
@@ -1188,7 +1191,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
                     lines++;
                 }
             }
-            wattroff(win, COLOR_PAIR(6));
+            wattroff(win, COLOR_PAIR(6) | A_BOLD);
         }
     }
 
