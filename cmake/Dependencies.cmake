@@ -4,7 +4,7 @@
 function(tcmt_find_dependencies)
     message(STATUS "Finding dependencies...")
 
-    # 通用依赖检查
+    # Common dependency checks
     if(NOT CMAKE_CXX_COMPILER_ID)
         message(FATAL_ERROR "C++ compiler not found")
     endif()
@@ -161,7 +161,7 @@ function(tcmt_find_linux_dependencies)
     message(STATUS "  Linux dependencies OK")
 endfunction()
 
-# 第三方库检查
+# Third-party library checks
 function(tcmt_check_third_party_libs)
     message(STATUS "  Checking third-party libraries...")
 
@@ -181,7 +181,7 @@ function(tcmt_check_third_party_libs)
         message(WARNING "Third-party directory not found - some features may be unavailable")
     endif()
 
-    # 检查 nlohmann/json 子模块
+    # Check the nlohmann/json submodule
     if(EXISTS "${CMAKE_SOURCE_DIR}/src/third_party/json/single_include/nlohmann/json.hpp")
         message(STATUS "    nlohmann/json found")
     else()

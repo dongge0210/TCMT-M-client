@@ -19,7 +19,7 @@ function(tcmt_detect_platform)
         # Windows-specific definitions
         add_definitions(-DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN)
 
-        # Windows SDK版本检测
+        # Windows SDK version detection
         if(NOT CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
             set(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION "10.0.26100.0" CACHE STRING "Windows Target Platform Version")
         endif()
@@ -69,7 +69,7 @@ function(tcmt_detect_platform)
         message(FATAL_ERROR "Unsupported platform: ${CMAKE_SYSTEM_NAME}")
     endif()
 
-    # 架构检测
+    # Architecture detection
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         set(TCMT_ARCH_X64 ON CACHE BOOL "x64 architecture")
         message(STATUS "  Architecture: x64")
@@ -91,12 +91,12 @@ function(tcmt_detect_platform)
 
 endfunction()
 
-# 平台特定库配置
+# Platform-specific library configuration
 function(tcmt_set_platform_libraries target)
     message(STATUS "Configuring platform libraries for ${target}...")
 
     if(TCMT_WINDOWS)
-        # Windows平台库
+        # Windows platform libraries
         target_link_libraries(${target} PRIVATE
             kernel32
             user32
@@ -123,7 +123,7 @@ function(tcmt_set_platform_libraries target)
                 /wd4996       # Disable unsafe function warning
             )
 
-            # 设置Windows SDK版本
+            # Set the Windows SDK version
             target_compile_definitions(${target} PRIVATE
                 _WIN32_WINNT=0x0A00  # Windows 10
                 NTDDI_VERSION=0x0A000000  # Windows 10
@@ -143,7 +143,7 @@ function(tcmt_set_platform_libraries target)
         find_library(SERVICEMANAGEMENT_LIB ServiceManagement)
         find_library(SECURITY_LIB Security)
 
-        # 创建要链接的库列表
+        # Build the list of libraries to link
         set(MACOS_LIBS)
 
         if(IOKIT_LIB)
@@ -197,7 +197,7 @@ function(tcmt_set_platform_libraries target)
             -Wno-deprecated-declarations
         )
 
-        # macOS版本定义
+        # macOS version definition
         target_compile_definitions(${target} PRIVATE
             _DARWIN_C_SOURCE
             _DARWIN_USE_64_BIT_INODE=1
@@ -233,7 +233,7 @@ endfunction()
 # Platform-specific output directory setup
 function(tcmt_set_output_directories target)
     if(TCMT_WINDOWS)
-        # Windows输出目录（与Visual Studio项目保持一致）
+        # Windows output directory (matches the Visual Studio project)
         set_target_properties(${target} PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/${CMAKE_BUILD_TYPE}"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/${CMAKE_BUILD_TYPE}"

@@ -165,21 +165,47 @@ if(TCMT_WINDOWS)
     # Note: PDCurses needs to be built first or use prebuilt library
     
 elseif(TCMT_MACOS)
-    set(CURSES_NEED_WIDE TRUE)
-    # Prefer Homebrew ncurses (has wide chars) over system SDK (no ncursesw)
-    if(APPLE)
-        find_program(BREW brew)
-        if(BREW)
-            execute_process(COMMAND ${BREW} --prefix ncurses
-                OUTPUT_VARIABLE NCURSES_PREFIX OUTPUT_STRIP_TRAILING_WHITESPACE
-                ERROR_QUIET RESULT_VARIABLE _brew_rc)
-            if(_brew_rc EQUAL 0)
-                set(CURSES_INCLUDE_PATH "${NCURSES_PREFIX}/include" CACHE PATH "Homebrew ncurses include")
-                list(APPEND CMAKE_PREFIX_PATH "${NCURSES_PREFIX}")
+    # Static wide-character ncurses built from the third_party submodule. The SDK
+    # has no wide version and Homebrew's dylib is built for the host's macOS
+    # version, which makes the linker warn when the deployment target is older.
+    set(_ncurses_src "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ncurses")
+    set(_ncurses_build "${CMAKE_BINARY_DIR}/third_party/ncurses")
+    if(EXISTS "${_ncurses_src}/configure")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${_ncurses_src}/configure")
+        if(NOT EXISTS "${_ncurses_build}/lib/libncursesw.a")
+            file(MAKE_DIRECTORY "${_ncurses_build}")
+            message(STATUS "ncurses: building bundled submodule")
+            set(_ncurses_env "${CMAKE_COMMAND}" -E env
+                "CFLAGS=-Wno-unknown-warning-option")
+            if(CMAKE_OSX_DEPLOYMENT_TARGET)
+                list(APPEND _ncurses_env
+                     "CC=${CMAKE_C_COMPILER} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+            endif()
+            execute_process(
+                COMMAND ${_ncurses_env} "${_ncurses_src}/configure"
+                        --prefix=${_ncurses_build}
+                        --enable-widec --without-shared --without-debug
+                        --without-ada --without-cxx --without-cxx-binding
+                        --without-manpages --without-progs --without-tests
+                WORKING_DIRECTORY "${_ncurses_build}"
+                RESULT_VARIABLE _ncurses_configure_result)
+            if(NOT _ncurses_configure_result EQUAL 0)
+                message(FATAL_ERROR "ncurses configure failed")
+            endif()
+            execute_process(
+                COMMAND "${CMAKE_MAKE_PROGRAM}" -j8
+                WORKING_DIRECTORY "${_ncurses_build}"
+                RESULT_VARIABLE _ncurses_build_result)
+            if(NOT _ncurses_build_result EQUAL 0)
+                message(FATAL_ERROR "ncurses build failed")
             endif()
         endif()
+        set(CURSES_INCLUDE_DIR "${_ncurses_build}/include")
+        set(CURSES_LIBRARIES "${_ncurses_build}/lib/libncursesw.a")
+    else()
+        message(FATAL_ERROR "ncurses submodule missing - run git submodule update --init")
     endif()
-    find_package(Curses REQUIRED)
 
 elseif(TCMT_LINUX)
     set(CURSES_NEED_WIDE TRUE)
@@ -260,11 +286,13 @@ if(TCMT_WINDOWS)
     target_compile_definitions(TCMTCore PRIVATE
         TCMT_WINDOWS UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
         _CRT_SECURE_NO_WARNINGS
-        # PDCurses 的两套鼠标 API：不定义这个就只有那个 0 参的 mmask_t getmouse(void)，
-        # 而 TuiApp.cpp 用的是 ncurses 那种 getmouse(&mev)。定义之后 curses.h 才会把
-        # 名字映射到 nc_getmouse（curses.h:258）。
-        # TCMT.vcxproj 里也有一份 —— 两条构建路径都得有，msvc.yml 的代码分析走的是 CMake
-        # 这一条，只在 vcxproj 里定义的话它照样红。
+        # The two PDCurses mouse APIs: without this define only the zero-argument
+        # mmask_t getmouse(void) exists, while TuiApp.cpp uses the ncurses-style
+        # getmouse(&mev). With the define, curses.h maps the name to
+        # nc_getmouse (curses.h:258).
+        # TCMT.vcxproj carries the same define: both build paths need it, and the
+        # msvc.yml code analysis uses the CMake path, so defining it only in the
+        # vcxproj leaves that job red.
         PDC_NCMOUSE
     )
 
@@ -320,7 +348,6 @@ if(TCMT_WINDOWS)
     )
 
 elseif(TCMT_MACOS)
-    target_link_libraries(TCMTCore PRIVATE ${CURSES_LIBRARIES})
     target_include_directories(TCMTCore PUBLIC ${CURSES_INCLUDE_DIR})
 
 elseif(TCMT_LINUX)
@@ -330,17 +357,19 @@ endif()
 
 # ── Optional TLS for ServerProbe (https upload to public internet) ──
 #
-# 用仓库里的子模块（src/third_party/openssl），**不走系统包**。
+# Use the submodule in the repository (src/third_party/openssl), not system packages.
 #
-# 以前这段是 find_package(OpenSSL)，它只会在系统里找，找不到就试 Homebrew 那三个路径。
-# 问题不在于找得到找不到，而在于**解析出来的完整路径会被 CMake 缓存钉死**：缓存里写着
-# /opt/homebrew/Cellar/openssl@3/3.6.3/include，Homebrew 一升到 3.6.4，那个目录就没了，
-# 构建直接断在「openssl/ssl.h not found」—— 报错和源码一点关系都没有，看着像代码坏了。
-# 子模块的版本是 commit 钉死的，Homebrew 怎么升都不影响。
+# This used to be find_package(OpenSSL), which only looked at system paths and a
+# few Homebrew prefixes. The problem was not finding it: the resolved full path
+# was pinned in the CMake cache, e.g. /opt/homebrew/Cellar/openssl@3/3.6.3/include.
+# After a Homebrew upgrade to 3.6.4 that directory is gone and the build fails on
+# "openssl/ssl.h not found", which has nothing to do with the source. The
+# submodule is pinned by commit, so Homebrew upgrades cannot break it.
 #
-# 子模块里只有源码，而 OpenSSL 到 4.x 还在用 Perl 的 Configure（没有 CMakeLists），
-# 所以这里得自己驱动一次：configure 期跑 Configure 生成 Makefile，构建期跑 make。
-# 两个都带缓存守卫，第二次构建既不重新配置也不重编。
+# The submodule only contains source, and OpenSSL still ships a Perl Configure
+# instead of CMakeLists, so drive it here: Configure generates the Makefile at
+# configure time and make builds it.
+# Both are guarded by stamps, so a second build neither reconfigures nor rebuilds.
 if(TCMT_MACOS OR TCMT_LINUX)
     set(_ossl_src "${CMAKE_SOURCE_DIR}/src/third_party/openssl")
     set(_ossl_build "${CMAKE_BINARY_DIR}/third_party/openssl")
@@ -399,16 +428,18 @@ if(TCMT_MACOS OR TCMT_LINUX)
                 set(_ossl_platform "linux-x86_64")
             endif()
 
-            # no-shared：出静态库，不去和系统里的 libssl.dylib 抢符号
-            # no-tests：省掉几万个测试文件，构建快一大截
+            # no-shared: static libraries, so no clash with system libssl.dylib
+            # no-tests: skip tens of thousands of test files, much faster build
             file(MAKE_DIRECTORY "${_ossl_build}")
             message(STATUS "OpenSSL: configuring bundled submodule (${_ossl_platform})")
-            # macOS 的最低版本要跟着主程序走，否则 OpenSSL 按本机系统版本编（这台机器上
-            # 是 27.0），而主程序按 CMAKE_OSX_DEPLOYMENT_TARGET（15.0）链 —— 链接器会对
-            # 每一个 .o 报一遍「built for newer macOS version」，这个仓库里有 888 个 .o。
+            # The macOS minimum version must follow the main program. Otherwise
+            # OpenSSL is built for the host OS (27.0 here) while the program
+            # links against CMAKE_OSX_DEPLOYMENT_TARGET (15.0), and the linker
+            # warns for every one of the 888 object files.
             #
-            # 旗标挂在 CC 上而不是 CFLAGS 上：给 CFLAGS 会把 OpenSSL 自己的 -O3 -Wall 整份
-            # 顶掉（实测过，Makefile 里只剩你传的那一个旗标），挂 CC 则两者都在。
+            # Pass the flag through CC rather than CFLAGS: setting CFLAGS drops
+            # OpenSSL's own -O3 -Wall (the Makefile then keeps only the supplied
+            # flag), while CC keeps both.
             set(_ossl_env "${CMAKE_COMMAND}" -E env)
             if(TCMT_MACOS AND CMAKE_OSX_DEPLOYMENT_TARGET)
                 list(APPEND _ossl_env
@@ -423,8 +454,8 @@ if(TCMT_MACOS OR TCMT_LINUX)
                 RESULT_VARIABLE _ossl_configure_result)
             if(NOT _ossl_configure_result EQUAL 0)
                 message(FATAL_ERROR
-                    "OpenSSL Configure 失败（退出码 ${_ossl_configure_result}）。"
-                    " 删掉 ${_ossl_build} 再试一次。")
+                    "OpenSSL Configure failed (exit code ${_ossl_configure_result})."
+                    " Delete ${_ossl_build} and try again.")
             endif()
         endif()
 
@@ -442,13 +473,14 @@ if(TCMT_MACOS OR TCMT_LINUX)
             OUTPUT "${_ossl_build}/libssl.a" "${_ossl_build}/libcrypto.a"
             COMMAND "${_ossl_make}" build_libs
             WORKING_DIRECTORY "${_ossl_build}"
-            COMMENT "构建 third_party/openssl"
+            COMMENT "Building third_party/openssl"
             VERBATIM)
         add_custom_target(tcmt_openssl
             DEPENDS "${_ossl_build}/libssl.a" "${_ossl_build}/libcrypto.a")
         add_dependencies(TCMTCore tcmt_openssl)
 
-        # 头文件在两边：公开的在源码树，opensslconf.h / ssl.h 这些是 Configure 生成的
+        # Headers live in two places: public ones in the source tree,
+        # generated ones such as opensslconf.h and ssl.h in the build tree
         set(_ossl_includes "${_ossl_src}/include" "${_ossl_build}/include")
 
         add_library(TCMT::OpenSSL_SSL STATIC IMPORTED GLOBAL)
@@ -460,10 +492,11 @@ if(TCMT_MACOS OR TCMT_LINUX)
             IMPORTED_LOCATION "${_ossl_build}/libcrypto.a"
             INTERFACE_INCLUDE_DIRECTORIES "${_ossl_includes}")
 
-        # curl 的 configure 检查会把 OpenSSL::SSL / OpenSSL::Crypto 直接写进
-        # try_compile 的 link 行；bundled OpenSSL 没有自己的 CMake config，
-        # FindOpenSSL 找不到这两个导入目标，于是检查阶段报 target not found。
-        # 先把它们注册成全局导入目标，curl 的检查与链接都能直接用。
+        # curl's configure check puts OpenSSL::SSL / OpenSSL::Crypto straight on
+        # the try_compile link line. The bundled OpenSSL has no CMake config, so
+        # FindOpenSSL cannot see those imported targets and the check fails with
+        # "target not found". Register them as global imported targets first so
+        # curl's checks and link step can use them.
         if(NOT TARGET OpenSSL::SSL)
             add_library(OpenSSL::SSL STATIC IMPORTED GLOBAL)
             set_target_properties(OpenSSL::SSL PROPERTIES
@@ -498,25 +531,29 @@ if(TCMT_MACOS OR TCMT_LINUX)
         set(TCMT_OPENSSL_BUNDLED TRUE)
         message(STATUS "OpenSSL: using bundled src/third_party/openssl")
     else()
-        # 子模块没拉下来（clone 时没带 --recursive）—— 退回系统包，
-        # 总比整个构建失败强，但要让人知道现在用的是系统那一份、会随它升级而变
+        # The submodule is missing (cloned without --recursive). Fall back to
+        # the system package rather than fail the whole build, but say so: that
+        # copy is not pinned by this repository and changes with upgrades.
         find_package(OpenSSL QUIET)
         if(OPENSSL_FOUND)
             message(WARNING
-                "src/third_party/openssl 不存在（跑 git submodule update --init），"
-                "本次退回系统 OpenSSL ${OPENSSL_VERSION} —— 它的版本不受本仓库控制")
+                "src/third_party/openssl is missing (run git submodule update --init);"
+                " falling back to system OpenSSL ${OPENSSL_VERSION}, whose version"
+                " this repository does not control")
             target_compile_definitions(TCMTCore PRIVATE TCMT_USE_TLS)
             target_include_directories(TCMTCore PRIVATE ${OPENSSL_INCLUDE_DIR})
         else()
             message(WARNING
-                "OpenSSL 不可用（子模块没拉、系统里也没有）—— ServerProbe https 关闭")
+                "OpenSSL is unavailable (no submodule and no system package);"
+                " ServerProbe https is disabled")
         endif()
     endif()
 endif()
 
 # ── zstd / libpsl (submodules) ────────────────────────────────
-# curl 的压缩与 cookie 公共后缀校验都走这两个子模块；先建静态库，再让
-# curl 的 FindZstd / FindLibpsl 直接吃下面的导入路径。
+# curl's compression and cookie public-suffix checks use these two submodules;
+# build the static libraries first so curl's FindZstd / FindLibpsl pick up the
+# imported paths below.
 if(TCMT_MACOS OR TCMT_LINUX)
     set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
@@ -531,13 +568,14 @@ endif()
 
 # ── libcurl (static) ──────────────────────────────────────────
 #
-# ServerProbe 的 HTTP 与设备 WebSocket 都走这里。静态编进 TCMTCore，
-# 不依赖系统 curl —— macOS 自带的那份头文件随 SDK 版本漂移，Windows
-# 更没有可以直接链的 libcurl。
+# ServerProbe's HTTP and the device WebSocket go through here. Built statically
+# into TCMTCore, independent of system curl: the headers shipped with the macOS
+# SDK drift between versions, and Windows has no linkable libcurl at all.
 #
-# curl 是标准 CMake 工程，直接 add_subdirectory。OpenSSL 用的就是上面
-# 那份 bundled 子模块：把 OPENSSL_SSL_LIBRARY / OPENSSL_CRYPTO_LIBRARY
-# 提前写成绝对路径，FindOpenSSL 就不会自己去找 Homebrew 或系统包。
+# curl is a regular CMake project, so add_subdirectory works. It uses the same
+# bundled OpenSSL submodule as above: setting OPENSSL_SSL_LIBRARY and
+# OPENSSL_CRYPTO_LIBRARY to absolute paths up front stops FindOpenSSL from
+# looking at Homebrew or system packages.
 if(TCMT_MACOS OR TCMT_LINUX)
     set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -592,7 +630,7 @@ if(TCMT_MACOS OR TCMT_LINUX)
     else()
         set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
         set(CURL_ENABLE_SSL OFF CACHE BOOL "" FORCE)
-        message(WARNING "没有 OpenSSL，libcurl 只编出 ws://（wss:// 不可用）")
+        message(WARNING "OpenSSL is missing; libcurl only supports ws:// (wss:// unavailable)")
     endif()
 
     # Tests and examples are irrelevant here and pull extra dependencies.
@@ -753,8 +791,9 @@ elseif(TCMT_LINUX)
     )
 endif()
 
-# 注入的是带阶段标记的那份（ALPHA_0.0.80），不是 PROJECT_VERSION —— 见根 CMakeLists 里
-# TCMT_VERSION_DISPLAY 的说明。界面和 MCP 显示的就是这个串。
+# Inject the labelled version (ALPHA_0.0.80), not PROJECT_VERSION; see the
+# TCMT_VERSION_DISPLAY comment in the root CMakeLists. The UI and MCP show
+# this string.
 target_compile_definitions(TCMTCore PUBLIC
     TCMT_VERSION_STR="${TCMT_VERSION_DISPLAY}"
     TCMT_GIT_SHA="${TCMT_GIT_SHA}"
@@ -768,6 +807,9 @@ endif()
 
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
+if(TCMT_MACOS)
+    target_link_libraries(TCMT-M PRIVATE ${CURSES_LIBRARIES})
+endif()
 
 # Ask an instance running from this build tree to quit before anything is
 # rebuilt. PRE_BUILD on Makefiles only runs just before the link, which leaves

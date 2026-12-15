@@ -1,5 +1,5 @@
 # Compilation options configuration for TCMT Client
-# 编译选项配置模块
+# Compiler option configuration module
 
 # MSVC /MP (multi-processor compilation). Disable for static-analysis jobs:
 # parallel cl.exe processes each emit a SARIF run, which upload-sarif rejects.
@@ -17,59 +17,59 @@ endif()
 function(tcmt_set_compile_options)
     message(STATUS "Setting compilation options...")
 
-    # 全局编译选项
+    # Global compiler options
     if(MSVC)
-        # MSVC编译器选项
+        # MSVC compiler options
         if(TCMT_MP)
-            add_compile_options(/MP)   # 多处理器编译
+            add_compile_options(/MP)   # Multiprocessor compilation
         endif()
         add_compile_options(
-            /EHsc         # C++异常处理
-            /Zc:__cplusplus  # 启用正确的__cplusplus宏
-            /permissive-  # 标准一致性模式
+            /EHsc         # C++ exception handling
+            /Zc:__cplusplus  # Enable the correct __cplusplus macro
+            /permissive-  # Standards conformance mode
         )
 
-        # 调试选项
+        # Debug options
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             add_compile_options(
-                /Zi         # 调试信息
-                /Od         # 禁用优化
-                /RTC1       # 运行时检查
+                /Zi         # Debug information
+                /Od         # Disable optimization
+                /RTC1       # Runtime checks
             )
             add_definitions(-D_DEBUG)
         else()
             add_compile_options(
-                /O2         # 最大优化（速度）
-                /GL         # 全程序优化
-                /Gy         # 函数级链接
+                /O2         # Maximum optimization (speed)
+                /GL         # Whole-program optimization
+                /Gy         # Function-level linking
             )
             add_definitions(-DNDEBUG)
         endif()
 
     else()
-        # GCC/Clang编译器选项
+        # GCC/Clang compiler options
         add_compile_options(
             -fvisibility=hidden
             -fstack-protector-strong
         )
 
-        # 调试选项
+        # Debug options
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             add_compile_options(
-                -g          # 调试信息
-                -O0         # 禁用优化
-                -fno-inline # 禁用内联
+                -g          # Debug information
+                -O0         # Disable optimization
+                -fno-inline # Disable inlining
             )
             add_definitions(-D_DEBUG)
         else()
             add_compile_options(
-                -O3         # 最大优化
-                ${TCMT_LTO_FLAG}  # 链接时优化（GCC 用 =auto 并行 LTRANS）
+                -O3         # Maximum optimization
+                ${TCMT_LTO_FLAG}  # Link-time optimization (GCC uses =auto for parallel LTRANS)
             )
             add_definitions(-DNDEBUG)
         endif()
 
-        # 平台特定选项
+        # Platform-specific options
         if(TCMT_MACOS)
             add_compile_options(
                 -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}
@@ -84,13 +84,13 @@ function(tcmt_set_compile_options)
         endif()
     endif()
 
-    # 通用定义
+    # Common definitions
     add_definitions(
         -DTCMT_VERSION="${PROJECT_VERSION}"
         -DTCMT_BUILD_TIMESTAMP="${CMAKE_BUILD_TIMESTAMP}"
     )
 
-    # 安全相关选项
+    # Security-related options
     if(NOT MSVC)
         add_compile_options(
             -D_FORTIFY_SOURCE=2
@@ -99,7 +99,7 @@ function(tcmt_set_compile_options)
         )
     endif()
 
-    # 显示设置的选项
+    # Print the options that were set
     message(STATUS "  C++ standard: C++${CMAKE_CXX_STANDARD}")
     if(MSVC)
         message(STATUS "  MSVC options: /MP /EHsc /permissive-")
@@ -119,28 +119,28 @@ function(tcmt_set_compile_options)
 
 endfunction()
 
-# 目标特定编译选项
+# Target-specific compiler options
 function(tcmt_target_set_options target)
     message(STATUS "Setting options for target ${target}...")
 
-    # 目标属性设置
+    # Target property settings
     set_target_properties(${target} PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
     )
 
-    # 平台特定选项
+    # Platform-specific options
     if(TCMT_WINDOWS)
-        # Windows目标选项
+        # Windows target options
         if(MSVC)
             target_compile_options(${target} PRIVATE
-                /W4           # 警告级别4
-                /wd4251       # 禁用dll接口警告（如果适用）
-                /wd4275       # 禁用非dll接口基类警告
+                /W4           # Warning level 4
+                /wd4251       # Disable the dll-interface warning (if applicable)
+                /wd4275       # Disable the non-dll-interface base class warning
             )
         endif()
 
-        # Windows子系统设置
+        # Windows subsystem setting
         if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
             target_link_options(${target} PRIVATE
                 /SUBSYSTEM:CONSOLE
@@ -149,12 +149,12 @@ function(tcmt_target_set_options target)
         endif()
 
     elseif(TCMT_MACOS)
-        # macOS目标选项
+        # macOS target options
         target_compile_options(${target} PRIVATE
-            -ObjC++          # Objective-C++支持
+            -ObjC++          # Objective-C++ support
         )
 
-        # macOS框架链接
+        # macOS framework linking
         find_library(COREFOUNDATION_LIB CoreFoundation)
         find_library(IOKIT_LIB IOKit)
         find_library(FOUNDATION_LIB Foundation)
@@ -174,7 +174,7 @@ function(tcmt_target_set_options target)
         endif()
 
     elseif(TCMT_LINUX)
-        # Linux目标选项
+        # Linux target options
         target_compile_options(${target} PRIVATE
             -pthread
         )
@@ -184,7 +184,7 @@ function(tcmt_target_set_options target)
         )
     endif()
 
-    # 链接时优化
+    # Link-time optimization
     if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         if(MSVC)
             target_link_options(${target} PRIVATE /LTCG)

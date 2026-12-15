@@ -20,21 +20,24 @@ project(TCMT-M
     LANGUAGES C CXX
 )
 
-# 对外显示的版本串，带阶段标记：ALPHA_0.0.80。
+# Version string shown to users, with the stage prefix: ALPHA_0.0.80.
 #
-# 为什么不直接写进 project(VERSION)：CMake 只接受 主.次.修订[.补丁] 这种纯数字，
-# 传 ALPHA_0.0.80 进去 configure 就报错。所以数字给 CMake 管（它自己要用），
-# 带标记的那份在这里拼一次，再由 src/CMakeLists.txt 注入成编译宏。
+# Why not put it straight into project(VERSION): CMake only accepts pure
+# numbers like major.minor.patch[.tweak], and ALPHA_0.0.80 makes configure
+# fail. So the number is kept for CMake, the labelled string is assembled
+# here once and injected as a compile definition by src/CMakeLists.txt.
 #
-# 改版本时这几处要一起改（清单也写在 AvaloniaUI/Core/Constants.cs 上面）：
-#   本文件 project(VERSION) + 这一行
-#   src/core/DataStruct/DataStruct.h          TCMT_VERSION_STR 兜底
+# Keep these in sync when bumping the version (the list also lives above
+# AppVersion in AvaloniaUI/Core/Constants.cs):
+#   project(VERSION) in this file + this line
+#   src/core/DataStruct/DataStruct.h          TCMT_VERSION_STR fallback
 #   AvaloniaUI/Core/Constants.cs              AppVersion
-#   AvaloniaUI/TCMT.Avalonia.csproj           AssemblyVersion（同样只能填数字）
+#   AvaloniaUI/TCMT.Avalonia.csproj           AssemblyVersion (numbers only)
 #   src/core/MCP/MCPServer.cpp                SERVER_VERSION
-#   CLAUDE.md                                 开头那句
-# git 短 SHA：同一个版本号的不同构建靠它区分。取不到（源码包解压出来没有 .git）就退成 nogit。
-# 注意如果是一条命令都跑不起来，CMAKE_CURRENT_SOURCE_DIR 这类变量此时已经可用。
+#   CLAUDE.md                                 the sentence at the top
+# Short git SHA: distinguishes builds of the same version. Falls back to
+# "nogit" when git is unavailable (source tarball without .git).
+# CMAKE_CURRENT_SOURCE_DIR is already usable even if no command runs.
 execute_process(
     COMMAND git rev-parse --short HEAD
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -68,7 +71,8 @@ else()
     endif()
 endif()
 
-# HEAD 或当前分支变化后重新配置，避免仅构建时沿用旧 SHA。
+# Reconfigure after HEAD or the current branch changes so a build never
+# reuses a stale SHA.
 set(TCMT_VERSION_DISPLAY "ALPHA_${PROJECT_VERSION}-${TCMT_GIT_SHA}")
 
 # Set C++20 standard
@@ -76,7 +80,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 输出构建类型
+# Print the build type
 message(STATUS "Project: ${PROJECT_NAME} v${PROJECT_VERSION}")
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "C++ standard: C++${CMAKE_CXX_STANDARD}")
@@ -103,7 +107,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     string(APPEND CMAKE_C_FLAGS_DEBUG " -fno-omit-frame-pointer")
 endif()
 
-# 平台检测和配置
+# Platform detection and configuration
 tcmt_detect_platform()
 
 # Configure compile options
@@ -150,7 +154,7 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 if(TCMT_WINDOWS)
     message(STATUS "Windows SDK: ${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
     if(MSVC)
-        message(STATUS "MSVC工具集: v${MSVC_TOOLSET_VERSION}")
+        message(STATUS "MSVC toolset: v${MSVC_TOOLSET_VERSION}")
     endif()
 endif()
 message(STATUS "========================================")
