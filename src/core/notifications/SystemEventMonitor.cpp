@@ -1,5 +1,6 @@
 #include "SystemEventMonitor.h"
 #include "Utils/Logger.h"
+#include "../Utils/ThreadName.h"
 
 // ====================================================================
 // Platform detection (mirrors project convention in UserNotifier.cpp)
@@ -517,6 +518,7 @@ bool SystemEventMonitor::StartWindows()
 
     // Spawn message pump thread
     auto* t = new std::thread([this, hwnd, hPower, hVolNotify]() {
+        tcmt::SetCurrentThreadName("system-event");
         running_.store(true);
         Logger::Info("SystemEventMonitor: started (Windows message pump)");
 

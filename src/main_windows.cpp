@@ -55,6 +55,7 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 #include "core/Utils/Logger.h"
 #include "core/Utils/UserIdentity.h"
 #include "core/Utils/TimeUtils.h"
+#include "core/Utils/ThreadName.h"
 #include "core/Utils/WinUtils.h"
 #include "core/Utils/WmiManager.h"
 #include "core/disk/DiskInfo.h"
@@ -227,6 +228,7 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
         // still alive five seconds from now, end it.
         try {
             std::thread([] {
+                tcmt::SetCurrentThreadName("exit-timer");
                 std::this_thread::sleep_for(std::chrono::seconds(5));
                 TerminateProcess(GetCurrentProcess(), 0);
             }).detach();
@@ -1407,6 +1409,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                               std::unique_ptr<tcmt::ipc::IPCServer>& ipcServer,
                               tcmt::TuiApp& tuiApp,
                               HistoryLogger& historyLogger) {
+    tcmt::SetCurrentThreadName("monitor");
     int loopCounter = 1;
     bool isFirstRun = true;
     
@@ -1844,6 +1847,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     lastPhysScanStart = now; // throttle only when a scan actually starts
                     auto wmi = wmiManager;   // shared_ptr keeps WmiManager alive for the worker
                     std::thread([wmi]() {
+                        tcmt::SetCurrentThreadName("disk-refresh");
                         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                         bool comInit = SUCCEEDED(hr);
                         std::unique_ptr<SystemInfo> tmpStorage;
@@ -1870,6 +1874,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                 // never blocks the list or the other disks.
                                 for (auto& out : smartReads) {
                                     std::thread([out = std::move(out)]() {
+                                        tcmt::SetCurrentThreadName("smart-read");
                                         bool ok = false;
                                         try {
                                             ok = SmartReader::Read(out->physicalIndex, *out);
@@ -2845,6 +2850,7 @@ static bool TryRelaunchInWindowsTerminal(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+    tcmt::SetCurrentThreadName("main");
     // Watchdog child: no logger, no TUI, no shared memory — just wait for the
     // parent and report if it vanishes without a clean exit.
     if (argc >= 3 && std::string(argv[1]) == "--watchdog") {
