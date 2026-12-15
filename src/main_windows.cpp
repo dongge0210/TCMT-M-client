@@ -134,7 +134,7 @@ static ServerPushState g_push;
 
 // ── Server-pushed config ────────────────────────────────────────────
 // Collect table, reporting interval and snapshot filtering live in
-// tcmt::app::PushedConfig (main_common.cpp).
+// tcmt::app::PushedConfig (main.cpp).
 static tcmt::app::PushedConfig g_pushed;
 
 using tcmt::app::JsonSafe;

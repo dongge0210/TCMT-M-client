@@ -234,7 +234,7 @@ list(APPEND CORE_MODULES_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/generated/i18n_dat
 # Build TCMTCore static library
 # ============================================================
 add_library(TCMTCore STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/main_common.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
     ${PLATFORM_SOURCES}
     ${UTILS_SOURCES}
     ${CORE_MODULES_SOURCES}

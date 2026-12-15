@@ -19,7 +19,7 @@
 
 #include "core/Utils/LogBuffer.h"
 #include "core/I18n.h"
-#include "main_common.h"
+#include "main.h"
 #include <functional>
 #include <string>
 // pid_t: POSIX on macOS/Linux, need explicit definition on Windows

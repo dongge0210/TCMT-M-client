@@ -681,12 +681,12 @@ static std::string s_enrollCode;
 namespace {
 
 // Server-pushed collection switches and reporting interval (shared with the
-// other platform entry points, see main_common.cpp).
+// other platform entry points, see main.cpp).
 static tcmt::app::PushedConfig g_pushed;
 
 // ── switches that issued by server ──
 // Collect table, reporting interval and snapshot filtering live in
-// tcmt::app::PushedConfig (main_common.cpp); g_pushed is the per-process state.
+// tcmt::app::PushedConfig (main.cpp); g_pushed is the per-process state.
 
 } // namespace
 

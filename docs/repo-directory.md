@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-336 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+337 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -367,6 +367,7 @@
 |   |   |-- json
 |   |   |-- libpsl
 |   |   |-- libusb_scsi_command
+|   |   |-- ncurses
 |   |   |-- openssl
 |   |   |-- sqlite
 |   |   |-- tpm2-tss
@@ -384,8 +385,8 @@
 |   |-- TCMT-M-Debug.entitlements
 |   |-- TCMT-M-Info.plist
 |   |-- TCMT-M.entitlements
-|   |-- main_common.cpp
-|   |-- main_common.h
+|   |-- main.cpp
+|   |-- main.h
 |   |-- main_linux.cpp
 |   |-- main_mac.cpp    -- macOS entry (ncurses TUI, mach/sysctl/IOKit, Bluetooth/WiFi)
 |   |-- main_windows.cpp

@@ -543,7 +543,7 @@ TCMT-M-client/
 │   │   └── ...
 │   ├── third_party/        # Third-party dependencies
 │   ├── main_windows.cpp    # Windows entry point
-│   ├── main_common.cpp     # Pieces shared by the three entry points
+│   ├── main.cpp            # Pieces shared by the three entry points
 │   ├── main_mac.cpp        # macOS entry point
 │   └── main_linux.cpp      # Linux entry point
 ├── tests/                  # Tests

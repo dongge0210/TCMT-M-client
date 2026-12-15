@@ -1,4 +1,4 @@
-#include "main_common.h"
+#include "main.h"
 
 #include <algorithm>
 #include <stdexcept>
