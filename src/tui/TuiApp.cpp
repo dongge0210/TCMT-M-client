@@ -1075,9 +1075,14 @@ std::string TuiApp::BlockGlyph(int level) const {
 std::string TuiApp::SparkGlyph(int level) const {
     if (level < 0) level = 0;
     if (level > 7) level = 7;
-    if (asciiMode_) return sparkChars_.substr(static_cast<size_t>(level), 1);
+    if (asciiMode_) {
+        if (level >= static_cast<int>(sparkChars_.size())) return "#";
+        return sparkChars_.substr(static_cast<size_t>(level), 1);
+    }
     if (level == 0) return sparkChars_.substr(0, 1);
-    return sparkChars_.substr(1 + static_cast<size_t>(level - 1) * 3, 3);
+    const size_t off = 1 + static_cast<size_t>(level - 1) * 3;
+    if (off + 3 > sparkChars_.size()) return " ";
+    return sparkChars_.substr(off, 3);
 }
 
 // RSSI → percentage, using the mapping most Bluetooth stacks ship: quality =
@@ -2337,16 +2342,13 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
     // cursor to the screen corners — ncurses treats the bottom-right cell as
     // a wrap trigger and can loop forever trying to reposition (classic
     // freeze: wrefresh -> TransformLine -> _nc_mvcur_sp).
-    if (settingsFocus_ == 1) {
+    if (settingsFocus_ == 1 || settingsFocus_ == 5) {
         const int labelW = 3 + 2 + 16 + 3;   // "[1] " + label + " : "
         const int valuePad = 2;              // "[ "
-        const int cursorInBox = std::max(0, std::min(urlCursor_ - winStart, URL_BOX - 1));
-        move(y0 + 3, x0 + 2 + labelW + valuePad + cursorInBox);
-    } else if (settingsFocus_ == 5) {
-        const int labelW = 3 + 2 + 16 + 3;
-        const int valuePad = 2;
-        const int cursorInBox = std::max(0, std::min(enrollCursor_, URL_BOX - 1));
-        move(y0 + 7, x0 + 2 + labelW + valuePad + cursorInBox);
+        const int cursorInBox = std::max(0, std::min(
+            settingsFocus_ == 1 ? urlCursor_ - winStart : enrollCursor_, URL_BOX - 1));
+        move(y0 + (settingsFocus_ == 1 ? 3 : 7),
+             x0 + 2 + labelW + valuePad + cursorInBox);
     }
 }
 
@@ -4661,6 +4663,7 @@ void TuiApp::Run() {
     // with fonts that carry them, so only fall back to ASCII outside it.
     const char* wtSession = std::getenv("WT_SESSION");
     if (!wtSession || !*wtSession) {
+        asciiMode_ = true;
         sparkChars_ = " .:-=+*#";
         degSuffixTemp_ = "C";
         degSuffixAngle_ = "deg";
