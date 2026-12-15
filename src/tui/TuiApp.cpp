@@ -3221,8 +3221,24 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
 
+    // Reserve a bottom band for the selected disk's throughput chart before
+    // anything else is laid out: volume rows, volume charts and the SMART grid
+    // must never push it off the page.
+    bool showThroughput = false;
+    int throughputTop = bottom;
+    if (nPhys > 0 && diskDetailIndex_ < static_cast<int>(data.diskHistory.size()) &&
+        data.diskHistory[static_cast<size_t>(diskDetailIndex_)].len >= 2) {
+        constexpr int kThroughRows = 2;
+        constexpr int kThroughBlockH = 1 + 1 + 2 * (kThroughRows + 2);
+        if (bottom - y >= kThroughBlockH + 6) {
+            showThroughput = true;
+            throughputTop = bottom - kThroughBlockH;
+        }
+    }
+    const int contentBottom = showThroughput ? throughputTop : bottom;
+
     auto section = [&](const char* title) {
-        if (y >= bottom) return;
+        if (y >= contentBottom) return;
         wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
         mvwprintw(stdscr, y++, x0 + 3, "%s", title);
         wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
@@ -3287,13 +3303,13 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     const double colSec =
         (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
     auto drawCapacity = [&](int top) {
-        if (top + 3 >= bottom) return top;
+        if (top + 3 >= contentBottom) return top;
         wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
         mvwprintw(stdscr, top, capX, "%s", Tr("disk.usage"));
         wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
         const int labelY = top + 1;
         const int chartY = top + 2;
-        const int chartRows = (std::min)(4, bottom - chartY - 1);
+        const int chartRows = (std::min)(4, contentBottom - chartY - 1);
         if (chartRows < 2) return labelY;
         int chartEnd = chartY;
         for (int k = 0; k < nVol; ++k) {
@@ -3312,7 +3328,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                       utf8_truncate(label, capPerCol - 2).c_str());
             if (h.len >= 2) {
                 chartEnd = (std::max)(chartEnd,
-                    DrawPercentChart(cx, chartY, capPerCol - 1, chartRows, bottom, h, 6, colSec));
+                    DrawPercentChart(cx, chartY, capPerCol - 1, chartRows, contentBottom, h, 6, colSec));
             }
         }
         return chartEnd;
@@ -3323,7 +3339,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         const int volTop = y;
         section(Tr("panel.volumes"));
         for (const auto& d : data.disks) {
-            if (y + 1 >= bottom) break;
+            if (y + 1 >= contentBottom) break;
             const double upct =
                 d.totalSize > 0 ? 100.0 * d.usedSpace / d.totalSize : 0.0;
             const std::string used = FormatSize(d.usedSpace);
@@ -3358,15 +3374,20 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             wattroff(stdscr, A_DIM);
             y++;
         }
-        if (y < bottom) y++;
+        if (y < contentBottom) y++;
         if (capSide) capTop = volTop;
     }
 
-    if (capReady) {
+    // Draw the volume charts only when they leave enough rows for the selected
+    // disk block below (section, model, stats, meta, rates, grid header). A
+    // side column costs no rows and is always allowed.
+    const int minDiskBlock = data.physicalDisks.empty() ? 0 : 6;
+    if (capReady && (capSide || contentBottom - y >= 5 + minDiskBlock)) {
         const int end = drawCapacity(capSide ? capTop : y);
         y = (std::max)(y, end + 1);
     }
 
+    const int diskBottom = contentBottom;
     if (!data.physicalDisks.empty()) {
         std::string physTitle = Tr("panel.physical_disks");
         if (nPhys > 1) {
@@ -3377,7 +3398,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
         const size_t di = static_cast<size_t>(diskDetailIndex_);
         for (size_t once = 0; once < 1 && di < data.physicalDisks.size(); ++once) {
             const auto& pd = data.physicalDisks[di];
-            if (y + 1 >= bottom) break;
+            if (y + 1 >= diskBottom) break;
             std::string head = pd.model;
             if (!pd.diskType.empty()) head += "  " + pd.diskType;
             if (pd.capacity > 0) head += "  " + FormatSize(pd.capacity);
@@ -3421,15 +3442,15 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                 if (!meta.empty()) meta += "   ";
                 meta += pd.interfaceType;
             }
-            if (!meta.empty() && y < bottom) {
+            if (!meta.empty() && y < diskBottom) {
                 wattron(stdscr, A_DIM);
                 mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(meta, W - 6).c_str());
                 wattroff(stdscr, A_DIM);
             }
 
-            // Live throughput, one line. The graphs themselves are drawn once
-            // for all disks at the bottom of the page.
-            if (y < bottom) {
+            // Live throughput, one line. The graph for the selected disk is
+            // drawn in the reserved band at the bottom of the page.
+            if (y < diskBottom) {
                 char rateLine[96];
                 snprintf(rateLine, sizeof(rateLine), "Read %s   Write %s",
                          FormatRate(pd.readBps).c_str(), FormatRate(pd.writeBps).c_str());
@@ -3454,7 +3475,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             const int rightEdge = x0 + W - 3;   // last usable content column
             auto cellX = [&](int c) { return x0 + 3 + c * (cellW + 2); };
 
-            if (y < bottom) {
+            if (y < diskBottom) {
                 for (int c = 0; c < gridCols; ++c) {
                     const int cx = cellX(c);
                     if (cx + cellW > rightEdge) break;
@@ -3467,7 +3488,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             const int n = static_cast<int>(pd.attributes.size());
             const int perCol = (n + gridCols - 1) / gridCols;
             for (int i = 0; i < perCol; ++i) {
-                if (y >= bottom) break;
+                if (y >= diskBottom) break;
                 for (int c = 0; c < gridCols; ++c) {
                     const int idx = i + c * perCol;
                     if (idx >= n) break;
@@ -3484,51 +3505,32 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
                 y++;
             }
             wattroff(stdscr, A_DIM);
-            if (y < bottom) y++;
+            if (y < diskBottom) y++;
         }
     }
 
-    // Throughput: the network page's chart, drawn once for every disk, read
-    // above write. Only when the SMART grids left enough height — the charts
-    // are the part that gives way first.
-    if (!data.physicalDisks.empty() && data.diskHistory.size() >= data.physicalDisks.size()) {
-        const int nDisk = (std::min)(static_cast<int>(data.physicalDisks.size()), 3);
-        bool anyHistory = false;
-        for (int k = 0; k < nDisk; ++k) {
-            if (data.diskHistory[static_cast<size_t>(k)].len >= 2) { anyHistory = true; break; }
-        }
-        if (anyHistory) {
-            section(Tr("panel.throughput"));
-            // Per column: the disk name, then two charts of header + rows +
-            // time axis.
-            const int chartRows = (bottom - y - 1 - 4) / 2;
-            if (chartRows >= 2) {
-                // No wider than the history it holds, or the columns wrap
-                // around and the chart repeats old samples to fill the space.
-                int maxLen = 1;
-                for (int k = 0; k < nDisk; ++k)
-                    maxLen = (std::max)(maxLen, data.diskHistory[static_cast<size_t>(k)].len);
-                const int perCol = (std::max)(20, (std::min)((W - 6) / nDisk, maxLen + 10));
-                const double colSec =
-                    (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
-                for (int k = 0; k < nDisk; ++k) {
-                    const auto& h = data.diskHistory[static_cast<size_t>(k)];
-                    if (h.len < 2) continue;
-                    const int cx = x0 + 3 + k * perCol;
-                    mvwprintw(stdscr, y, cx, "%s",
-                              utf8_truncate(data.physicalDisks[static_cast<size_t>(k)].model,
-                                            perCol - 2).c_str());
-                    const int last = (h.pos - 1 + TuiData::NET_HISTORY_MAX)
-                                   % TuiData::NET_HISTORY_MAX;
-                    int cy = DrawRateChart(cx, y + 1, perCol - 1, chartRows, bottom, "Read",
-                                           h.rd, h.pos, h.len, h.rd[last],
-                                           PeakOf(h.rd, h.pos, h.len), 5000000ull, 6, colSec);
-                    DrawRateChart(cx, cy, perCol - 1, chartRows, bottom, "Write",
-                                  h.wr, h.pos, h.len, h.wr[last],
-                                  PeakOf(h.wr, h.pos, h.len), 5000000ull, 2, colSec);
-                }
-            }
-        }
+    // Throughput chart for the selected disk, drawn in the reserved bottom
+    // band so it stays on screen regardless of how many SMART rows exist.
+    if (showThroughput) {
+        const size_t di = static_cast<size_t>(diskDetailIndex_);
+        const auto& h = data.diskHistory[di];
+        y = throughputTop;
+        wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
+        mvwprintw(stdscr, y++, x0 + 3, "%s", Tr("panel.throughput"));
+        wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
+        mvwprintw(stdscr, y++, x0 + 3, "%s",
+                  utf8_truncate(data.physicalDisks[di].model, W - 6).c_str());
+        const int chartRows = (std::max)(2, (bottom - y - 4) / 2);
+        // kThroughBlockH guarantees exactly two rows per chart: header + rows + axis.
+        const int last = (h.pos - 1 + TuiData::NET_HISTORY_MAX) % TuiData::NET_HISTORY_MAX;
+        const double colSec =
+            (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0;
+        int cy = DrawRateChart(x0 + 3, y, W - 6, chartRows, bottom, "Read",
+                               h.rd, h.pos, h.len, h.rd[last],
+                               PeakOf(h.rd, h.pos, h.len), 5000000ull, 6, colSec);
+        DrawRateChart(x0 + 3, cy, W - 6, chartRows, bottom, "Write",
+                      h.wr, h.pos, h.len, h.wr[last],
+                      PeakOf(h.wr, h.pos, h.len), 5000000ull, 2, colSec);
     }
 
     if (data.disks.empty() && data.physicalDisks.empty()) {
