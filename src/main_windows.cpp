@@ -357,7 +357,7 @@ static int RunExitWatchdog(DWORD ppid, const std::wstring& logPath) {
     GetLocalTime(&st);
     wchar_t line[2048];
     swprintf_s(line,
-               L"[%04d-%02d-%02d %02d:%02d:%02d][WARN] watchdog: TCMT-M (PID %lu) ended "
+               L"[%04d-%02d-%02d %02d:%02d:%02d][FATAL] watchdog: TCMT-M (PID %lu) ended "
                L"without a clean shutdown: %s\n",
                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
                static_cast<unsigned long>(ppid), reason.c_str());

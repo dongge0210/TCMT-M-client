@@ -333,7 +333,7 @@ static void WatchdogLoop(pid_t parent, int readFd) {
             if (logFd >= 0) {
                 char logged[1152];
                 std::snprintf(logged, sizeof(logged), "[%s][%s] %s", stamp,
-                              "WARN", line + std::strlen("[exit] "));
+                              "FATAL", line + std::strlen("[exit] "));
                 (void)!write(logFd, logged, std::strlen(logged));
                 close(logFd);
             }

@@ -161,14 +161,6 @@ void Logger::WriteLog(const std::string& level, const std::string& message,
     }
 }
 
-void Logger::Trace(const std::string& message)    { WriteLog("TRACE", message, LOG_TRACE, ConsoleColor::PURPLE); }
-void Logger::Debug(const std::string& message)    { WriteLog("DEBUG", message, LOG_DEBUG, ConsoleColor::PURPLE); }
-void Logger::Info(const std::string& message)     { WriteLog("INFO",  message, LOG_INFO,  ConsoleColor::LIGHT_GREEN); }
-void Logger::Warn(const std::string& message)     { WriteLog("WARN",  message, LOG_WARNING, ConsoleColor::YELLOW); }
-void Logger::Error(const std::string& message)    { WriteLog("ERROR", message, LOG_ERROR, ConsoleColor::ORANGE); }
-void Logger::Critical(const std::string& message){ WriteLog("CRITICAL", message, LOG_CRITICAL, ConsoleColor::RED); }
-void Logger::Fatal(const std::string& message)   { WriteLog("FATAL", message, LOG_FATAL, ConsoleColor::DARK_RED); }
-
 #elif defined(TCMT_MACOS)
 // ======================== macOS Implementation ========================
 #include <chrono>
@@ -283,14 +275,6 @@ void Logger::WriteLog(const std::string& level, const std::string& message,
     }
 }
 
-void Logger::Trace(const std::string& message)    { WriteLog("TRACE",   message, LOG_TRACE,   ConsoleColor::PURPLE); }
-void Logger::Debug(const std::string& message)     { WriteLog("DEBUG",   message, LOG_DEBUG,   ConsoleColor::PURPLE); }
-void Logger::Info(const std::string& message)     { WriteLog("INFO",    message, LOG_INFO,    ConsoleColor::GREEN); }
-void Logger::Warn(const std::string& message)     { WriteLog("WARN",    message, LOG_WARNING, ConsoleColor::YELLOW); }
-void Logger::Error(const std::string& message)    { WriteLog("ERROR",   message, LOG_ERROR,   ConsoleColor::ORANGE); }
-void Logger::Critical(const std::string& message) { WriteLog("CRITICAL",message, LOG_CRITICAL,ConsoleColor::RED); }
-void Logger::Fatal(const std::string& message)    { WriteLog("FATAL",   message, LOG_FATAL,   ConsoleColor::RED); }
-
 #else
 // ======================== Linux / Fallback ========================
 #include <chrono>
@@ -348,15 +332,16 @@ void Logger::WriteLog(const std::string& level, const std::string& message,
     queueCV.notify_one();
 }
 
+#endif
+
+// The level wrappers are identical on every platform; only WriteLog differs.
 void Logger::Trace(const std::string& message)    { WriteLog("TRACE",   message, LOG_TRACE,   ConsoleColor::PURPLE); }
 void Logger::Debug(const std::string& message)    { WriteLog("DEBUG",   message, LOG_DEBUG,   ConsoleColor::PURPLE); }
-void Logger::Info(const std::string& message)     { WriteLog("INFO",    message, LOG_INFO,    ConsoleColor::GREEN); }
+void Logger::Info(const std::string& message)     { WriteLog("INFO",    message, LOG_INFO,    ConsoleColor::LIGHT_GREEN); }
 void Logger::Warn(const std::string& message)     { WriteLog("WARN",    message, LOG_WARNING, ConsoleColor::YELLOW); }
 void Logger::Error(const std::string& message)    { WriteLog("ERROR",   message, LOG_ERROR,   ConsoleColor::ORANGE); }
 void Logger::Critical(const std::string& message) { WriteLog("CRITICAL",message, LOG_CRITICAL,ConsoleColor::RED); }
-void Logger::Fatal(const std::string& message)    { WriteLog("FATAL",   message, LOG_FATAL,   ConsoleColor::RED); }
-
-#endif
+void Logger::Fatal(const std::string& message)    { WriteLog("FATAL",   message, LOG_FATAL,   ConsoleColor::DARK_RED); }
 
 void Logger::Flush() {
     // Signal the worker to process any pending entries
