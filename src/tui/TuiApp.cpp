@@ -30,6 +30,9 @@ extern "C" bool pdc_ansi;
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/ioctl.h>
+#else
+#include <io.h>
+#include <process.h>
 #endif
 #ifdef __APPLE__
 #include <sys/types.h>
@@ -4686,7 +4689,11 @@ void TuiApp::Run() {
     // Xcode's debug console and other captured stdout are not a terminal: the
     // mouse-tracking escapes would be printed as text and pile up there, so
     // only turn mouse reporting on for a real tty.
+#ifdef _WIN32
+    const bool stdoutIsTty = _isatty(_fileno(stdout)) != 0;
+#else
     const bool stdoutIsTty = isatty(STDOUT_FILENO) != 0;
+#endif
     mmask_t mouseMask = stdoutIsTty ? ALL_MOUSE_EVENTS : 0;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
     if (stdoutIsTty) mouseMask |= REPORT_MOUSE_POSITION;
@@ -5575,7 +5582,11 @@ void TuiApp::Run() {
         wattroff(stdscr, A_REVERSE);
         const std::string buildInfo =
             versionLabel + " | Git " + shortSha + " | PID " +
+#ifdef _WIN32
+            std::to_string(static_cast<long>(_getpid()));
+#else
             std::to_string(static_cast<long>(getpid()));
+#endif
         mvwprintw(stdscr, rows - 2, versionX, "%s",
                   TrimRight(buildInfo, cols - versionX - 2).c_str());
 
