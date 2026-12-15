@@ -47,6 +47,17 @@ extern "C" bool pdc_ansi;
 #include <clocale>
 #include <cstdlib>
 
+// Extended colour names: the curses headers stop at COLOR_BLUE. ncurses uses
+// palette slots 0-7 for normal colours and 8-15 for their bright variants,
+// while PDCurses packs blue and the intensity bit into one bit mask.
+#ifdef __PDCURSES__
+constexpr short COLOR_BLUE_DARK  = COLOR_BLUE;       // 1
+constexpr short COLOR_BLUE_LIGHT = COLOR_BLUE | 8;   // 9
+#else
+constexpr short COLOR_BLUE_DARK  = COLOR_BLUE;       // 4
+constexpr short COLOR_BLUE_LIGHT = 12;               // 8 + COLOR_BLUE
+#endif
+
 // ── Portable wcwidth/wcswidth (missing on Windows/PDCurses) ────────
 #ifndef wcswidth
 static int portable_wcwidth(wchar_t wc) {
@@ -159,14 +170,17 @@ static uint64_t PeakOf(const uint64_t* hist, int pos, int len) {
 // version this replaces printed W + 2 dashes between the corners, so the top
 // and bottom rows ran two columns past the side borders and wrapped.
 static void DrawOverlayFrame(int y0, int x0, int W, int H) {
-    const std::string line =
-        "+" + std::string(static_cast<size_t>(W > 2 ? W - 2 : 0), '-') + "+";
-    mvwprintw(stdscr, y0, x0, "%s", line.c_str());
+    const int innerW = W > 2 ? W - 2 : 0;
+    mvwaddch(stdscr, y0, x0, ACS_ULCORNER);
+    mvwhline(stdscr, y0, x0 + 1, ACS_HLINE, innerW);
+    mvwaddch(stdscr, y0, x0 + W - 1, ACS_URCORNER);
     for (int r = y0 + 1; r < y0 + H - 1; r++) {
-        mvwprintw(stdscr, r, x0, "|");
-        mvwprintw(stdscr, r, x0 + W - 1, "|");
+        mvwaddch(stdscr, r, x0, ACS_VLINE);
+        mvwaddch(stdscr, r, x0 + W - 1, ACS_VLINE);
     }
-    mvwprintw(stdscr, y0 + H - 1, x0, "%s", line.c_str());
+    mvwaddch(stdscr, y0 + H - 1, x0, ACS_LLCORNER);
+    mvwhline(stdscr, y0 + H - 1, x0 + 1, ACS_HLINE, innerW);
+    mvwaddch(stdscr, y0 + H - 1, x0 + W - 1, ACS_LRCORNER);
 }
 
 // ============================================================================
@@ -312,16 +326,19 @@ void TuiApp::InitColors() {
 
     // Pair roles (semantic; severity helpers above map to 3/4):
     //   1 header cyan · 2 ok green (upload sparkline, update done) ·
-    //   3 warning yellow · 4 critical red · 5 labels white · 6 blue (bars)
-    // Dark blue disappears on the default PowerShell console background
-    // (white on dark blue); callers combine pair 6 with A_BOLD to draw the
-    // bright blue variant instead.
-    init_pair(1, COLOR_CYAN, -1);    // Header
-    init_pair(2, COLOR_GREEN, -1);   // OK / normal-as-good (sparkline U:, update done)
-    init_pair(3, COLOR_YELLOW, -1);  // Warning
-    init_pair(4, COLOR_RED, -1);     // Critical
-    init_pair(5, COLOR_WHITE, -1);   // Label / titles
-    init_pair(6, COLOR_BLUE, -1);    // Usage bars, traffic download (with A_BOLD)
+    //   3 warning yellow · 4 critical red · 5 labels white · 6 bright blue (bars)
+#ifdef __PDCURSES__
+    const short brightBlue = COLOR_BLUE_LIGHT;
+#else
+    // The 8-colour palette has no bright slot; fall back to plain blue.
+    const short brightBlue = (COLORS >= 16) ? COLOR_BLUE_LIGHT : COLOR_BLUE_DARK;
+#endif
+    init_pair(1, COLOR_CYAN, -1);      // Header
+    init_pair(2, COLOR_GREEN, -1);     // OK / normal-as-good (sparkline U:, update done)
+    init_pair(3, COLOR_YELLOW, -1);    // Warning
+    init_pair(4, COLOR_RED, -1);       // Critical
+    init_pair(5, COLOR_WHITE, -1);     // Label / titles
+    init_pair(6, brightBlue, -1);      // Usage bars, traffic download
 }
 
 std::string TuiApp::FormatSize(uint64_t bytes) {
@@ -1100,15 +1117,15 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
             const char* hintKey = data.wifiLocationRoot ? "wifi.g_root"
                                 : denied              ? "wifi.grant"
                                                       : "wifi.press_r";
-            wattron(win, COLOR_PAIR(6) | A_BOLD);
+            wattron(win, COLOR_PAIR(6));
             mvwprintw(win, y + lines, x0 + 8, "%s",
                       utf8_truncate(Tr(headKey), maxW - 10).c_str());
-            wattroff(win, COLOR_PAIR(6) | A_BOLD);
+            wattroff(win, COLOR_PAIR(6));
             lines++;
-            wattron(win, COLOR_PAIR(6) | A_BOLD);
+            wattron(win, COLOR_PAIR(6));
             mvwprintw(win, y + lines, x0 + 8, "%s",
                       utf8_truncate(Tr(hintKey), maxW - 10).c_str());
-            wattroff(win, COLOR_PAIR(6) | A_BOLD);
+            wattroff(win, COLOR_PAIR(6));
             lines++;
         } else {
             wattron(win, COLOR_PAIR(3));
@@ -1161,7 +1178,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         if (caps_.wifiLocationServices &&
             (data.wifiLocationRoot || data.wifiLocationStatus == 0 ||
              data.wifiLocationStatus == 1 || data.wifiLocationDenied)) {
-            wattron(win, COLOR_PAIR(6) | A_BOLD);
+            wattron(win, COLOR_PAIR(6));
             if (data.wifiLocationRoot) {
                 // Root can never be granted Location Services, so neither
                 // the R key nor the System Settings path applies.
@@ -1191,7 +1208,7 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
                     lines++;
                 }
             }
-            wattroff(win, COLOR_PAIR(6) | A_BOLD);
+            wattroff(win, COLOR_PAIR(6));
         }
     }
 
@@ -2365,9 +2382,8 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
 
     erase();
 
-    std::string topBot(cols, '-');
-    mvwprintw(stdscr, 0, 0, "%s", topBot.c_str());
-    mvwprintw(stdscr, rows - 1, 0, "%s", topBot.c_str());
+    mvhline(0, 0, ACS_HLINE, cols);
+    mvhline(rows - 1, 0, ACS_HLINE, cols);
 
     std::string header = std::string(" ") + Tr("log.title") + "    " + Tr("log.lines")
                        + std::to_string(lines.size())
@@ -3845,7 +3861,7 @@ int TuiApp::DrawRateChart(int cx, int cy, int colW, int rows, int bottom,
         // Left boundary: one column of '|' from the peak down to zero, so the
         // bar area reads as a chart and not as floating blocks.
         wattron(stdscr, A_DIM);
-        mvwaddstr(stdscr, cy, barX - 1, "|");
+        mvwaddch(stdscr, cy, barX - 1, ACS_VLINE);
         wattroff(stdscr, A_DIM);
 
         // Each cell holds 8 sublevels; the row's band from the bottom is
@@ -3923,7 +3939,7 @@ int TuiApp::DrawPercentChart(int cx, int cy, int colW, int rows, int bottom,
         }
 
         wattron(stdscr, A_DIM);
-        mvwaddstr(stdscr, cy, barX - 1, "|");
+        mvwaddch(stdscr, cy, barX - 1, ACS_VLINE);
         wattroff(stdscr, A_DIM);
 
         const uint64_t band = static_cast<uint64_t>(rows - 1 - r) * levelsPerRow;
@@ -4611,18 +4627,20 @@ void TuiApp::Run() {
         barTrack_ = "-";
     }
 #ifdef __PDCURSES__
-    // The Windows console font is not guaranteed to carry shade, block, arrow
-    // or degree glyphs: with one that lacks them every such cell becomes a
-    // hollow box. Text stays UTF-8 (Chinese names still need it), only the
-    // decorations fall back to ASCII.
-    sparkChars_ = " .:-=+*#";
-    degSuffixTemp_ = "C";
-    degSuffixAngle_ = "deg";
-    upArrow_ = "^";
-    downArrow_ = "v";
-    segShade_ = "-";
-    barFill_ = "=";
-    barTrack_ = "-";
+    // Legacy conhost with a raster font has no shade, block, arrow or degree
+    // glyphs, so every such cell becomes a hollow box. Windows Terminal ships
+    // with fonts that carry them, so only fall back to ASCII outside it.
+    const char* wtSession = std::getenv("WT_SESSION");
+    if (!wtSession || !*wtSession) {
+        sparkChars_ = " .:-=+*#";
+        degSuffixTemp_ = "C";
+        degSuffixAngle_ = "deg";
+        upArrow_ = "^";
+        downArrow_ = "v";
+        segShade_ = "-";
+        barFill_ = "=";
+        barTrack_ = "-";
+    }
 #endif
 
 #ifndef _WIN32
@@ -5182,19 +5200,18 @@ void TuiApp::Run() {
 
         // === Draw structural lines FIRST ===
         // Top border
-        std::string topBot(cols, '-');
-        mvwprintw(stdscr, 0, 0, "%s", topBot.c_str());
-        mvwprintw(stdscr, rows - 1, 0, "%s", topBot.c_str());
+        mvhline(0, 0, ACS_HLINE, cols);
+        mvhline(rows - 1, 0, ACS_HLINE, cols);
 
         // Side borders
         for (int r = 1; r < rows - 1; r++) {
-            mvwprintw(stdscr, r, 0, "|");
-            mvwprintw(stdscr, r, cols - 1, "|");
+            mvwaddch(stdscr, r, 0, ACS_VLINE);
+            mvwaddch(stdscr, r, cols - 1, ACS_VLINE);
         }
-        mvwprintw(stdscr, 0, 0, "+");
-        mvwprintw(stdscr, 0, cols - 1, "+");
-        mvwprintw(stdscr, rows - 1, 0, "+");
-        mvwprintw(stdscr, rows - 1, cols - 1, "+");
+        mvwaddch(stdscr, 0, 0, ACS_ULCORNER);
+        mvwaddch(stdscr, 0, cols - 1, ACS_URCORNER);
+        mvwaddch(stdscr, rows - 1, 0, ACS_LLCORNER);
+        mvwaddch(stdscr, rows - 1, cols - 1, ACS_LRCORNER);
 
         // (No separator under the header: the title row + one blank row
         // separate header from content; a second full-width rule stacked
@@ -5205,7 +5222,7 @@ void TuiApp::Run() {
         // Keep the divider above the expanded status footer.
         int maxContentRow = rows - 7;
         for (int r = 2; r <= maxContentRow; r++) {
-            mvwprintw(stdscr, r, divCol, "|");
+            mvwaddch(stdscr, r, divCol, ACS_VLINE);
         }
 
         // === Header ===
@@ -5434,14 +5451,14 @@ void TuiApp::Run() {
             mvhline(r, 0, ' ', cols);
             // The wipe also erased the side borders on these rows; put them
             // back so the frame stays closed down to the bottom rule.
-            mvwprintw(stdscr, r, 0, "|");
-            mvwprintw(stdscr, r, cols - 1, "|");
+            mvwaddch(stdscr, r, 0, ACS_VLINE);
+            mvwaddch(stdscr, r, cols - 1, ACS_VLINE);
         }
         // Rule between the panels and the status band, drawn after the wipe
         // so a panel that overran cannot leave fragments on it.
-        mvhline(rows - 6, 1, '-', cols - 2);
-        mvwaddch(stdscr, rows - 6, 0, '+');
-        mvwaddch(stdscr, rows - 6, cols - 1, '+');
+        mvhline(rows - 6, 1, ACS_HLINE, cols - 2);
+        mvwaddch(stdscr, rows - 6, 0, ACS_LTEE);
+        mvwaddch(stdscr, rows - 6, cols - 1, ACS_RTEE);
 
         // Row rows-5: uptime | load | processes | login user (was System line 2).
         // The user is last so a narrow terminal truncates it before the
@@ -5478,7 +5495,7 @@ void TuiApp::Run() {
             const int statusX = (verdictW > 0) ? (2 + verdictW + 3) : 2;
             if (verdictW > 0) {
                 // Keep the verdict visually separate from the system line.
-                mvwaddch(stdscr, rows - 5, 2 + verdictW + 1, '|');
+                mvwaddch(stdscr, rows - 5, 2 + verdictW + 1, ACS_VLINE);
             }
             mvwprintw(stdscr, rows - 5, statusX, "%s",
                       TrimRight(sysStr, cols - statusX - 2).c_str());
@@ -5595,9 +5612,9 @@ void TuiApp::Run() {
 
         // Bottom border — repainted last so panel overflow can never leave
         // stray cells on it after the band wipe above.
-        mvwprintw(stdscr, rows - 1, 0, "%s", topBot.c_str());
-        mvwprintw(stdscr, rows - 1, 0, "+");
-        mvwprintw(stdscr, rows - 1, cols - 1, "+");
+        mvhline(rows - 1, 0, ACS_HLINE, cols);
+        mvwaddch(stdscr, rows - 1, 0, ACS_LLCORNER);
+        mvwaddch(stdscr, rows - 1, cols - 1, ACS_LRCORNER);
 
         // Never park the cursor on the bottom-right corner: the bottom
         // border writes there every frame, terminals treat that cell as a
