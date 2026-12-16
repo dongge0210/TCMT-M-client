@@ -224,7 +224,21 @@ TuiApp::~TuiApp() {
 void TuiApp::Start() {
     if (running_.load()) return;
     running_ = true;
-    thread_ = std::thread(&TuiApp::Run, this);
+    thread_ = std::thread([this]() {
+        // A terminal or rendering error must not take the whole process down
+        // with std::terminate: log it, restore the terminal, end the TUI thread.
+        try {
+            Run();
+        } catch (const std::exception& e) {
+            running_ = false;
+            SafeEndwin();
+            Logger::Error(std::string("TUI: aborted after exception: ") + e.what());
+        } catch (...) {
+            running_ = false;
+            SafeEndwin();
+            Logger::Error("TUI: aborted after an unknown exception");
+        }
+    });
 }
 
 void TuiApp::Stop() {
@@ -4722,7 +4736,11 @@ void TuiApp::Run() {
         Logger::Info("TUI: running under a debugger; the screen repaints after each continue");
     }
 
-    initscr();
+    if (!initscr()) {
+        Logger::Error("TUI: initscr() failed; no usable terminal");
+        running_ = false;
+        return;
+    }
     cursesActive_ = true;
 #ifdef __PDCURSES__
     // conhost picks the CHAR_INFO path (pdc_ansi == false) and converts every
