@@ -219,13 +219,8 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
                                                               : 5;
         int expected = 0;
         g_exitCause.compare_exchange_strong(expected, cause);
-        Logger::Info(std::string("Received shutdown signal: ") +
-                     ExitCauseText(cause) + ", exiting safely...");
-        g_shouldExit = true;
-        SafeConsoleOutput("Exiting program...\n", 14);
-        // The cooperative path can still block in a hardware ioctl or a thread
-        // join. Never leave the console hung after Ctrl+C: if the process is
-        // still alive five seconds from now, end it.
+        // Start the hard-exit timer first: logging and console output can block
+        // (console host gone, log mutex held), and the timer must still fire.
         try {
             std::thread([] {
                 tcmt::SetCurrentThreadName("exit-timer");
@@ -234,6 +229,10 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
             }).detach();
         } catch (...) {
         }
+        Logger::Info(std::string("Received shutdown signal: ") +
+                     ExitCauseText(cause) + ", exiting safely...");
+        g_shouldExit = true;
+        SafeConsoleOutput("Exiting program...\n", 14);
         return TRUE;
     }
     }
