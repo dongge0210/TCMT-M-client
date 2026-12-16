@@ -408,6 +408,10 @@ int getch() {
             id = notcurses_get(g_nc, &ts, &ni);
         }
         if (id == 0) return ERR;
+        // NCKEY_EOF stays sticky once stdin reaches EOF; returning it in this
+        // retry loop would spin forever because TranslateInput drops all
+        // synthesized ids. Hand the error to the caller instead.
+        if (id == NCKEY_EOF || id == static_cast<uint32_t>(-1)) return ERR;
         const int mapped = TranslateInput(ni);
         if (mapped != 0) return mapped;
     }
