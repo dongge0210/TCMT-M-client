@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-339 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+341 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -380,6 +380,8 @@
 |   |   |-- LogWindow.h
 |   |   |-- MacLogWindow.h
 |   |   |-- MacLogWindow.mm
+|   |   |-- NotcursesCompat.cpp
+|   |   |-- NotcursesCompat.h
 |   |   |-- TuiApp.cpp    -- CPU/Mem/GPU/Disk/Net/Bluetooth/WiFi/TPM/Temp panels
 |   |   |-- TuiApp.h    -- ncurses dashboard header
 |   |-- CMakeLists.txt    -- Core library + executable build

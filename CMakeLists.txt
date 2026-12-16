@@ -95,6 +95,7 @@ include(Dependencies)
 # option also switches the bundle to the get-task-allow entitlements, without
 # which macOS refuses to attach.
 option(TCMT_DEBUG_ATTACH "Build with debug info and a debuggable bundle signature" OFF)
+option(TCMT_TUI_NOTCURSES "Build the TUI against notcurses instead of ncurses" OFF)
 if(TCMT_DEBUG_ATTACH)
     string(APPEND CMAKE_CXX_FLAGS_RELEASE " -g")
     string(APPEND CMAKE_C_FLAGS_RELEASE " -g")

@@ -3,7 +3,11 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#ifdef TCMT_TUI_NOTCURSES
+#include "NotcursesCompat.h"
+#else
 #include <curses.h>
+#endif
 #ifdef __PDCURSES__
 // PDCurses internals: the ANSI-path switch, see the note in TuiApp::Run().
 extern "C" bool pdc_ansi;

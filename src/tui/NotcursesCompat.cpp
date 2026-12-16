@@ -1,0 +1,447 @@
+// NotcursesCompat.cpp — curses subset implemented with notcurses planes.
+#include "NotcursesCompat.h"
+
+#include <notcurses/notcurses.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+WINDOW* tcmt_stdscr = nullptr;
+int tcmt_LINES = 0;
+int tcmt_COLS = 0;
+int tcmt_COLORS = 256;
+int ESCDELAY = 25;
+
+namespace {
+
+struct notcurses* g_nc = nullptr;
+struct ncplane* g_plane = nullptr;
+chtype g_attr = 0;
+short g_pair_fg[256];
+short g_pair_bg[256];
+bool g_nodelay = true;
+int g_timeout_ms = 0;
+mmask_t g_mouse_mask = 0;
+uint32_t g_defFg = 0;
+uint32_t g_defBg = 0;
+bool g_haveDefFg = false;
+bool g_haveDefBg = false;
+
+std::deque<int> g_input;
+std::deque<MEVENT> g_mice;
+
+unsigned StyleOf(chtype attr) {
+    unsigned st = 0;
+    if (attr & A_BOLD) st |= NCSTYLE_BOLD;
+    if (attr & A_UNDERLINE) st |= NCSTYLE_UNDERLINE;
+    // notcurses has no dim/reverse style; dim is left plain and reverse is
+    // handled by swapping the foreground and background palettes.
+    return st;
+}
+
+void SetRgbFg(uint32_t rgb) {
+    ncplane_set_fg_rgb8(g_plane, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+}
+void SetRgbBg(uint32_t rgb) {
+    ncplane_set_bg_rgb8(g_plane, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+}
+
+void ApplyAttr(chtype attr) {
+    if (!g_plane) return;
+    const int pair = PAIR_NUMBER(attr);
+    short fg = -1, bg = -1;
+    if (pair > 0 && pair < 256) {
+        fg = g_pair_fg[pair];
+        bg = g_pair_bg[pair];
+    }
+    if (attr & A_REVERSE) {
+        // Reverse exchanges the foreground and background colors. A default
+        // color has to become the terminal's opposite default RGB; setting
+        // fg_default/bg_default would leave the cell unchanged (the scrollbar
+        // thumb is a reversed space with both colors default).
+        const short rfg = bg, rbg = fg;
+        if (rfg >= 0) {
+            ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(rfg));
+        } else if (g_haveDefBg) {
+            SetRgbFg(g_defBg);
+        } else {
+            ncplane_set_fg_palindex(g_plane, COLOR_BLACK);
+        }
+        if (rbg >= 0) {
+            ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(rbg));
+        } else if (g_haveDefFg) {
+            SetRgbBg(g_defFg);
+        } else {
+            ncplane_set_bg_palindex(g_plane, COLOR_WHITE);
+        }
+    } else {
+        if (fg < 0) ncplane_set_fg_default(g_plane);
+        else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(fg));
+        if (bg < 0) ncplane_set_bg_default(g_plane);
+        else ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(bg));
+    }
+    ncplane_set_styles(g_plane, StyleOf(attr));
+}
+
+void PutAt(int y, int x, const std::string& text, chtype attr) {
+    if (!g_plane) return;
+    ApplyAttr(attr);
+    ncplane_putstr_yx(g_plane, y, x, text.c_str());
+}
+
+const char* AcsGlyph(chtype ch) {
+    switch (static_cast<unsigned>(ch & 0xFFFFu)) {
+    case ACS_ULCORNER: return "\xE2\x94\x8C";
+    case ACS_LLCORNER: return "\xE2\x94\x94";
+    case ACS_URCORNER: return "\xE2\x94\x90";
+    case ACS_LRCORNER: return "\xE2\x94\x98";
+    case ACS_LTEE: return "\xE2\x94\x9C";
+    case ACS_RTEE: return "\xE2\x94\xA4";
+    case ACS_HLINE: return "\xE2\x94\x80";
+    case ACS_VLINE: return "\xE2\x94\x82";
+    default: return nullptr;
+    }
+}
+
+std::string Utf8Of(uint32_t cp) {
+    std::string s;
+    if (cp < 0x80) {
+        s += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        s += static_cast<char>(0xC0 | (cp >> 6));
+        s += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        s += static_cast<char>(0xE0 | (cp >> 12));
+        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        s += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        s += static_cast<char>(0xF0 | (cp >> 18));
+        s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        s += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return s;
+}
+
+// Translate one notcurses input event. Returns 0 when the event should be
+// dropped (key releases, mouse releases); otherwise the value getch() yields.
+int TranslateInput(const ncinput& ni) {
+    if (ni.id == 0) return 0;
+    if (ni.id == NCKEY_RESIZE) {
+        if (g_nc) {
+            unsigned y = 0, x = 0;
+            notcurses_refresh(g_nc, &y, &x);
+            LINES = static_cast<int>(y);
+            COLS = static_cast<int>(x);
+        }
+        return 0;
+    }
+    if (nckey_mouse_p(ni.id)) {
+        MEVENT ev{};
+        ev.x = static_cast<short>(ni.x);
+        ev.y = static_cast<short>(ni.y);
+        if (ni.id == NCKEY_MOTION) {
+            // notcurses tags pure motion as NCTYPE_RELEASE; it is still the
+            // pointer-position report the hover cue relies on.
+            ev.bstate = REPORT_MOUSE_POSITION;
+            g_mice.push_back(ev);
+            return KEY_MOUSE;
+        }
+        if (ni.evtype == NCTYPE_RELEASE) return 0;   // button releases are ignored
+        switch (ni.id) {
+        case NCKEY_BUTTON1: ev.bstate = BUTTON1_PRESSED; break;
+        case NCKEY_BUTTON2: ev.bstate = BUTTON2_PRESSED; break;
+        case NCKEY_BUTTON3: ev.bstate = BUTTON3_PRESSED; break;
+        case NCKEY_BUTTON4: ev.bstate = BUTTON4_PRESSED; break;
+        case NCKEY_BUTTON5: ev.bstate = BUTTON5_PRESSED; break;
+        default: return 0;
+        }
+        g_mice.push_back(ev);
+        return KEY_MOUSE;
+    }
+    if (ni.evtype == NCTYPE_RELEASE) return 0;
+    switch (ni.id) {
+    case NCKEY_UP: return KEY_UP;
+    case NCKEY_DOWN: return KEY_DOWN;
+    case NCKEY_LEFT: return KEY_LEFT;
+    case NCKEY_RIGHT: return KEY_RIGHT;
+    case NCKEY_HOME: return KEY_HOME;
+    case NCKEY_END: return KEY_END;
+    case NCKEY_PGUP: return KEY_PPAGE;
+    case NCKEY_PGDOWN: return KEY_NPAGE;
+    case NCKEY_INS: return 0x14B;   // KEY_IC
+    case NCKEY_DEL: return 0x14A;   // KEY_DC
+    case NCKEY_BACKSPACE: return KEY_BACKSPACE;
+    case NCKEY_ENTER: return '\r';
+    default: break;
+    }
+    if (ni.id >= NCKEY_F01 && ni.id <= NCKEY_F12) {
+        return KEY_F0 + static_cast<int>(ni.id - NCKEY_F00);
+    }
+    if (ni.id >= PRETERUNICODEBASE) return 0;   // unhandled synthetic key
+    if (ni.id < 0x80) return static_cast<int>(ni.id);
+    // Multi-byte input: ncurses' narrow getch yields the UTF-8 bytes one at a
+    // time; queue the rest and hand back the first byte.
+    std::string bytes;
+    if (ni.utf8[0] != '\0') bytes = ni.utf8;
+    else bytes = Utf8Of(ni.id);
+    for (size_t i = 1; i < bytes.size(); ++i) {
+        g_input.push_back(static_cast<unsigned char>(bytes[i]));
+    }
+    return bytes.empty() ? 0 : static_cast<unsigned char>(bytes[0]);
+}
+
+}  // namespace
+
+WINDOW* initscr() {
+    notcurses_options opts{};
+    opts.termtype = nullptr;
+    opts.loglevel = NCLOGLEVEL_SILENT;
+    opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_FONT_CHANGES;
+    g_nc = notcurses_core_init(&opts, stdout);
+    if (!g_nc) return nullptr;
+    g_plane = notcurses_stdplane(g_nc);
+    if (!g_plane) {
+        notcurses_stop(g_nc);
+        g_nc = nullptr;
+        return nullptr;
+    }
+    unsigned y = 0, x = 0;
+    ncplane_dim_yx(g_plane, &y, &x);
+    LINES = static_cast<int>(y);
+    COLS = static_cast<int>(x);
+    notcurses_cursor_disable(g_nc);
+    {
+        uint32_t dfg = 0, dbg = 0;
+        g_haveDefFg = notcurses_default_foreground(g_nc, &dfg) == 0;
+        g_haveDefBg = notcurses_default_background(g_nc, &dbg) == 0;
+        g_defFg = dfg;
+        g_defBg = dbg;
+    }
+    // Terminal query responses (colors, keyboard protocols) can arrive just
+    // after notcurses finishes its interrogation; let the parser drain them
+    // instead of leaking their printable bytes into getch() as typed keys.
+    {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(150);
+        while (std::chrono::steady_clock::now() < deadline) {
+            struct timespec ts{};
+            ts.tv_sec = 0;
+            ts.tv_nsec = 20 * 1000 * 1000L;
+            ncinput ni{};
+            (void)notcurses_get(g_nc, &ts, &ni);
+        }
+    }
+    for (int i = 0; i < 256; ++i) {
+        g_pair_fg[i] = -1;
+        g_pair_bg[i] = -1;
+    }
+    g_attr = 0;
+    return stdscr = reinterpret_cast<WINDOW*>(g_plane);
+}
+
+int endwin() {
+    if (g_nc) {
+        notcurses_stop(g_nc);
+        g_nc = nullptr;
+        g_plane = nullptr;
+    }
+    return OK;
+}
+
+int start_color() { return OK; }
+int use_default_colors() { return OK; }
+bool has_colors() { return true; }
+int move(int, int) { return OK; }
+
+int init_pair(short pair, short fg, short bg) {
+    if (pair > 0 && pair < 256) {
+        g_pair_fg[pair] = fg;
+        g_pair_bg[pair] = bg;
+    }
+    return OK;
+}
+
+int cbreak() { return OK; }
+int noecho() { return OK; }
+int keypad(WINDOW*, bool) { return OK; }
+int curs_set(int) { return OK; }
+void nodelay(WINDOW*, bool bf) { g_nodelay = bf; }
+void timeout(int delay) { g_timeout_ms = delay; g_nodelay = (delay >= 0); }
+int raw() { return OK; }
+int flushinp() {
+    g_input.clear();
+    g_mice.clear();
+    return OK;
+}
+int clearok(WINDOW*, bool) { return OK; }
+int is_termresized() { return 0; }
+int resize_term(int, int) { return OK; }
+int resizeterm(int lines, int columns) {
+    if (g_nc) {
+        unsigned y = 0, x = 0;
+        notcurses_refresh(g_nc, &y, &x);
+        if (y > 0) LINES = static_cast<int>(y);
+        if (x > 0) COLS = static_cast<int>(x);
+        return OK;
+    }
+    if (lines > 0) LINES = lines;
+    if (columns > 0) COLS = columns;
+    return OK;
+}
+int touchwin(WINDOW*) { return OK; }
+
+int erase() {
+    if (g_plane) ncplane_erase(g_plane);
+    return OK;
+}
+int clear() { return erase(); }
+
+int refresh() {
+    if (!g_nc || !g_plane) return ERR;
+    unsigned y = 0, x = 0;
+    ncplane_dim_yx(g_plane, &y, &x);
+    LINES = static_cast<int>(y);
+    COLS = static_cast<int>(x);
+    return notcurses_render(g_nc) == 0 ? OK : ERR;
+}
+int wrefresh(WINDOW*) { return refresh(); }
+
+int attron(chtype attr) {
+    if (attr & COLOR_PAIR(0xFF)) {
+        g_attr = (g_attr & ~static_cast<chtype>(0xFF0000ULL)) | (attr & 0xFF0000ULL);
+    }
+    g_attr |= attr & ~static_cast<chtype>(0xFF0000ULL);
+    return OK;
+}
+int attroff(chtype attr) {
+    if (attr & 0xFF0000ULL) g_attr &= ~static_cast<chtype>(0xFF0000ULL);
+    g_attr &= ~(attr & ~static_cast<chtype>(0xFF0000ULL));
+    return OK;
+}
+int wattron(WINDOW*, chtype attr) { return attron(attr); }
+int wattroff(WINDOW*, chtype attr) { return attroff(attr); }
+
+static int PrintAt(int y, int x, const char* fmt, va_list ap) {
+    va_list copy;
+    va_copy(copy, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, copy);
+    va_end(copy);
+    if (n < 0) return ERR;
+    std::vector<char> buf(static_cast<size_t>(n) + 1);
+    vsnprintf(buf.data(), buf.size(), fmt, ap);
+    PutAt(y, x, std::string(buf.data(), static_cast<size_t>(n)), g_attr);
+    return OK;
+}
+
+int mvwprintw(WINDOW*, int y, int x, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const int rc = PrintAt(y, x, fmt, ap);
+    va_end(ap);
+    return rc;
+}
+int mvprintw(int y, int x, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const int rc = PrintAt(y, x, fmt, ap);
+    va_end(ap);
+    return rc;
+}
+int mvwaddstr(WINDOW*, int y, int x, const char* str) {
+    if (!str) return ERR;
+    PutAt(y, x, str, g_attr);
+    return OK;
+}
+int mvwaddnstr(WINDOW*, int y, int x, const char* str, int n) {
+    if (!str) return ERR;
+    const size_t len = std::strlen(str);
+    PutAt(y, x, std::string(str, n < 0 ? len : std::min(len, static_cast<size_t>(n))), g_attr);
+    return OK;
+}
+int mvwaddch(WINDOW*, int y, int x, chtype ch) {
+    chtype attr = g_attr;
+    const chtype chPair = ch & 0x00FF0000ULL;
+    if (chPair) attr = (attr & ~0x00FF0000ULL) | chPair;
+    attr |= ch & (A_UNDERLINE | A_REVERSE | A_BLINK | A_DIM | A_BOLD);
+    const char* acs = AcsGlyph(ch);
+    if (acs) {
+        PutAt(y, x, acs, attr);
+    } else {
+        const unsigned char c = static_cast<unsigned char>(ch & A_CHARTEXT);
+        PutAt(y, x, std::string(1, static_cast<char>(c)), attr);
+    }
+    return OK;
+}
+int mvwhline(WINDOW*, int y, int x, chtype ch, int n) {
+    for (int i = 0; i < n; ++i) mvwaddch(nullptr, y, x + i, ch);
+    return OK;
+}
+int mvhline(int y, int x, chtype ch, int n) { return mvwhline(nullptr, y, x, ch, n); }
+int mvwvline(WINDOW*, int y, int x, chtype ch, int n) {
+    for (int i = 0; i < n; ++i) mvwaddch(nullptr, y + i, x, ch);
+    return OK;
+}
+
+int getch() {
+    if (!g_input.empty()) {
+        const int c = g_input.front();
+        g_input.pop_front();
+        return c;
+    }
+    if (!g_nc) return ERR;
+    for (;;) {
+        ncinput ni{};
+        uint32_t id = 0;
+        if (g_nodelay || g_timeout_ms == 0) {
+            id = notcurses_get_nblock(g_nc, &ni);
+        } else if (g_timeout_ms < 0) {
+            id = notcurses_get_blocking(g_nc, &ni);
+        } else {
+            struct timespec ts{};
+            ts.tv_sec = g_timeout_ms / 1000;
+            ts.tv_nsec = (g_timeout_ms % 1000) * 1000000L;
+            id = notcurses_get(g_nc, &ts, &ni);
+        }
+        if (id == 0) return ERR;
+        const int mapped = TranslateInput(ni);
+        if (mapped != 0) return mapped;
+    }
+}
+
+int ungetch(int ch) {
+    g_input.push_front(ch);
+    return OK;
+}
+
+int getmouse(MEVENT* ev) {
+    if (!ev || g_mice.empty()) return ERR;
+    *ev = g_mice.front();
+    g_mice.pop_front();
+    return OK;
+}
+
+int ungetmouse(MEVENT* ev) {
+    if (!ev) return ERR;
+    g_mice.push_front(*ev);
+    g_input.push_front(KEY_MOUSE);
+    return OK;
+}
+
+mmask_t mousemask(mmask_t newmask, mmask_t* oldmask) {
+    if (oldmask) *oldmask = g_mouse_mask;
+    const mmask_t old = g_mouse_mask;
+    g_mouse_mask = newmask;
+    if (g_nc) {
+        if (newmask == 0) {
+            notcurses_mice_disable(g_nc);
+        } else {
+            notcurses_mice_enable(g_nc, NCMICE_MOVE_EVENT | NCMICE_BUTTON_EVENT | NCMICE_DRAG_EVENT);
+        }
+    }
+    return old;
+}

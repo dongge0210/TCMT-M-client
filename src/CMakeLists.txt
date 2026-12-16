@@ -143,6 +143,14 @@ if(TCMT_WINDOWS OR TCMT_MACOS OR TCMT_LINUX)
         ${CMAKE_CURRENT_SOURCE_DIR}/tui/TuiApp.cpp
     )
 endif()
+if(TCMT_TUI_NOTCURSES)
+    if(TCMT_WINDOWS)
+        message(FATAL_ERROR "TCMT_TUI_NOTCURSES is not wired for the Windows build yet")
+    endif()
+    list(APPEND TUI_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/tui/NotcursesCompat.cpp
+    )
+endif()
 if(TCMT_WINDOWS)
     # Standalone log window is Win32-only
     list(APPEND TUI_SOURCES
@@ -911,6 +919,35 @@ endif()
 # dependency. Note it does not by itself change today's binary: TCMT-M runs both the
 # TUI and --mcp, so it links ncurses either way.
 target_sources(TCMT-M PRIVATE ${TUI_SOURCES})
+
+if(TCMT_TUI_NOTCURSES)
+    target_compile_definitions(TCMT-M PRIVATE TCMT_TUI_NOTCURSES=1)
+    target_include_directories(TCMT-M PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/notcurses/include
+        ${CMAKE_BINARY_DIR}/notcurses/include
+        ${CMAKE_SOURCE_DIR}/build/notcurses/include
+    )
+    set(TCMT_NOTCURSES_CORE_LIB
+        "${CMAKE_SOURCE_DIR}/build/notcurses/libnotcurses-core.a"
+        CACHE FILEPATH "Path to the notcurses core static library")
+    if(NOT EXISTS "${TCMT_NOTCURSES_CORE_LIB}")
+        message(FATAL_ERROR
+            "TCMT_TUI_NOTCURSES is ON but notcurses is not built: "
+            "${TCMT_NOTCURSES_CORE_LIB} was not found. Build the submodule first "
+            "(see docs) or pass -DTCMT_NOTCURSES_CORE_LIB=<path>.")
+    endif()
+    find_library(TCMT_UNISTRING_LIB unistring REQUIRED)
+    find_library(TCMT_ZLIB_LIB z REQUIRED)
+    target_link_libraries(TCMT-M PRIVATE
+        "${TCMT_NOTCURSES_CORE_LIB}"
+        ${TCMT_UNISTRING_LIB}
+        ${TCMT_ZLIB_LIB}
+        m
+    )
+    if(NOT TCMT_WINDOWS)
+        target_link_libraries(TCMT-M PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()
 
 set_target_properties(TCMT-M PROPERTIES
     CXX_STANDARD 20
