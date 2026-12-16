@@ -101,8 +101,10 @@ if(TCMT_DEBUG_ATTACH)
 endif()
 
 # Keep frame pointers so Instruments, sample(1) and lldb give usable stacks
-# instead of guessing through omitted frames.
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+# instead of guessing through omitted frames. *_FLAGS_DEBUG is already scoped
+# to the Debug configuration, so append unconditionally (a configure-time
+# CMAKE_BUILD_TYPE test skipped multi-config generators such as Xcode).
+if(NOT MSVC)
     string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer")
     string(APPEND CMAKE_C_FLAGS_DEBUG " -fno-omit-frame-pointer")
 endif()
