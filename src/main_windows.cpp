@@ -2945,7 +2945,6 @@ int main(int argc, char* argv[]) {
             g_exitCause.compare_exchange_strong(expected, 6);
             tuiApp.RequestQuit();
         });
-        tuiApp.Start();
 
         // Server push settings (TUI settings page, press S).
         {
@@ -3055,6 +3054,9 @@ int main(int argc, char* argv[]) {
             cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
             cfg.Save();
         });
+        // Start only after every setter has run: the TUI thread reads these
+        // fields, and starting it earlier raced the configuration below.
+        tuiApp.Start();
         Logger::Info("TUI started");
 
         //Same as Mac log window: optional, requires TCMT_LOG_WINDOW=1 to open
