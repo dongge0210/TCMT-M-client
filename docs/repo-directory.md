@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-338 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+339 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -368,6 +368,7 @@
 |   |   |-- libpsl
 |   |   |-- libusb_scsi_command
 |   |   |-- ncurses
+|   |   |-- notcurses
 |   |   |-- openssl
 |   |   |-- sqlite
 |   |   |-- tpm2-tss
