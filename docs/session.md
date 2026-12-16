@@ -1,5 +1,14 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-16 — CMake/MSVC 构建一致性收尾
+
+- `cmake/Options.cmake`：LTO/LTCG 改为生成器表达式（修复多配置生成器把 `/LTCG`、`-flto` 加到 Debug）；MSVC 异常处理由 `/EHsc` 对齐为 `/EHa`（与 `TCMT.vcxproj` 的 `Async` 一致）；状态打印去掉配置期 `CMAKE_BUILD_TYPE` 判断。
+- 根 `CMakeLists.txt`：Debug 的 `-fno-omit-frame-pointer` 改为非 MSVC 下无条件追加到 `*_FLAGS_DEBUG`（多配置生成器同为 Debug 配置生效）。
+- `src/CMakeLists.txt`：`TCMT_THREAD_NAMES=1`、`/SUBSYSTEM:CONSOLE /ENTRY:mainCRTStartup` 改为按 `$<CONFIG>` 的生成器表达式；Windows 下按 `cmake/PDCurses.vcxproj` 同一源集把 PDCurses 构建为 `pdcurses` 静态库并由 `TCMT-M` 链接（此前 CMake 路径完全没有链接 PDCurses，Windows 链接会缺符号）；修正 `_GNU_SOURCE` 已从 `TCMTCore` PUBLIC 继承的过时注释。
+- 工具集统一为 v145：`.github/workflows/build.yml` 的 `/p:PlatformToolset` 与 `CLAUDE.md` 的构建命令由 v143 改为 v145，`CLAUDE.md` 更正表补一行。
+- 验证：`cmake --build build -j8`（Debug，AppleClang 21）0 错误；`TuiApp.cpp`/`main_mac.cpp` 编译命令确认含 `TCMT_MACOS`、`TCMT_THREAD_NAMES` 且 Debug 无 `-flto`。未验证：Windows（MSBuild 与 CMake 的 PDCurses 目标）、Linux、Release/多配置组合。
+- 仍未对齐且未改（有意差异，需定夺）：`/sdl` 仅 `TCMT.vcxproj`；警告级别 CMake `TCMTCore` `/W4`、`TCMT-M` 默认 `/W3`，vcxproj Debug `/W2`、Release `/W3`；两边均未开 `/WX`。
+
 ## 2026-12-07 — PR 134 review 部分处理
 
 - 已修改 Windows 构建信息、CMake Git SHA 刷新、语言状态、内存温度互斥、powerd 管道回收、安装目录和 MCP HTTP 桥接。
