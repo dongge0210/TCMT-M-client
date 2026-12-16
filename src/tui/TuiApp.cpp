@@ -4662,7 +4662,11 @@ void TuiApp::Run() {
     const char* noColorEnv = std::getenv("NO_COLOR");
     noColor_ = (noColorEnv != nullptr) && (*noColorEnv != '\0');
     const char* asciiEnv = std::getenv("TCMT_ASCII");
-    const char* curLocale = std::setlocale(LC_ALL, nullptr);
+    // Copy immediately: setlocale() returns a pointer into the CRT's internal
+    // buffer, which a later setlocale() call (initscr, another thread) rewrites.
+    const char* curLocaleRaw = std::setlocale(LC_ALL, nullptr);
+    const std::string curLocaleCopy(curLocaleRaw ? curLocaleRaw : "");
+    const char* curLocale = curLocaleCopy.empty() ? nullptr : curLocaleCopy.c_str();
     // UCRT may report the locale as "...65001" instead of "...UTF-8", so the
     // code page number counts as well.
 #ifdef _WIN32
