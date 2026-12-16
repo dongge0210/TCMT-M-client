@@ -4700,7 +4700,8 @@ void TuiApp::Run() {
     // glyphs, so every such cell becomes a hollow box. Windows Terminal ships
     // with fonts that carry them, so only fall back to ASCII outside it.
     const char* wtSession = std::getenv("WT_SESSION");
-    if (!wtSession || !*wtSession) {
+    const char* conptyEnv = std::getenv("TCMT_CONPTY");
+    if ((!wtSession || !*wtSession) && (!conptyEnv || !*conptyEnv)) {
         asciiMode_ = true;
         sparkChars_ = " .:-=+*#";
         degSuffixTemp_ = "C";
