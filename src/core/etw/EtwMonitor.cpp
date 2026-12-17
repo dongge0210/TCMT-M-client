@@ -3,6 +3,7 @@
 #include "EtwMonitor.h"
 #include "../Utils/Logger.h"
 #include "../Utils/JThreadCompat.h"
+#include "../Utils/ThreadName.h"
 
 #ifdef TCMT_WINDOWS
 
@@ -136,6 +137,7 @@ bool EtwMonitor::Start() {
     // ---------- Launch background thread ----------
     running_.store(true, std::memory_order_release);
     traceThread_.reset(new tcmt::compat::JThread([this](tcmt::compat::StopToken /*st*/) {
+        tcmt::SetCurrentThreadName("etw-trace");
         TRACEHANDLE thLocal = reinterpret_cast<TRACEHANDLE>(this->traceHandle_);
         ULONG result = ProcessTrace(&thLocal, 1, nullptr, nullptr);
         if (result != ERROR_SUCCESS && result != ERROR_CANCELLED) {

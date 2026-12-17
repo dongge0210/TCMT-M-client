@@ -82,12 +82,12 @@ Build order is critical (see `.github/workflows/build.yml` for CI reference):
 git submodule update --init --recursive
 
 # 1. Main C++/CLI app
-msbuild TCMT.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /m
+msbuild TCMT.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /p:WindowsTargetPlatformVersion=10.0 /m
 
 # 2. AvaloniaUI
 dotnet build AvaloniaUI/AvaloniaUI.csproj -c Release
 ```
-Prerequisites: VS 2022 / 2026 with C++/CLI support, CUDA Toolkit 13.2+, .NET 8.0+ SDK.
+Prerequisites: VS 2026 with C++/CLI support (the project pins the v145 toolset), CUDA Toolkit 13.2+, .NET 10 SDK.
 
 ## Output Paths
 Never hardcode a build output path. Ask the MCP server to infer it:
@@ -259,6 +259,7 @@ git submodule update --init --recursive
 | 「CsWin32 / P/Invoke Rules」整节（原 15-18 条 + `SetupApi.cs` 事件） | 整节作废。LibreHardwareMonitor 子模块已由 `d98e601f` 移除；全仓已无 CsWin32 包引用、无 `NativeMethods.txt`、无 `PInvoke.` 调用（手动 `DllImport` 另存 5 处，与本规则无关） | 2026-10-13 |
 | `AvaloniaUI/Services/IPCServices/` | 目录不存在，实际是 `AvaloniaUI/Services/Hardware/IPC/` | 2026-10-13 |
 | 「NCT6798D 风扇转速计数器在 bank 4 的 `0x4C0` 起，照 Linux `nct6775` 的 `NCT6779_REG_FAN`」 | 那是另一个窗口。实际在 `0x4B0` `0x4B2` `0x4B4` `0x4B6` `0x4B8` `0x4BA` `0x4CC`，高字节在前，`count = high * 32 + (low & 0x1F)`，`rpm = 1350000 / count`。读 `0x4C0` 段时偶地址恒定、奇地址乱跳，就是这个错的直接症状 | 2026-10-27 |
+| MSVC 工具集是 `v143`（本文件构建命令、`build.yml` 的 `/p:PlatformToolset`） | `v145`（VS 2026）。`TCMT.vcxproj`、`cmake/PDCurses.vcxproj`、`tests/TCMT.Tests.vcxproj` 与 README 都固定 v145；v143 只是旧的 CI 覆盖和本文件的过期写法 | 2026-12-16 |
 
 ## Scope & Boundaries
 - **Stay focused**: When debugging, focus narrowly on the specific error or crash. Do NOT deep-dive into unrelated internals, propose tangential refactors, or expand the scope without asking.

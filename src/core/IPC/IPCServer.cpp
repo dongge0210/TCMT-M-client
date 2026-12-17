@@ -32,6 +32,13 @@ void IPCServer::Stop() {
     running_ = false;
 
 #ifdef _WIN32
+    // Wake the server thread out of a blocking ConnectNamedPipe: closing the
+    // listening instance makes it return with an error. Stop() used to join
+    // while the thread waited forever when no client was connected.
+    if (void* lp = listenPipe_.exchange(nullptr)) {
+        CancelIoEx(static_cast<HANDLE>(lp), nullptr);
+        CloseHandle(static_cast<HANDLE>(lp));
+    }
     {
         std::lock_guard<std::mutex> lock(clientsMutex_);
         for (auto& c : clients_) {
@@ -188,9 +195,12 @@ void IPCServer::ServerLoop() {
 
         if (hPipe == INVALID_HANDLE_VALUE) {
             lastError_ = "CreateNamedPipe failed";
+            Logger::Warn("IPC: CreateNamedPipe failed, retrying");
+            Sleep(100);
             continue;
         }
 
+        listenPipe_.store(hPipe);
         BOOL connected = ConnectNamedPipe(hPipe, nullptr);
         if (!connected) {
             DWORD gle = ::GetLastError();
@@ -198,9 +208,15 @@ void IPCServer::ServerLoop() {
         }
 
         if (!connected) {
-            CloseHandle(hPipe);
+            // If Stop() already took and closed the handle, do not close it
+            // again; exchange tells which side owns it.
+            if (listenPipe_.exchange(nullptr) == hPipe) {
+                CloseHandle(hPipe);
+            }
+            if (!running_) break;
             continue;
         }
+        listenPipe_.store(nullptr);
 
         // Build-control message: peek without consuming, then act. A normal
         // client's HELLO stays in the pipe for the schema exchange below.

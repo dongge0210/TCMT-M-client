@@ -143,6 +143,14 @@ if(TCMT_WINDOWS OR TCMT_MACOS OR TCMT_LINUX)
         ${CMAKE_CURRENT_SOURCE_DIR}/tui/TuiApp.cpp
     )
 endif()
+if(TCMT_TUI_NOTCURSES)
+    if(TCMT_WINDOWS)
+        message(FATAL_ERROR "TCMT_TUI_NOTCURSES is not wired for the Windows build yet")
+    endif()
+    list(APPEND TUI_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/tui/NotcursesCompat.cpp
+    )
+endif()
 if(TCMT_WINDOWS)
     # Standalone log window is Win32-only
     list(APPEND TUI_SOURCES
@@ -159,11 +167,71 @@ endif()
 
 # Curses library - platform specific
 if(TCMT_WINDOWS)
-    # Windows: use PDCurses from third_party
+    # Windows: PDCurses static library built from the submodule, mirroring
+    # cmake/PDCurses.vcxproj (same sources, wincon backend, PDC_WIDE) so the
+    # CMake path can link TCMT-M just like MSBuild does. Earlier the link was
+    # commented out and TCMT-M never linked pdcurses.lib on this path.
     set(CURSES_INCLUDE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/PDCurses" CACHE PATH "PDCurses include")
-    set(CURSES_LIBRARY "pdcurses" CACHE PATH "PDCurses library")
-    # Note: PDCurses needs to be built first or use prebuilt library
-    
+    set(_pdcurses_dir "${CMAKE_CURRENT_SOURCE_DIR}/third_party/PDCurses")
+    set(_pdcurses_sources
+        ${_pdcurses_dir}/pdcurses/addch.c
+        ${_pdcurses_dir}/pdcurses/addchstr.c
+        ${_pdcurses_dir}/pdcurses/addstr.c
+        ${_pdcurses_dir}/pdcurses/attr.c
+        ${_pdcurses_dir}/pdcurses/beep.c
+        ${_pdcurses_dir}/pdcurses/bkgd.c
+        ${_pdcurses_dir}/pdcurses/border.c
+        ${_pdcurses_dir}/pdcurses/clear.c
+        ${_pdcurses_dir}/pdcurses/color.c
+        ${_pdcurses_dir}/pdcurses/debug.c
+        ${_pdcurses_dir}/pdcurses/delch.c
+        ${_pdcurses_dir}/pdcurses/deleteln.c
+        ${_pdcurses_dir}/pdcurses/getch.c
+        ${_pdcurses_dir}/pdcurses/getstr.c
+        ${_pdcurses_dir}/pdcurses/getyx.c
+        ${_pdcurses_dir}/pdcurses/inch.c
+        ${_pdcurses_dir}/pdcurses/inchstr.c
+        ${_pdcurses_dir}/pdcurses/initscr.c
+        ${_pdcurses_dir}/pdcurses/inopts.c
+        ${_pdcurses_dir}/pdcurses/insch.c
+        ${_pdcurses_dir}/pdcurses/insstr.c
+        ${_pdcurses_dir}/pdcurses/instr.c
+        ${_pdcurses_dir}/pdcurses/kernel.c
+        ${_pdcurses_dir}/pdcurses/keyname.c
+        ${_pdcurses_dir}/pdcurses/mouse.c
+        ${_pdcurses_dir}/pdcurses/move.c
+        ${_pdcurses_dir}/pdcurses/outopts.c
+        ${_pdcurses_dir}/pdcurses/overlay.c
+        ${_pdcurses_dir}/pdcurses/pad.c
+        ${_pdcurses_dir}/pdcurses/panel.c
+        ${_pdcurses_dir}/pdcurses/printw.c
+        ${_pdcurses_dir}/pdcurses/refresh.c
+        ${_pdcurses_dir}/pdcurses/scanw.c
+        ${_pdcurses_dir}/pdcurses/scr_dump.c
+        ${_pdcurses_dir}/pdcurses/scroll.c
+        ${_pdcurses_dir}/pdcurses/slk.c
+        ${_pdcurses_dir}/pdcurses/termattr.c
+        ${_pdcurses_dir}/pdcurses/touch.c
+        ${_pdcurses_dir}/pdcurses/util.c
+        ${_pdcurses_dir}/pdcurses/window.c
+        ${_pdcurses_dir}/wincon/pdcclip.c
+        ${_pdcurses_dir}/wincon/pdcdisp.c
+        ${_pdcurses_dir}/wincon/pdcgetsc.c
+        ${_pdcurses_dir}/wincon/pdckbd.c
+        ${_pdcurses_dir}/wincon/pdcscrn.c
+        ${_pdcurses_dir}/wincon/pdcsetsc.c
+        ${_pdcurses_dir}/wincon/pdcutil.c
+    )
+    add_library(pdcurses STATIC ${_pdcurses_sources})
+    target_include_directories(pdcurses PUBLIC
+        ${_pdcurses_dir}
+        ${_pdcurses_dir}/wincon
+    )
+    target_compile_definitions(pdcurses PRIVATE PDC_WIDE _CRT_SECURE_NO_WARNINGS)
+    # Third-party code must not inherit the project warning policy (the
+    # vcxproj uses /W3 with /wd4244 /wd4267 /wd4996).
+    target_compile_options(pdcurses PRIVATE /W0)
+
 elseif(TCMT_MACOS)
     # Static wide-character ncurses built from the third_party submodule. The SDK
     # has no wide version and Homebrew's dylib is built for the host's macOS
@@ -297,9 +365,11 @@ target_include_directories(TCMTCore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite-amalgamation
 )
 
-# Platform-specific defines
+# Platform-specific defines. PUBLIC because TuiApp.cpp is compiled into the
+# TCMT-M executable, not into TCMTCore, and its #ifdef TCMT_MACOS / TCMT_WINDOWS
+# branches (and PDC_NCMOUSE for the PDCurses mouse API) must reach that target.
 if(TCMT_WINDOWS)
-    target_compile_definitions(TCMTCore PRIVATE
+    target_compile_definitions(TCMTCore PUBLIC
         TCMT_WINDOWS UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
         _CRT_SECURE_NO_WARNINGS
         # The two PDCurses mouse APIs: without this define only the zero-argument
@@ -313,12 +383,12 @@ if(TCMT_WINDOWS)
     )
 
 elseif(TCMT_MACOS)
-    target_compile_definitions(TCMTCore PRIVATE
+    target_compile_definitions(TCMTCore PUBLIC
         TCMT_MACOS _DARWIN_C_SOURCE
     )
 
 elseif(TCMT_LINUX)
-    target_compile_definitions(TCMTCore PRIVATE
+    target_compile_definitions(TCMTCore PUBLIC
         TCMT_LINUX _GNU_SOURCE
     )
 endif()
@@ -356,13 +426,8 @@ tcmt_set_output_directories(TCMTCore)
 # fell back to the SDK's older ncurses headers and failed on BUTTON5_PRESSED. Nothing in
 # src/core/ includes curses at all, so the whole dependency belongs to the executable.
 if(TCMT_WINDOWS)
-    # Windows: PDCurses - link with prebuilt or skip for now
-    # target_link_libraries(TCMTCore PRIVATE ${CURSES_LIBRARY})
-    target_include_directories(TCMTCore PUBLIC
-        ${CURSES_INCLUDE_PATH}
-        ${CURSES_INCLUDE_PATH}/wincon
-    )
-
+    # PDCurses is a separate static library target in this file (see the curses
+    # section above); it carries its own include directories.
 elseif(TCMT_MACOS)
     target_include_directories(TCMTCore PUBLIC ${CURSES_INCLUDE_DIR})
 
@@ -817,14 +882,18 @@ target_compile_definitions(TCMTCore PUBLIC
 )
 # Thread names only exist in profiled builds: they are useful under samply and
 # lldb, and pure overhead (a syscall plus its string) in a shipped release.
-if(TCMT_DEBUG_ATTACH OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_compile_definitions(TCMTCore PUBLIC TCMT_THREAD_NAMES=1)
-endif()
+# Per-config so a multi-config Debug build gets them too (CMAKE_BUILD_TYPE is
+# empty for those generators).
+target_compile_definitions(TCMTCore PUBLIC
+    "$<$<OR:$<CONFIG:Debug>,$<BOOL:${TCMT_DEBUG_ATTACH}>>:TCMT_THREAD_NAMES=1>"
+)
 
 target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 if(TCMT_MACOS)
     target_link_libraries(TCMT-M PRIVATE ${CURSES_LIBRARIES})
+elseif(TCMT_WINDOWS)
+    target_link_libraries(TCMT-M PRIVATE pdcurses)
 endif()
 
 # Ask an instance running from this build tree to quit before anything is
@@ -851,6 +920,35 @@ endif()
 # TUI and --mcp, so it links ncurses either way.
 target_sources(TCMT-M PRIVATE ${TUI_SOURCES})
 
+if(TCMT_TUI_NOTCURSES)
+    target_compile_definitions(TCMT-M PRIVATE TCMT_TUI_NOTCURSES=1)
+    target_include_directories(TCMT-M PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/notcurses/include
+        ${CMAKE_BINARY_DIR}/notcurses/include
+        ${CMAKE_SOURCE_DIR}/build/notcurses/include
+    )
+    set(TCMT_NOTCURSES_CORE_LIB
+        "${CMAKE_SOURCE_DIR}/build/notcurses/libnotcurses-core.a"
+        CACHE FILEPATH "Path to the notcurses core static library")
+    if(NOT EXISTS "${TCMT_NOTCURSES_CORE_LIB}")
+        message(FATAL_ERROR
+            "TCMT_TUI_NOTCURSES is ON but notcurses is not built: "
+            "${TCMT_NOTCURSES_CORE_LIB} was not found. Build the submodule first "
+            "(see docs) or pass -DTCMT_NOTCURSES_CORE_LIB=<path>.")
+    endif()
+    find_library(TCMT_UNISTRING_LIB unistring REQUIRED)
+    find_library(TCMT_ZLIB_LIB z REQUIRED)
+    target_link_libraries(TCMT-M PRIVATE
+        "${TCMT_NOTCURSES_CORE_LIB}"
+        ${TCMT_UNISTRING_LIB}
+        ${TCMT_ZLIB_LIB}
+        m
+    )
+    if(NOT TCMT_WINDOWS)
+        target_link_libraries(TCMT-M PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()
+
 set_target_properties(TCMT-M PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -864,12 +962,12 @@ if(TCMT_WINDOWS)
     target_link_options(TCMT-M PRIVATE
         /MANIFEST:EMBED /MANIFESTUAC:NO
         "/MANIFESTINPUT:$<IF:$<CONFIG:Debug>,${CMAKE_CURRENT_SOURCE_DIR}/tcmt.debug.manifest,${CMAKE_CURRENT_SOURCE_DIR}/tcmt.manifest>"
+        # Console subsystem for non-Debug configs (per-config so a multi-config
+        # Debug build does not get it either). Previously guarded by
+        # CMAKE_BUILD_TYPE, which is empty for multi-config generators.
+        "$<$<NOT:$<CONFIG:Debug>>:/SUBSYSTEM:CONSOLE>"
+        "$<$<NOT:$<CONFIG:Debug>>:/ENTRY:mainCRTStartup>"
     )
-    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_link_options(TCMT-M PRIVATE
-            /SUBSYSTEM:CONSOLE /ENTRY:mainCRTStartup
-        )
-    endif()
 elseif(TCMT_MACOS)
     # macOS: build .app bundle so CoreLocation/SSID permission dialog works.
     # Use generator expressions so the bundle lands alongside the binary
@@ -912,9 +1010,10 @@ elseif(TCMT_MACOS)
     )
 elseif(TCMT_LINUX)
     # Linux: no .app bundle, no codesign, no SMJobBless helper.
-    # _GNU_SOURCE is not inherited from TCMTCore (it is PRIVATE there), and
-    # -std=c++20 defines __STRICT_ANSI__, which hides POSIX declarations such as
-    # localtime_r and getloadavg that main_linux.cpp uses.
+    # _GNU_SOURCE is also inherited from TCMTCore (PUBLIC since the platform
+    # defines became PUBLIC); kept explicit so main_linux.cpp does not depend on
+    # link-interface propagation. -std=c++20 defines __STRICT_ANSI__, which
+    # hides POSIX declarations such as localtime_r and getloadavg.
     target_compile_definitions(TCMT-M PRIVATE _GNU_SOURCE)
     target_link_options(TCMT-M PRIVATE
         -pthread
