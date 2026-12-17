@@ -617,7 +617,7 @@ int TuiApp::DrawHeader(WINDOW* win, const TuiData& data, int row) {
     getmaxyx(win, rows, cols);
     (void)rows;
     wattron(win, COLOR_PAIR(5) | A_BOLD);
-    const std::string title = "TCMT Monitor  " + data.timestamp;
+    const std::string title = " TCMT Monitor  " + data.timestamp;
     mvwprintw(win, row, 1, "%s", title.c_str());
     wattroff(win, COLOR_PAIR(5) | A_BOLD);
     int end = 1 + utf8_display_width(title);
@@ -2686,13 +2686,13 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     // width left after the label and the value column, so extra columns turn
     // into a longer bar rather than blank space.
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " CPU Details ");
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " CPU Details ");
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -2901,13 +2901,13 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " GPU Details ");
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " GPU Details ");
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -3086,13 +3086,13 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, "%s", Tr("details.ram"));
+    mvwprintw(stdscr, y0 + 1, x0 + 3, "%s", Tr("details.ram"));
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -3220,13 +3220,13 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     // Edge to edge, like the main frame: model names and the SMART grid are
     // the content, and any margin here just hides columns that already fit.
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " Disk Details ");
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " Disk Details ");
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -3581,13 +3581,13 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " %s ", Tr("power.details_title"));
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " %s ", Tr("power.details_title"));
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -3768,13 +3768,13 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " %s ", Tr("process.details_title"));
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " %s ", Tr("process.details_title"));
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -4109,13 +4109,13 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     // Edge to edge: the per-interface charts divide W - 6 between them, so a
     // wider terminal widens every chart instead of leaving a margin.
     const int W = cols;
-    const int H = rows - 1;
+    const int H = rows;
     const int x0 = 0;
-    const int y0 = 1;
+    const int y0 = 0;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
-    mvwprintw(stdscr, y0, x0 + 3, " Network Details ");
+    mvwprintw(stdscr, y0 + 1, x0 + 3, " Network Details ");
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;
