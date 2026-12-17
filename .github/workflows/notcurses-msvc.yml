@@ -24,3 +24,6 @@ jobs:
       - name: Build Notcurses.vcxproj with MSBuild
         shell: cmd
         run: msbuild cmake\Notcurses.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: Link against notcurses-core.lib the way TCMT does
+        shell: cmd
+        run: msbuild cmake\NotcursesLinkSmoke.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=%CD%\ /m
