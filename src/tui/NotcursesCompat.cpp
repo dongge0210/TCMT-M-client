@@ -90,8 +90,8 @@ static bool PalIndexToRgb(int idx, uint32_t* rgb) {
         0x0000ffu, 0xff00ffu, 0x00ffffu, 0xffffffu,
     };
     if (idx < 0 || idx > 255 || rgb == nullptr) return false;
-    if (idx == COLOR_YELLOW && LegacyConsolePalette()) {
-        *rgb = 0xff5f5fu;   // warning yellow is unreadable in conhost; use light red
+    if ((idx == COLOR_YELLOW || idx == COLOR_RED) && LegacyConsolePalette()) {
+        *rgb = 0xff5f5fu;   // warning/critical reds are too dark in conhost; use light red
         return true;
     }
     if (idx < 16) {

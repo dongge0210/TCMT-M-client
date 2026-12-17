@@ -2686,9 +2686,9 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     // width left after the label and the value column, so extra columns turn
     // into a longer bar rather than blank space.
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -2901,9 +2901,9 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -3086,9 +3086,9 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -3220,9 +3220,9 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     // Edge to edge, like the main frame: model names and the SMART grid are
     // the content, and any margin here just hides columns that already fit.
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -3581,9 +3581,9 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -3768,9 +3768,9 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     }
 
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -4109,9 +4109,9 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     // Edge to edge: the per-interface charts divide W - 6 between them, so a
     // wider terminal widens every chart instead of leaving a margin.
     const int W = cols;
-    const int H = rows;
+    const int H = rows - 1;
     const int x0 = 0;
-    const int y0 = 0;
+    const int y0 = 1;
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
@@ -5429,7 +5429,7 @@ void TuiApp::Run() {
         // thermal and power rank first, ANE (a usage duplicate) is dropped,
         // and the informational panels fill whatever rows remain.
         const bool shortRight = (rows < 46);
-        int ry = 2;
+        int ry = 1;
 #if defined(TCMT_MACOS) && defined(__aarch64__)
         // ANE sits at the top of the right column in full mode, mirroring the
         // CPU/GPU usage bars on the left. No detail view, so it is not
