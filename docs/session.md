@@ -2,7 +2,7 @@
 
 ## 2026-12-17 — notcurses MSVC 兼容收尾
 
-- fork 追加提交 `63496ef`（core 源码兼容修复：banner 编译器宏/curses_version、`\e` 转 `\x1b`、A_* 常量、日志宏去 `##__VA_ARGS__`、strndup(0)、ppoll 包装、API 宏重定义等）与 `dcfd834`（MSVC CMake 默认只构建 C 核心，compat include 全局前置，无 zlib 时 kitty 图形不压缩）。
+- fork 追加提交 `63496ef`（core 源码兼容修复：banner 编译器宏/curses_version、`\e` 转 `\x1b`、A_* 常量、日志宏去 `##__VA_ARGS__`、strndup(0)、ppoll 包装、API 宏重定义等）、`dcfd834`（MSVC CMake 默认只构建 C 核心，compat include 全局前置，无 zlib 时 kitty 图形不压缩）与 `ecb5e9f`（pkg-config 安装目录、man 页空列表守卫、RUNTIME/ARCHIVE 安装目标、tiparm 截断钳制、条件变量错误码映射）。
 - 验证：伪造 MSVC clang 环境（`_MSC_VER`+`_WIN32`，fake Windows SDK）对 `src/lib/*.c`、`compat.c`、`media/{none,shim}.c` 的 `-fsyntax-only` 全部通过；macOS 重建 notcurses-core(-static) 与 TCMT-M（TUI_NOTCURSES=ON）通过。Windows 实机 MSVC 尚未验证。
 
 ## 2026-12-17 — notcurses MSVC 兼容层完成（核心代码）
