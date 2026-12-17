@@ -27,6 +27,8 @@ jobs:
       - name: Link against notcurses-core.lib the way TCMT does
         shell: cmd
         run: msbuild cmake\NotcursesLinkSmoke.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=%CD%\ /m
-      - name: Compile TCMT itself against notcurses (no link)
+      # Only the TUI translation units: the rest of TCMT needs third-party
+      # submodules (json, curl, USBMonitor) that this job does not check out.
+      - name: Compile TCMT's TUI sources against notcurses
         shell: cmd
-        run: msbuild TCMT.vcxproj /t:ClCompile /p:Configuration=Release /p:Platform=x64 /p:TCMT_TUI_NOTCURSES=1 /m
+        run: msbuild TCMT.vcxproj /t:ClCompile /p:Configuration=Release /p:Platform=x64 /p:TCMT_TUI_NOTCURSES=1 /p:SelectedFiles="src\tui\TuiApp.cpp;src\tui\NotcursesCompat.cpp;src\tui\LogWindow.cpp" /m
