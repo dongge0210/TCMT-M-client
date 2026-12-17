@@ -4681,10 +4681,18 @@ void TuiApp::Run() {
 #else
     const bool utf8Console = false;
 #endif
+#if defined(TCMT_TUI_NOTCURSES)
+    // notcurses forces the console to UTF-8 (SetConsoleOutputCP/SetConsoleCP)
+    // and verifies it before the first frame, so the locale/code-page probe
+    // must not gate glyphs here: render UTF-8 unconditionally.
+    (void)utf8Console;
+    const bool utf8Locale = true;
+#else
     const bool utf8Locale = utf8Console || (curLocale &&
         (std::strstr(curLocale, "UTF-8") != nullptr ||
          std::strstr(curLocale, "utf-8") != nullptr ||
          std::strstr(curLocale, "65001") != nullptr));
+#endif
     // i18n: TCMT_LANG > ui.language from config > en; non-UTF-8 forces en.
     // The locale is not a fallback, so an install with no saved choice is
     // English even on a Chinese system.
