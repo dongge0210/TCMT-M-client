@@ -10,8 +10,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
+      - name: Checkout notcurses submodule only
+        run: git submodule update --init src/third_party/notcurses
       - name: Configure notcurses (MSVC)
         run: cmake -S src/third_party/notcurses -B build/notcurses -A x64
       - name: Build notcurses-core-static
