@@ -1,5 +1,12 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-17 — notcurses MSVC 兼容（头文件与 TUI 条件分支）
+
+- fork notcurses `include/notcurses/{notcurses,nckeys,direct}.h`：对真正的 MSVC cl.exe（`_MSC_VER && !__clang__`）把 GNU `__attribute__` 定义为空宏、`API` 置空；`ncport.h` 的 Windows 分支由 `__MINGW32__` 改为 `_WIN32`，MSVC 不再误包含 `<netinet/in.h>` / `<sys/endian.h>`（fork 提交 `9c0c8fa`）。
+- `src/tui/TuiApp.cpp:4822` resize 探测拆成三路：PDCurses / Windows(notcurses，仅 getmaxyx，尺寸由 NCKEY_RESIZE 更新) / POSIX ioctl，避免 notcurses 在 MSVC 下编译 POSIX `struct winsize`/`ioctl`。
+- 验证：本机 CMake 构建 `TCMT_TUI_NOTCURSES=ON` 的 Debug 全量通过（仅 notcurses 手工静态库自带的 deployment-target 链接警告）。fork 提交与父仓指针都尚未 push。
+- 尚未做：notcurses C 源码仍是 `__MINGW32__` + pthread 体系（24 个文件按 MinGW 分流），CMake 仍没有 Windows notcurses 构建规则/工程文件。
+
 ## 2026-12-17 — 子模块许可与 notcurses fork
 
 - `THIRD_PARTY_NOTICES.md` 补齐 12 个子模块：新增 ncurses（MIT-style）、notcurses（Apache-2.0 + COPYRIGHT 里的 ncart.c MIT 声明），填上 PDCurses 固定 revision，更新 .NET 表里 Avalonia 12.2.2 / Serilog.Sinks.File 8.0.0。
