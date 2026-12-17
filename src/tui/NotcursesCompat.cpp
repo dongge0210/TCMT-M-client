@@ -25,6 +25,8 @@ short g_pair_fg[256];
 short g_pair_bg[256];
 bool g_nodelay = true;
 int g_timeout_ms = 0;
+static bool g_resized = false;        // an NCKEY_RESIZE arrived since the last poll
+static bool g_force_refresh = false;  // next refresh() must repaint the whole screen
 mmask_t g_mouse_mask = 0;
 uint32_t g_defFg = 0;
 uint32_t g_defBg = 0;
@@ -50,6 +52,48 @@ void SetRgbBg(uint32_t rgb) {
     ncplane_set_bg_rgb8(g_plane, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 }
 
+// Legacy conhost interprets the 16 palette indices with its own (dark) palette,
+// so the same index renders as a different colour than on xterm/Windows
+// Terminal. Emit explicit xterm RGB instead and let notcurses downgrade if the
+// terminal cannot do truecolor.
+static bool PalIndexToRgb(int idx, uint32_t* rgb) {
+    static const uint32_t base16[16] = {
+        0x000000u, 0x800000u, 0x008000u, 0x808000u,
+        0x000080u, 0x800080u, 0x008080u, 0xc0c0c0u,
+        0x808080u, 0xff0000u, 0x00ff00u, 0xffff00u,
+        0x0000ffu, 0xff00ffu, 0x00ffffu, 0xffffffu,
+    };
+    if (idx < 0 || idx > 255 || rgb == nullptr) return false;
+    if (idx < 16) {
+        *rgb = base16[idx];
+        return true;
+    }
+    if (idx < 232) {
+        const int i = idx - 16;
+        const int r = (i / 36) % 6, g = (i / 6) % 6, b = i % 6;
+        const auto level = [](int v) -> uint32_t { return v == 0 ? 0u : static_cast<uint32_t>(55 + v * 40); };
+        *rgb = (level(r) << 16) | (level(g) << 8) | level(b);
+        return true;
+    }
+    const uint32_t gray = static_cast<uint32_t>(8 + (idx - 232) * 10);
+    *rgb = (gray << 16) | (gray << 8) | gray;
+    return true;
+}
+
+static void SetFgIndex(int idx) {
+    uint32_t rgb;
+    if (idx < 0) ncplane_set_fg_default(g_plane);
+    else if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
+    else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
+}
+
+static void SetBgIndex(int idx) {
+    uint32_t rgb;
+    if (idx < 0) ncplane_set_bg_default(g_plane);
+    else if (PalIndexToRgb(idx, &rgb)) SetRgbBg(rgb);
+    else ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(idx));
+}
+
 void ApplyAttr(chtype attr) {
     if (!g_plane) return;
     const int pair = PAIR_NUMBER(attr);
@@ -65,24 +109,22 @@ void ApplyAttr(chtype attr) {
         // thumb is a reversed space with both colors default).
         const short rfg = bg, rbg = fg;
         if (rfg >= 0) {
-            ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(rfg));
+            SetFgIndex(rfg);
         } else if (g_haveDefBg) {
             SetRgbFg(g_defBg);
         } else {
-            ncplane_set_fg_palindex(g_plane, COLOR_BLACK);
+            SetFgIndex(COLOR_BLACK);
         }
         if (rbg >= 0) {
-            ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(rbg));
+            SetBgIndex(rbg);
         } else if (g_haveDefFg) {
             SetRgbBg(g_defFg);
         } else {
-            ncplane_set_bg_palindex(g_plane, COLOR_WHITE);
+            SetBgIndex(COLOR_WHITE);
         }
     } else {
-        if (fg < 0) ncplane_set_fg_default(g_plane);
-        else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(fg));
-        if (bg < 0) ncplane_set_bg_default(g_plane);
-        else ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(bg));
+        SetFgIndex(fg);
+        SetBgIndex(bg);
     }
     ncplane_set_styles(g_plane, StyleOf(attr));
 }
@@ -138,6 +180,7 @@ int TranslateInput(const ncinput& ni) {
             LINES = static_cast<int>(y);
             COLS = static_cast<int>(x);
         }
+        g_resized = true;   // TuiApp polls is_termresized() to re-lay out
         return 0;
     }
     if (nckey_mouse_p(ni.id)) {
@@ -278,8 +321,15 @@ int flushinp() {
     g_mice.clear();
     return OK;
 }
-int clearok(WINDOW*, bool) { return OK; }
-int is_termresized() { return 0; }
+int clearok(WINDOW*, bool bf) {
+    if (bf) g_force_refresh = true;
+    return OK;
+}
+int is_termresized() {
+    const bool seen = g_resized;
+    g_resized = false;
+    return seen ? 1 : 0;
+}
 int resize_term(int, int) { return OK; }
 int resizeterm(int lines, int columns) {
     if (g_nc) {
@@ -299,7 +349,15 @@ int erase() {
     if (g_plane) ncplane_erase(g_plane);
     return OK;
 }
-int clear() { return erase(); }
+
+// ncurses clear() wipes the screen itself; notcurses_render() only emits the
+// diff, so a cleared plane can leave stale cells behind on a terminal that
+// dropped output. Remember the request and do a full refresh next time.
+int clear() {
+    if (g_plane) ncplane_erase(g_plane);
+    g_force_refresh = true;
+    return OK;
+}
 
 int refresh() {
     if (!g_nc || !g_plane) return ERR;
@@ -307,6 +365,10 @@ int refresh() {
     ncplane_dim_yx(g_plane, &y, &x);
     LINES = static_cast<int>(y);
     COLS = static_cast<int>(x);
+    if (g_force_refresh) {
+        g_force_refresh = false;
+        return notcurses_refresh(g_nc, &y, &x) == 0 ? OK : ERR;
+    }
     return notcurses_render(g_nc) == 0 ? OK : ERR;
 }
 int wrefresh(WINDOW*) { return refresh(); }
