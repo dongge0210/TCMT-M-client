@@ -34,4 +34,4 @@
 	url = https://github.com/ThomasDickey/ncurses-snapshots.git
 [submodule "src/third_party/notcurses"]
 	path = src/third_party/notcurses
-	url = https://github.com/dankamongmen/notcurses
+	url = https://github.com/dongge0210/notcurses.git
