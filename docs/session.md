@@ -1,5 +1,12 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-17 — 子模块许可与 notcurses fork
+
+- `THIRD_PARTY_NOTICES.md` 补齐 12 个子模块：新增 ncurses（MIT-style）、notcurses（Apache-2.0 + COPYRIGHT 里的 ncart.c MIT 声明），填上 PDCurses 固定 revision，更新 .NET 表里 Avalonia 12.2.2 / Serilog.Sinks.File 8.0.0。
+- `LICENSES/` 不再是空目录：按声明里的链接放入各子模块原始许可文本（Apache-2.0、BSD-2-Clause、BSD-3-Clause、curl + 其 ISC/BSD-4-Clause-UC、SQLite、nlohmann-json、libpsl、ncurses、notcurses、USBMonitor-cpp、PDCurses 公共领域声明）；`libusb_scsi_command` 仓库内无许可文件，仍只做参考且不进产物。
+- `.gitmodules` 的 notcurses 从 `dankamongmen/notcurses` 改为 `dongge0210/notcurses.git`（同一 pinned commit `9641635`），本地子模块远端已 sync。
+- 全部许可文件/子模块哈希已用脚本对照 `git submodule status` 校验通过。
+
 ## 2026-12-16 — CMake/MSVC 构建一致性收尾
 
 - `cmake/Options.cmake`：LTO/LTCG 改为生成器表达式（修复多配置生成器把 `/LTCG`、`-flto` 加到 Debug）；MSVC 异常处理由 `/EHsc` 对齐为 `/EHa`（与 `TCMT.vcxproj` 的 `Async` 一致）；状态打印去掉配置期 `CMAKE_BUILD_TYPE` 判断。
