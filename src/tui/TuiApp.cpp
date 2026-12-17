@@ -616,10 +616,10 @@ int TuiApp::DrawHeader(WINDOW* win, const TuiData& data, int row) {
     int rows, cols;
     getmaxyx(win, rows, cols);
     (void)rows;
-    wattron(win, COLOR_PAIR(1) | A_BOLD);
+    wattron(win, COLOR_PAIR(5) | A_BOLD);
     const std::string title = "TCMT Monitor  " + data.timestamp;
     mvwprintw(win, row, 1, "%s", title.c_str());
-    wattroff(win, COLOR_PAIR(1) | A_BOLD);
+    wattroff(win, COLOR_PAIR(5) | A_BOLD);
     int end = 1 + utf8_display_width(title);
 
     // Sampling cadence is rendered only when the platform reports one and
