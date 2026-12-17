@@ -53,8 +53,8 @@
   - `clear()` / `clearok(TRUE)` 触发全量 `notcurses_refresh()`（curses `clear()` 的语义），避免终端丢输出时残留旧 cell。
   - 调色板索引转 xterm RGB 后输出（legacy conhost 用自己的深色调色板解释 16 色索引）。
   - notcurses 后端下强制 UTF-8，仅 `TCMT_ASCII` 可显式降级。
-- CI：`.github/workflows/notcurses-msvc.yml` — 真实 cl.exe 构建 notcurses 三目标 + `Notcurses.vcxproj` +
-  用 TCMT 相同库目录/库名的冒烟链接 + TCMT TUI 源编译 + TCMT 全量编译。
+- CI：常规 `.github/workflows/build.yml` 的 Windows job 直接构建 `TCMT.sln`（已含 `cmake/Notcurses.vcxproj`），
+  不再维护单独的 notcurses 工作流（开发期的 `notcurses-msvc.yml` 已验证后移除）。
 
 ## CI 证据
 
@@ -79,8 +79,8 @@
    Windows 上带该环境变量启动一次即可把结果贴回来定位。
 2. **非 debug 下 Windows Terminal / PS 判断** — `main_windows.cpp` 的 relaunch（读 `WT_SESSION`）与
    ConPTY 自托管路径（管理员时）需具体现象才能定位。
-3. **TCMT 完整 exe 链接** — 已闭合：`notcurses-msvc.yml` 的 `Build TCMT.exe against notcurses (full link)`
-   在 `5e5beab4` 上通过（run `50039557385`），由 `TCMT.vcxproj` 的 PreBuildEvent 从子模块现编 zstd / libpsl / curl 后完整链接。
+3. **TCMT 完整 exe 链接** — 已闭合：开发期临时工作流的完整链接步骤在 `5e5beab4` 上通过（run `50039557385`），
+   由 `TCMT.vcxproj` 的 PreBuildEvent 从子模块现编 zstd / libpsl / curl 后完整链接；该临时工作流已移除，常规 `build.yml` 的 Windows 构建走 `TCMT.sln`。
 
 ## 关键教训
 

@@ -69,6 +69,12 @@ static bool LegacyConsolePalette() {
     if (!noTerminal) return false;
     value = nullptr;
     length = 0;
+    const errno_t rcProfile = _dupenv_s(&value, &length, "WT_PROFILE_ID");
+    const bool noProfile = (rcProfile != 0 || value == nullptr || *value == '\0');
+    std::free(value);
+    if (!noProfile) return false;
+    value = nullptr;
+    length = 0;
     const errno_t rc2 = _dupenv_s(&value, &length, "TCMT_CONPTY");
     const bool noConpty = (rc2 != 0 || value == nullptr || *value == '\0');
     std::free(value);
@@ -124,7 +130,7 @@ static void SetFgIndex(int idx) {
     else if (LegacyConsolePalette()) {
         if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
         else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
-    } else if (idx == COLOR_RED) {
+    } else if (idx == COLOR_RED || idx == COLOR_YELLOW) {
         SetRgbFg(kLightRed);
     } else {
         ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
