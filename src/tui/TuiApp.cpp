@@ -107,11 +107,6 @@ static int portable_wcswidth(const wchar_t* wcs, size_t n) {
 extern "C" {
 extern bool pdc_ansi, pdc_wt, pdc_conemu;
 }
-// Declared rather than including <windows.h>: its min/max macros would
-// collide with the std:: calls in this file.
-extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleOutputCP(void);
-extern "C" __declspec(dllimport) void* __stdcall GetConsoleWindow(void);
-extern "C" __declspec(dllimport) int __stdcall IsWindowVisible(void* hwnd);
 #endif
 
 namespace tcmt {
@@ -4733,7 +4728,7 @@ void TuiApp::Run() {
     // Windows Terminal sets WT_SESSION; anything else (conhost, including the
     // VS debug console and our self-hosted ConPTY) gets crisp ASCII bars.
     const char* wtSession = std::getenv("WT_SESSION");
-    void* consoleWindow = GetConsoleWindow();
+    const HWND consoleWindow = GetConsoleWindow();
     const bool visibleConhost = consoleWindow != nullptr && IsWindowVisible(consoleWindow) != 0;
     if (!wtSession || !*wtSession || visibleConhost) {
         asciiMode_ = true;
