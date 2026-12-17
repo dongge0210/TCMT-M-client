@@ -157,3 +157,6 @@ AvaloniaUI/_archive/
 
 # NuGet restore artifact (lock file not enabled in the csproj)
 AvaloniaUI/packages.lock.json
+
+# Local WorkBuddy notes and scratch files
+.workbuddy/
