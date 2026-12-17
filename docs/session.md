@@ -1,5 +1,12 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-17 — notcurses MSVC 兼容层完成（核心代码）
+
+- fork notcurses 新增 `src/compat/msvc/`：pthread（Win32 临界区/条件变量/线程/once）、unistd/io 宏映射、term.h/curses.h + tiparm 展开、stdatomic（Interlocked）、libunistring 最小实现（类别/字素/UTF-32→UTF-8）、msvc_time 声明；compat.c 的 MSVC 分支实现 clock_gettime/nanosleep/clock_nanosleep/gettimeofday/term 查询。
+- 核心源去 GNU 扩展：4 处 `typeof` 改显式类型、`atomic++` 改 atomic_fetch_add、fade.c 的 `<sys/time.h>` 加 Windows 守卫、`tty_check` 补 #else、windows.c 的 `\E` 改 `\x1b`、strcasecmp/strdup/fileno/open/read/write/close 等宏映射、restrict/ssize_t/fwide 兜底。
+- notcurses CMake 的 MSVC 分支：C17、核心目标 include 前置 `src/compat/msvc`、跳过 libunistring 探测、守卫 POSIX 编译选项和 /usr/local 路径。
+- 本机 macOS 重新配置/构建 notcurses-core 与 TCMT-M（TUI_NOTCURSES=ON）通过；MSVC 实机编译仍待验证。
+
 ## 2026-12-17 — notcurses MSVC 兼容（头文件与 TUI 条件分支）
 
 - fork notcurses `include/notcurses/{notcurses,nckeys,direct}.h`：对真正的 MSVC cl.exe（`_MSC_VER && !__clang__`）把 GNU `__attribute__` 定义为空宏、`API` 置空；`ncport.h` 的 Windows 分支由 `__MINGW32__` 改为 `_WIN32`，MSVC 不再误包含 `<netinet/in.h>` / `<sys/endian.h>`（fork 提交 `9c0c8fa`）。
