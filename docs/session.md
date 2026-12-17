@@ -12,7 +12,7 @@
 - 真实 cl.exe CI 全绿（严格编译，无任何警告屏蔽）：`49999614923`（`c16ecddf`）13 步覆盖
   notcurses 三目标 + `Notcurses.vcxproj` + TCMT 库目录冒烟链接 + TCMT TUI/全量编译。
 - 未闭合：刷新率过慢（`TCMT_RENDER_STATS=1` 计时日志已加，待实机数据）、非 debug 下
-  Windows Terminal/PS 判断（需现象）、TCMT 完整 exe 链接（CI 已加 full link 步骤，待本次 run 结果）。
+  Windows Terminal/PS 判断（需现象）；完整 `TCMT.exe` 链接已在 CI 通过（run `50039557385`，`5e5beab4`）。
 
 ## 2026-12-16 — CMake/MSVC 构建一致性收尾
 

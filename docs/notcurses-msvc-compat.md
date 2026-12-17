@@ -64,6 +64,8 @@
 - run `49995553575`（父仓 `5b47fe73` / fork `5502d52`）13 步全绿
 - run 覆盖 `1e8b3d51`（TUI 适配层修复）同样 13 步全绿
 - run `49998966966`（`ef4be80d`）与 run `49999614923`（`c16ecddf`）同样 13 步全绿
+- run `50039557385`（`5e5beab4`）14 步全绿，含新增的 `Build TCMT.exe against notcurses (full link)`
+  （从子模块现编 zstd / libpsl / curl 后完整链接 TCMT.exe）
 
 覆盖范围：notcurses `notcurses-core-static` / `notcurses-core`(DLL) / media wrapper、
 `Notcurses.vcxproj`(MSBuild)、「Link against notcurses-core.lib the way TCMT does」、
@@ -77,8 +79,8 @@
    Windows 上带该环境变量启动一次即可把结果贴回来定位。
 2. **非 debug 下 Windows Terminal / PS 判断** — `main_windows.cpp` 的 relaunch（读 `WT_SESSION`）与
    ConPTY 自托管路径（管理员时）需具体现象才能定位。
-3. **TCMT 完整 exe 链接** — `notcurses-msvc.yml` 在编译步骤后新增 `Build TCMT.exe against notcurses (full link)`，
-   由 `TCMT.vcxproj` 的 PreBuildEvent 从子模块现编 zstd / libpsl / curl 后完整链接；结果以该 run 为准。
+3. **TCMT 完整 exe 链接** — 已闭合：`notcurses-msvc.yml` 的 `Build TCMT.exe against notcurses (full link)`
+   在 `5e5beab4` 上通过（run `50039557385`），由 `TCMT.vcxproj` 的 PreBuildEvent 从子模块现编 zstd / libpsl / curl 后完整链接。
 
 ## 关键教训
 
