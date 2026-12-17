@@ -242,6 +242,9 @@
     <ClCompile Include="src\tui\TuiApp.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="src\tui\NotcursesCompat.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="src\tui\LogWindow.cpp">
       <Filter>源文件</Filter>
     </ClCompile>

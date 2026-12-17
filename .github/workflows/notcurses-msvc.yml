@@ -20,3 +20,6 @@ jobs:
         run: cmake --build build/notcurses --config Release --target notcurses-core -- /m
       - name: Build notcurses (media wrapper)
         run: cmake --build build/notcurses --config Release --target notcurses notcurses-static -- /m
+      - name: Build Notcurses.vcxproj with MSBuild
+        shell: cmd
+        run: msbuild cmake\Notcurses.vcxproj /p:Configuration=Release /p:Platform=x64 /m

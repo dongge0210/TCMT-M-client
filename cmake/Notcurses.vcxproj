@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{9B1E4A7C-2F3D-4B6A-8C5E-1D7F9A2B4C6E}</ProjectGuid>
+    <RootNamespace>Notcurses</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <OutDir>$(ProjectDir)..\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\Notcurses\</IntDir>
+    <TargetName>notcurses-core</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(ProjectDir)..\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(Platform)\$(Configuration)\Notcurses\</IntDir>
+    <TargetName>notcurses-core</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_CRT_DECLARE_NONSTDC_NAMES=1;_WIN32_WINNT=0x0A00;WINVER=0x0A00;NOMINMAX;NOTCURSES_NO_ZLIB=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <DisableSpecificWarnings>4005;4244;4267;4996</DisableSpecificWarnings>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\src\third_party\notcurses\src\compat\msvc;$(ProjectDir)..\src\third_party\notcurses\include;$(ProjectDir)..\src\third_party\notcurses\src;$(ProjectDir)notcurses_generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_CRT_DECLARE_NONSTDC_NAMES=1;_WIN32_WINNT=0x0A00;WINVER=0x0A00;NOMINMAX;NOTCURSES_NO_ZLIB=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <DisableSpecificWarnings>4005;4244;4267;4996</DisableSpecificWarnings>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\src\third_party\notcurses\src\compat\msvc;$(ProjectDir)..\src\third_party\notcurses\include;$(ProjectDir)..\src\third_party\notcurses\src;$(ProjectDir)notcurses_generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\automaton.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\banner.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\blit.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\debug.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\direct.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\egcpool.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\fade.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\fd.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\fill.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\gpm.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\in.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\kitty.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\layout.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\linux.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\menu.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\metric.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\mice.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\notcurses.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\plot.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\progbar.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\reader.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\reel.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\render.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\selector.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\sixel.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\sprite.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\stats.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\tabbed.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\termdesc.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\tree.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\unixsig.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\util.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\visual.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\lib\windows.c" />
+    <ClCompile Include="$(ProjectDir)..\src\third_party\notcurses\src\compat\compat.c" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>
