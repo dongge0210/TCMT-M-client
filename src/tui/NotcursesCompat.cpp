@@ -383,11 +383,25 @@ struct RenderStats {
 
 RenderStats g_renderStats;
 
+bool EnvFlagEnabled(const char* name) {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t length = 0;
+    const errno_t rc = _dupenv_s(&value, &length, name);
+    if (rc != 0 || value == nullptr) return false;
+    const bool enabled = *value != '\0' && std::strcmp(value, "0") != 0;
+    std::free(value);
+    return enabled;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
+#endif
+}
+
 void StartRenderStats() {
     if (g_renderStats.started) return;
     g_renderStats.started = true;
-    const char* env = std::getenv("TCMT_RENDER_STATS");
-    g_renderStats.enabled = env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
+    g_renderStats.enabled = EnvFlagEnabled("TCMT_RENDER_STATS");
     g_renderStats.windowStart = std::chrono::steady_clock::now();
     if (g_renderStats.enabled) {
         Logger::Info("notcurses: render timing enabled (TCMT_RENDER_STATS)");
