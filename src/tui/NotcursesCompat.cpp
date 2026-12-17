@@ -56,6 +56,28 @@ void SetRgbBg(uint32_t rgb) {
     ncplane_set_bg_rgb8(g_plane, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 }
 
+// A classic conhost window (no WT_SESSION and no TCMT_CONPTY handoff) maps the
+// low palette entries to very dark colours; brightness is lost even when RGB
+// is emitted and downgraded. Callers use this to pick a lighter shade there.
+static bool LegacyConsolePalette() {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t length = 0;
+    const errno_t rc = _dupenv_s(&value, &length, "WT_SESSION");
+    const bool noTerminal = (rc != 0 || value == nullptr || *value == '\0');
+    std::free(value);
+    if (!noTerminal) return false;
+    value = nullptr;
+    length = 0;
+    const errno_t rc2 = _dupenv_s(&value, &length, "TCMT_CONPTY");
+    const bool noConpty = (rc2 != 0 || value == nullptr || *value == '\0');
+    std::free(value);
+    return noConpty;
+#else
+    return false;
+#endif
+}
+
 // Legacy conhost interprets the 16 palette indices with its own (dark) palette,
 // so the same index renders as a different colour than on xterm/Windows
 // Terminal. Emit explicit xterm RGB instead and let notcurses downgrade if the
@@ -68,6 +90,10 @@ static bool PalIndexToRgb(int idx, uint32_t* rgb) {
         0x0000ffu, 0xff00ffu, 0x00ffffu, 0xffffffu,
     };
     if (idx < 0 || idx > 255 || rgb == nullptr) return false;
+    if (idx == COLOR_YELLOW && LegacyConsolePalette()) {
+        *rgb = 0xff5f5fu;   // warning yellow is unreadable in conhost; use light red
+        return true;
+    }
     if (idx < 16) {
         *rgb = base16[idx];
         return true;

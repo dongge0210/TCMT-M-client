@@ -4797,6 +4797,18 @@ void TuiApp::Run() {
     consoleMode_ += std::string(" / ") + (pdc_wt ? "Windows Terminal"
                                           : pdc_conemu ? "ConEmu" : "conhost");
 #endif
+#if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
+    // notcurses draws into the console directly, so PDCurses' pdc_wt flag is
+    // not available. WT_SESSION means Windows Terminal; a visible console
+    // window means the classic conhost (including the self-hosted ConPTY).
+    {
+        const char* wtEnv = std::getenv("WT_SESSION");
+        const HWND hwnd = GetConsoleWindow();
+        const bool inTerminal = (wtEnv && *wtEnv) &&
+                                !(hwnd != nullptr && IsWindowVisible(hwnd) != 0);
+        consoleMode_ += std::string(" / ") + (inTerminal ? "Windows Terminal" : "console");
+    }
+#endif
 
     cbreak();
     noecho();
