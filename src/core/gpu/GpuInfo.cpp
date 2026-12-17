@@ -1536,7 +1536,7 @@ void ReadGpuHwmon(const std::string& hwmonRoot, GpuSnapshot& gpu, double& fanRpm
         int64_t tempMilli = 0;
         if (!gpu.temperatureValid && ReadInt64(base + "temp1_input", tempMilli)) {
             const double c = static_cast<double>(tempMilli) / 1000.0;
-            if (c > 0.0 && c <= 150.0) {
+            if (std::isfinite(c)) {
                 gpu.temperatureC = c;
                 gpu.temperatureValid = true;
             }
@@ -1605,8 +1605,7 @@ std::vector<GpuSnapshot> CollectNvidia() {
         }
 
         unsigned int temperature = 0;
-        if (api.temperature && api.temperature(device, 0, &temperature) == 0 &&
-            temperature > 0 && temperature <= 150) {
+        if (api.temperature && api.temperature(device, 0, &temperature) == 0) {
             gpu.temperatureC = static_cast<double>(temperature);
             gpu.temperatureValid = true;
         }

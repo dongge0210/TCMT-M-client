@@ -53,9 +53,7 @@ static double ReadSpdTemp(PawnIOWrapper& pa, const char* funcName,
     uint16_t raw = (uint16_t)(outBuf[0] & 0xFFFF);
     int16_t val = (int16_t)(raw >> 2);
     if (val & 0x0200) val |= 0xFC00;  // sign-extend from bit 9 (was bit 11 pre-shift)
-    double tempC = val * 0.25;
-    if (tempC > 0.0 && tempC < 120.0) return tempC;
-    return -1.0;
+    return val * 0.25;
 }
 
 bool MemoryTempReader::IsAvailable() {

@@ -115,8 +115,9 @@ std::vector<AcpiThermalZone> AcpiThermalZoneReader::ReadAll() {
             VariantClear(&vName);
             obj->Release();
 
-            // ACPI 里 0 是「没实现」；越界的读数直接丢，宁可少一行也不摆个假数
-            if (have && celsius > -20.0 && celsius < 150.0) {
+            // Only a zone that actually returned a reading is shown; 0 can be
+            // a real value, so do not clamp the range.
+            if (have && std::isfinite(celsius)) {
                 cache.push_back({label, celsius});
             }
         }
