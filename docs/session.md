@@ -1,5 +1,10 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-17 — notcurses MSVC 兼容收尾
+
+- fork 追加提交 `63496ef`（core 源码兼容修复：banner 编译器宏/curses_version、`\e` 转 `\x1b`、A_* 常量、日志宏去 `##__VA_ARGS__`、strndup(0)、ppoll 包装、API 宏重定义等）与 `dcfd834`（MSVC CMake 默认只构建 C 核心，compat include 全局前置，无 zlib 时 kitty 图形不压缩）。
+- 验证：伪造 MSVC clang 环境（`_MSC_VER`+`_WIN32`，fake Windows SDK）对 `src/lib/*.c`、`compat.c`、`media/{none,shim}.c` 的 `-fsyntax-only` 全部通过；macOS 重建 notcurses-core(-static) 与 TCMT-M（TUI_NOTCURSES=ON）通过。Windows 实机 MSVC 尚未验证。
+
 ## 2026-12-17 — notcurses MSVC 兼容层完成（核心代码）
 
 - fork notcurses 新增 `src/compat/msvc/`：pthread（Win32 临界区/条件变量/线程/once）、unistd/io 宏映射、term.h/curses.h + tiparm 展开、stdatomic（Interlocked）、libunistring 最小实现（类别/字素/UTF-32→UTF-8）、msvc_time 声明；compat.c 的 MSVC 分支实现 clock_gettime/nanosleep/clock_nanosleep/gettimeofday/term 查询。
