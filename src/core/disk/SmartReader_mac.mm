@@ -16,6 +16,7 @@
 #include "../Utils/Logger.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 
 // WCHAR = char16_t on macOS, wchar_t on Windows — polyfill for both
@@ -184,7 +185,7 @@ static bool ReadNVMeSmart(int diskIndex, PhysicalDiskSmartData &out) {
                 out.smartEnabled = true;
 
                 int tempC = (int)raw.TEMPERATURE - 273;
-                if (tempC > 0 && tempC < 128)
+                if (raw.TEMPERATURE != 0)
                     out.temperature = (double)tempC;
 
                 if (raw.PERCENTAGE_USED <= 100) {
@@ -266,7 +267,7 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
                 out.smartSupported = true;
                 out.smartEnabled = true;
 
-                double tempRead = -1;
+                double tempRead = std::nan("");
                 bool isSSD = false;
                 bool hasRotationAttr = false;
                 int health = 100;
@@ -296,11 +297,11 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
                     if (aid == 0xBE || aid == 0xC2) {
                         for (int bo = 5; bo <= 10; bo++) {
                             int t = bytes[attrOff + bo];
-                            if (t >= 15 && t <= 120) { tempRead = (double)t; break; }
+                            if (t != 0) { tempRead = (double)t; break; }
                         }
-                        if (tempRead < 0) {
+                        if (std::isnan(tempRead)) {
                             int nv = cur;
-                            if (nv >= 15 && nv <= 120) tempRead = (double)nv;
+                            if (nv != 0) tempRead = (double)nv;
                         }
                     }
 
@@ -336,7 +337,7 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
                 }
 
                 out.attributeCount = attrIdx;
-                if (tempRead > 0) out.temperature = tempRead;
+                if (!std::isnan(tempRead)) out.temperature = tempRead;
                 out.healthPercentage = (uint8_t)health;
                 if (!isSSD && !hasRotationAttr) isSSD = true;
                 ok = true;

@@ -343,19 +343,21 @@ static bool probe_smc(void) {
     std::memcpy(&key, "TC0P", 4);
     // Apple Silicon byte order: already big-endian from memcpy
     double testTemp = 0;
+    bool probed = false;
     char val[32] = {0};
     SmcKeyInfoVal_t info{};
     if (smc_read_key_info(g_smc_conn, key, &info) == kIOReturnSuccess && info.dataSize > 0) {
         if (smc_read_key_value(g_smc_conn, key, info.dataSize, val, sizeof(val)) == kIOReturnSuccess) {
             testTemp = smc_decode_temp(val, info.dataSize, "sp78");
+            probed = true;
         }
     }
 
-    if (testTemp > 10 && testTemp < 150) {
+    if (probed && std::isfinite(testTemp)) {
         Logger::Info("TemperatureWrapper: AppleSMC open, TC0P="
                      + std::to_string(testTemp) + "C");
     } else {
-        Logger::Debug("TemperatureWrapper: AppleSMC TC0P probe returned 0 (expected on Apple Silicon)");
+        Logger::Debug("TemperatureWrapper: AppleSMC TC0P probe returned no finite value");
     }
     return true;
 }
