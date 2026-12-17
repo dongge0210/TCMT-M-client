@@ -110,18 +110,36 @@ static bool PalIndexToRgb(int idx, uint32_t* rgb) {
     return true;
 }
 
+// On real terminals the ANSI palette belongs to the user's colour scheme;
+// forcing our fixed xterm RGB values turned yellow into muddy olive and red
+// into maroon. Use palette indices there, and only spell out RGB for the
+// legacy conhost palette (which maps them too dark). Red is the exception:
+// pair 4 is the warning/critical colour and needs to stay readable, so use a
+// light red explicitly everywhere.
+static constexpr uint32_t kLightRed = 0xff5f5fu;
+
 static void SetFgIndex(int idx) {
     uint32_t rgb;
     if (idx < 0) ncplane_set_fg_default(g_plane);
-    else if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
-    else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
+    else if (LegacyConsolePalette()) {
+        if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
+        else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
+    } else if (idx == COLOR_RED) {
+        SetRgbFg(kLightRed);
+    } else {
+        ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
+    }
 }
 
 static void SetBgIndex(int idx) {
     uint32_t rgb;
     if (idx < 0) ncplane_set_bg_default(g_plane);
-    else if (PalIndexToRgb(idx, &rgb)) SetRgbBg(rgb);
-    else ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(idx));
+    else if (LegacyConsolePalette()) {
+        if (PalIndexToRgb(idx, &rgb)) SetRgbBg(rgb);
+        else ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(idx));
+    } else {
+        ncplane_set_bg_palindex(g_plane, static_cast<unsigned>(idx));
+    }
 }
 
 void ApplyAttr(chtype attr) {
@@ -273,6 +291,12 @@ WINDOW* initscr() {
     opts.termtype = nullptr;
     opts.loglevel = NCLOGLEVEL_SILENT;
     opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_FONT_CHANGES;
+    // Keep one spare row at the bottom. Writing the terminal's very last cell
+    // leaves the cursor in the pending-wrap state; on conhost and some macOS
+    // terminals the next output then scrolls the screen by one row, which
+    // pushes the top border (and the focused panel title) out of view while
+    // notcurses still believes that row is intact.
+    opts.margin_b = 1;
     g_nc = notcurses_core_init(&opts, stdout);
     if (!g_nc) return nullptr;
     g_plane = notcurses_stdplane(g_nc);

@@ -642,7 +642,7 @@ int TuiApp::DrawHeader(WINDOW* win, const TuiData& data, int row) {
 // dashboard is already displaying — no extra sampling, no new thresholds:
 // firmware thermal state, sensor temperatures, battery health/charge and
 // volume fill, all judged against the severity table above. A machine where
-// none of those reads exist says 数据不足 instead of claiming "all good".
+// none of those reads exist says not enough data available instead of claiming "all good".
 struct TuiVerdict {
     std::string text;
     int pair = 5;   // 5 = unknown (dim), 2 = ok, 3 = warn, 4 = crit
@@ -2692,7 +2692,9 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " CPU Details ");
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -2907,7 +2909,9 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " GPU Details ");
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -3092,7 +3096,9 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, "%s", Tr("details.ram"));
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     auto emit = [&](const std::string& s) {
@@ -3226,7 +3232,9 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " Disk Details ");
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -3587,7 +3595,9 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " %s ", Tr("power.details_title"));
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -3774,7 +3784,9 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " %s ", Tr("process.details_title"));
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
@@ -4122,7 +4134,9 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
 
     erase();
     DrawOverlayFrame(y0, x0, W, H);
+    wattron(stdscr, A_BOLD);
     mvwprintw(stdscr, y0 + 1, x0 + 3, " Network Details ");
+    wattroff(stdscr, A_BOLD);
 
     int y = y0 + 2;
     const int bottom = y0 + H - 3;
