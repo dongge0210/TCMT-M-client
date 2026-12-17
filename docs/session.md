@@ -1,30 +1,18 @@
 # Session State (start: 2026-08-08)
 
-## 2026-12-17 — notcurses MSVC 兼容收尾
+## 2026-12-17 — notcurses MSVC 兼容
 
-- fork 追加提交 `63496ef`（core 源码兼容修复：banner 编译器宏/curses_version、`\e` 转 `\x1b`、A_* 常量、日志宏去 `##__VA_ARGS__`、strndup(0)、ppoll 包装、API 宏重定义等）、`dcfd834`（MSVC CMake 默认只构建 C 核心，compat include 全局前置，无 zlib 时 kitty 图形不压缩）与 `ecb5e9f`（pkg-config 安装目录、man 页空列表守卫、RUNTIME/ARCHIVE 安装目标、tiparm 截断钳制、条件变量错误码映射）。
-- 验证：伪造 MSVC clang 环境（`_MSC_VER`+`_WIN32`，fake Windows SDK）对 `src/lib/*.c`、`compat.c`、`media/{none,shim}.c` 的 `-fsyntax-only` 全部通过；macOS 重建 notcurses-core(-static) 与 TCMT-M（TUI_NOTCURSES=ON）通过。Windows 实机 MSVC 尚未验证。
-
-## 2026-12-17 — notcurses MSVC 兼容层完成（核心代码）
-
-- fork notcurses 新增 `src/compat/msvc/`：pthread（Win32 临界区/条件变量/线程/once）、unistd/io 宏映射、term.h/curses.h + tiparm 展开、stdatomic（Interlocked）、libunistring 最小实现（类别/字素/UTF-32→UTF-8）、msvc_time 声明；compat.c 的 MSVC 分支实现 clock_gettime/nanosleep/clock_nanosleep/gettimeofday/term 查询。
-- 核心源去 GNU 扩展：4 处 `typeof` 改显式类型、`atomic++` 改 atomic_fetch_add、fade.c 的 `<sys/time.h>` 加 Windows 守卫、`tty_check` 补 #else、windows.c 的 `\E` 改 `\x1b`、strcasecmp/strdup/fileno/open/read/write/close 等宏映射、restrict/ssize_t/fwide 兜底。
-- notcurses CMake 的 MSVC 分支：C17、核心目标 include 前置 `src/compat/msvc`、跳过 libunistring 探测、守卫 POSIX 编译选项和 /usr/local 路径。
-- 本机 macOS 重新配置/构建 notcurses-core 与 TCMT-M（TUI_NOTCURSES=ON）通过；MSVC 实机编译仍待验证。
-
-## 2026-12-17 — notcurses MSVC 兼容（头文件与 TUI 条件分支）
-
-- fork notcurses `include/notcurses/{notcurses,nckeys,direct}.h`：对真正的 MSVC cl.exe（`_MSC_VER && !__clang__`）把 GNU `__attribute__` 定义为空宏、`API` 置空；`ncport.h` 的 Windows 分支由 `__MINGW32__` 改为 `_WIN32`，MSVC 不再误包含 `<netinet/in.h>` / `<sys/endian.h>`（fork 提交 `9c0c8fa`）。
-- `src/tui/TuiApp.cpp:4822` resize 探测拆成三路：PDCurses / Windows(notcurses，仅 getmaxyx，尺寸由 NCKEY_RESIZE 更新) / POSIX ioctl，避免 notcurses 在 MSVC 下编译 POSIX `struct winsize`/`ioctl`。
-- 验证：本机 CMake 构建 `TCMT_TUI_NOTCURSES=ON` 的 Debug 全量通过（仅 notcurses 手工静态库自带的 deployment-target 链接警告）。fork 提交与父仓指针都尚未 push。
-- 尚未做：notcurses C 源码仍是 `__MINGW32__` + pthread 体系（24 个文件按 MinGW 分流），CMake 仍没有 Windows notcurses 构建规则/工程文件。
-
-## 2026-12-17 — 子模块许可与 notcurses fork
-
-- `THIRD_PARTY_NOTICES.md` 补齐 12 个子模块：新增 ncurses（MIT-style）、notcurses（Apache-2.0 + COPYRIGHT 里的 ncart.c MIT 声明），填上 PDCurses 固定 revision，更新 .NET 表里 Avalonia 12.2.2 / Serilog.Sinks.File 8.0.0。
-- `LICENSES/` 不再是空目录：按声明里的链接放入各子模块原始许可文本（Apache-2.0、BSD-2-Clause、BSD-3-Clause、curl + 其 ISC/BSD-4-Clause-UC、SQLite、nlohmann-json、libpsl、ncurses、notcurses、USBMonitor-cpp、PDCurses 公共领域声明）；`libusb_scsi_command` 仓库内无许可文件，仍只做参考且不进产物。
-- `.gitmodules` 的 notcurses 从 `dankamongmen/notcurses` 改为 `dongge0210/notcurses.git`（同一 pinned commit `9641635`），本地子模块远端已 sync。
-- 全部许可文件/子模块哈希已用脚本对照 `git submodule status` 校验通过。
+- 完整记录见 `docs/notcurses-msvc-compat.md`。
+- fork `dongge0210/notcurses` master `5502d52`：MSVC 垫片（pthread/unistd/term/stdatomic/libunistring）、
+  源码去 GNU 扩展、CMake MSVC 核心构建、运行期修复（cbreak 模式、协作式取消 + cleanup 栈、
+  Windows 直接 UTF-8 输入解码、强制 `caps.utf8`、控制台 resize 检测、静态库与导入库同名冲突）。
+- 父仓 `fix/notcurses-msvc-compat` `ef4be80d`：Windows 默认启用 notcurses（CMake + MSBuild）、
+  `Notcurses.vcxproj` 跟随默认工具集并补 Win32 配置、TUI 适配层（`is_termresized`、clear 全量重绘、
+  索引转 RGB、notcurses 下强制 UTF-8）、CI workflow。
+- 真实 cl.exe CI 13 步全绿（严格编译，无任何警告屏蔽）：notcurses 三目标 + `Notcurses.vcxproj` +
+  TCMT 库目录冒烟链接 + TCMT TUI/全量编译。
+- 未闭合：刷新率过慢（需帧耗时数据）、非 debug 下 Windows Terminal/PS 判断（需现象）、
+  TCMT 完整 exe 链接（CI 无 curl/zstd/libpsl 预构建库）。
 
 ## 2026-12-16 — CMake/MSVC 构建一致性收尾
 
