@@ -2,6 +2,7 @@
 
 #include "LogWindow.h"
 #include "core/Utils/LogBuffer.h"
+#include "core/Utils/ThreadName.h"
 
 #include <windowsx.h>
 
@@ -56,6 +57,7 @@ bool LogWindow::Create(LogBuffer* buffer, const std::wstring& title) {
     // window messages are delivered to the thread that created the window.
     std::promise<bool> created;
     thread_ = std::thread([this, title, &created]() {
+        tcmt::SetCurrentThreadName("log-window");
         HINSTANCE hInst = GetModuleHandleW(nullptr);
         WNDCLASSW wc = {};
         wc.style = CS_HREDRAW | CS_VREDRAW;

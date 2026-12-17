@@ -24,27 +24,26 @@ function(tcmt_set_compile_options)
             add_compile_options(/MP)   # Multiprocessor compilation
         endif()
         add_compile_options(
-            /EHsc         # C++ exception handling
+            /EHa         # C++ exception handling, SEH-aware (Async, matches TCMT.vcxproj)
             /Zc:__cplusplus  # Enable the correct __cplusplus macro
             /permissive-  # Standards conformance mode
         )
 
-        # Debug options
-        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-            add_compile_options(
-                /Zi         # Debug information
-                /Od         # Disable optimization
-                /RTC1       # Runtime checks
-            )
-            add_definitions(-D_DEBUG)
-        else()
-            add_compile_options(
-                /O2         # Maximum optimization (speed)
-                /GL         # Whole-program optimization
-                /Gy         # Function-level linking
-            )
-            add_definitions(-DNDEBUG)
-        endif()
+        # Debug / Release flags via generator expressions so multi-config
+        # generators (Visual Studio, Xcode) pick the right set per config;
+        # CMAKE_BUILD_TYPE is empty for those generators.
+        add_compile_options(
+            "$<$<CONFIG:Debug>:/Zi>"
+            "$<$<CONFIG:Debug>:/Od>"
+            "$<$<CONFIG:Debug>:/RTC1>"
+            "$<$<NOT:$<CONFIG:Debug>>:/O2>"
+            "$<$<NOT:$<CONFIG:Debug>>:/GL>"
+            "$<$<NOT:$<CONFIG:Debug>>:/Gy>"
+        )
+        add_compile_definitions(
+            "$<$<CONFIG:Debug>:_DEBUG>"
+            "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>"
+        )
 
     else()
         # GCC/Clang compiler options
@@ -53,21 +52,20 @@ function(tcmt_set_compile_options)
             -fstack-protector-strong
         )
 
-        # Debug options
-        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-            add_compile_options(
-                -g          # Debug information
-                -O0         # Disable optimization
-                -fno-inline # Disable inlining
-            )
-            add_definitions(-D_DEBUG)
-        else()
-            add_compile_options(
-                -O3         # Maximum optimization
-                ${TCMT_LTO_FLAG}  # Link-time optimization (GCC uses =auto for parallel LTRANS)
-            )
-            add_definitions(-DNDEBUG)
-        endif()
+        # Debug / Release flags via generator expressions, same reason as MSVC:
+        # Xcode (and Visual Studio with Ninja Multi-Config) leave CMAKE_BUILD_TYPE
+        # empty, so a plain if() applied the Release flags to Debug as well.
+        add_compile_options(
+            "$<$<CONFIG:Debug>:-g>"
+            "$<$<CONFIG:Debug>:-O0>"
+            "$<$<CONFIG:Debug>:-fno-inline>"
+            "$<$<NOT:$<CONFIG:Debug>>:-O3>"
+            "$<$<NOT:$<CONFIG:Debug>>:${TCMT_LTO_FLAG}>"
+        )
+        add_compile_definitions(
+            "$<$<CONFIG:Debug>:_DEBUG>"
+            "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>"
+        )
 
         # Platform-specific options
         if(TCMT_MACOS)
@@ -102,14 +100,9 @@ function(tcmt_set_compile_options)
     # Print the options that were set
     message(STATUS "  C++ standard: C++${CMAKE_CXX_STANDARD}")
     if(MSVC)
-        message(STATUS "  MSVC options: /MP /EHsc /permissive-")
-        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-            message(STATUS "  Debug options: /Zi /Od /RTC1")
-        else()
-            message(STATUS "  Release options: /O2 /GL /Gy")
-        endif()
+        message(STATUS "  MSVC options: /MP /EHa /permissive- (Debug/Release flags per config)")
     else()
-        message(STATUS "  GCC/Clang options: -fvisibility=hidden -fstack-protector-strong")
+        message(STATUS "  GCC/Clang options: -fvisibility=hidden -fstack-protector-strong (Debug/Release flags per config)")
         if(TCMT_MACOS)
             message(STATUS "  macOS options: -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -stdlib=libc++")
         elseif(TCMT_LINUX)
@@ -140,13 +133,12 @@ function(tcmt_target_set_options target)
             )
         endif()
 
-        # Windows subsystem setting
-        if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-            target_link_options(${target} PRIVATE
-                /SUBSYSTEM:CONSOLE
-                /ENTRY:mainCRTStartup
-            )
-        endif()
+        # Windows subsystem setting: per-config so multi-config generators do
+        # not apply it to Debug as well.
+        target_link_options(${target} PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:/SUBSYSTEM:CONSOLE>"
+            "$<$<NOT:$<CONFIG:Debug>>:/ENTRY:mainCRTStartup>"
+        )
 
     elseif(TCMT_MACOS)
         # macOS target options
@@ -184,14 +176,15 @@ function(tcmt_target_set_options target)
         )
     endif()
 
-    # Link-time optimization
-    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-        if(MSVC)
-            target_link_options(${target} PRIVATE /LTCG)
-        else()
-            target_compile_options(${target} PRIVATE ${TCMT_LTO_FLAG})
-            target_link_options(${target} PRIVATE ${TCMT_LTO_FLAG})
-        endif()
+    # Link-time optimization. Per-config for the same reason as the compile
+    # flags above; with a multi-config generator CMAKE_BUILD_TYPE is empty, so a
+    # configure-time test applied /LTCG and -flto to Debug as well.
+    if(MSVC)
+        target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/LTCG>")
+    else()
+        # The compile-side flag is already added globally by
+        # tcmt_set_compile_options; linking needs it again to run LTO.
+        target_link_options(${target} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:${TCMT_LTO_FLAG}>")
     endif()
 
     message(STATUS "  Target options configured")

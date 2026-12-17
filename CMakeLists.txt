@@ -95,14 +95,17 @@ include(Dependencies)
 # option also switches the bundle to the get-task-allow entitlements, without
 # which macOS refuses to attach.
 option(TCMT_DEBUG_ATTACH "Build with debug info and a debuggable bundle signature" OFF)
+option(TCMT_TUI_NOTCURSES "Build the TUI against notcurses instead of ncurses" OFF)
 if(TCMT_DEBUG_ATTACH)
     string(APPEND CMAKE_CXX_FLAGS_RELEASE " -g")
     string(APPEND CMAKE_C_FLAGS_RELEASE " -g")
 endif()
 
 # Keep frame pointers so Instruments, sample(1) and lldb give usable stacks
-# instead of guessing through omitted frames.
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+# instead of guessing through omitted frames. *_FLAGS_DEBUG is already scoped
+# to the Debug configuration, so append unconditionally (a configure-time
+# CMAKE_BUILD_TYPE test skipped multi-config generators such as Xcode).
+if(NOT MSVC)
     string(APPEND CMAKE_CXX_FLAGS_DEBUG " -fno-omit-frame-pointer")
     string(APPEND CMAKE_C_FLAGS_DEBUG " -fno-omit-frame-pointer")
 endif()

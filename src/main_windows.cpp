@@ -55,6 +55,7 @@ const GUID GUID_DEVINTERFACE_USB_HUB = {
 #include "core/Utils/Logger.h"
 #include "core/Utils/UserIdentity.h"
 #include "core/Utils/TimeUtils.h"
+#include "core/Utils/ThreadName.h"
 #include "core/Utils/WinUtils.h"
 #include "core/Utils/WmiManager.h"
 #include "core/disk/DiskInfo.h"
@@ -218,20 +219,20 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
                                                               : 5;
         int expected = 0;
         g_exitCause.compare_exchange_strong(expected, cause);
-        Logger::Info(std::string("Received shutdown signal: ") +
-                     ExitCauseText(cause) + ", exiting safely...");
-        g_shouldExit = true;
-        SafeConsoleOutput("Exiting program...\n", 14);
-        // The cooperative path can still block in a hardware ioctl or a thread
-        // join. Never leave the console hung after Ctrl+C: if the process is
-        // still alive five seconds from now, end it.
+        // Start the hard-exit timer first: logging and console output can block
+        // (console host gone, log mutex held), and the timer must still fire.
         try {
             std::thread([] {
+                tcmt::SetCurrentThreadName("exit-timer");
                 std::this_thread::sleep_for(std::chrono::seconds(5));
                 TerminateProcess(GetCurrentProcess(), 0);
             }).detach();
         } catch (...) {
         }
+        Logger::Info(std::string("Received shutdown signal: ") +
+                     ExitCauseText(cause) + ", exiting safely...");
+        g_shouldExit = true;
+        SafeConsoleOutput("Exiting program...\n", 14);
         return TRUE;
     }
     }
@@ -1407,6 +1408,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                               std::unique_ptr<tcmt::ipc::IPCServer>& ipcServer,
                               tcmt::TuiApp& tuiApp,
                               HistoryLogger& historyLogger) {
+    tcmt::SetCurrentThreadName("monitor");
     int loopCounter = 1;
     bool isFirstRun = true;
     
@@ -1844,6 +1846,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                     lastPhysScanStart = now; // throttle only when a scan actually starts
                     auto wmi = wmiManager;   // shared_ptr keeps WmiManager alive for the worker
                     std::thread([wmi]() {
+                        tcmt::SetCurrentThreadName("disk-refresh");
                         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                         bool comInit = SUCCEEDED(hr);
                         std::unique_ptr<SystemInfo> tmpStorage;
@@ -1870,6 +1873,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                                 // never blocks the list or the other disks.
                                 for (auto& out : smartReads) {
                                     std::thread([out = std::move(out)]() {
+                                        tcmt::SetCurrentThreadName("smart-read");
                                         bool ok = false;
                                         try {
                                             ok = SmartReader::Read(out->physicalIndex, *out);
@@ -2794,13 +2798,19 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
 static bool TryRelaunchInWindowsTerminal(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--mcp" || arg == "--json" || arg == "--watchdog" || arg == "--in-wt") {
+        if (arg == "--mcp" || arg == "--json" || arg == "--watchdog" || arg == "--in-wt" ||
+            arg == "--in-conpty-child") {
             return false;   // non-interactive modes must not change hosts
         }
     }
     // A debugger owns this process: handing off to wt.exe would exit the
     // debuggee and leave the new copy in another window unattached.
     if (IsDebuggerPresent()) return false;
+#if defined(_DEBUG)
+    // Debug builds run as administrator keep the current console and use the
+    // in-process ConPTY self-host path instead of replacing the terminal.
+    if (WinUtils::IsRunAsAdmin()) return false;
+#endif
     wchar_t probe[8] = {};
     if (GetEnvironmentVariableW(L"WT_SESSION", probe, 8) > 0) return false;   // already there
     if (GetEnvironmentVariableW(L"TCMT_NO_WT", probe, 8) > 0) return false;
@@ -2844,7 +2854,355 @@ static bool TryRelaunchInWindowsTerminal(int argc, char* argv[]) {
     return true;
 }
 
+#if defined(_DEBUG)
+// ---------------------------------------------------------------- ConPTY self-host
+// In a Debug build run as administrator, keep the current console window instead
+// of handing off to Windows Terminal. The console is conhost, which does not
+// put the process inside a pseudo console, so the relay below creates a ConPTY
+// with CreatePseudoConsole and relaunches this executable attached to it as a
+// child. Input and output of the pseudo console are forwarded to the console
+// this process already owns. Release builds are unchanged.
+namespace {
+
+typedef HRESULT(WINAPI* CreatePseudoConsoleFn)(COORD, HANDLE, HANDLE, DWORD, HANDLE*);
+typedef HRESULT(WINAPI* ResizePseudoConsoleFn)(HANDLE, COORD);
+typedef void(WINAPI* ClosePseudoConsoleFn)(HANDLE);
+
+struct ConptyApi {
+    CreatePseudoConsoleFn create = nullptr;
+    ResizePseudoConsoleFn resize = nullptr;
+    ClosePseudoConsoleFn close = nullptr;
+};
+
+bool LoadConptyApi(ConptyApi& api) {
+    HMODULE mod = GetModuleHandleW(L"kernelbase.dll");
+    if (!mod) mod = LoadLibraryW(L"kernelbase.dll");
+    if (!mod) return false;
+    api.create = reinterpret_cast<CreatePseudoConsoleFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "CreatePseudoConsole")));
+    api.resize = reinterpret_cast<ResizePseudoConsoleFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "ResizePseudoConsole")));
+    api.close = reinterpret_cast<ClosePseudoConsoleFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "ClosePseudoConsole")));
+    return api.create && api.resize && api.close;
+}
+
+bool HasArgW(int argc, char* argv[], const char* flag) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], flag) == 0) return true;
+    }
+    return false;
+}
+
+std::string EncodeUtf8(char16_t ch) {
+    std::string out;
+    const unsigned cp = ch;
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return out;
+}
+
+std::string VtArrow(const char* final, DWORD state) {
+    const bool shift = (state & SHIFT_PRESSED) != 0;
+    const bool ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+    const bool alt = (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+    if (!shift && !ctrl && !alt) return std::string("\x1b[") + final;
+    const int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+    return std::string("\x1b[1;") + std::to_string(mod) + final;
+}
+
+std::string VtKeyEvent(const KEY_EVENT_RECORD& k) {
+    const DWORD state = k.dwControlKeyState;
+    const bool ctrl = (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+    switch (k.wVirtualKeyCode) {
+    case VK_UP: return VtArrow("A", state);
+    case VK_DOWN: return VtArrow("B", state);
+    case VK_RIGHT: return VtArrow("C", state);
+    case VK_LEFT: return VtArrow("D", state);
+    case VK_HOME: return VtArrow("H", state);
+    case VK_END: return VtArrow("F", state);
+    case VK_INSERT: return (state & SHIFT_PRESSED) ? "\x1b[2;2~" : "\x1b[2~";
+    case VK_DELETE: return (state & SHIFT_PRESSED) ? "\x1b[3;2~" : "\x1b[3~";
+    case VK_PRIOR: return (state & SHIFT_PRESSED) ? "\x1b[5;2~" : "\x1b[5~";
+    case VK_NEXT: return (state & SHIFT_PRESSED) ? "\x1b[6;2~" : "\x1b[6~";
+    case VK_F1: return (state & SHIFT_PRESSED) ? "\x1b[1;2P" : (ctrl ? "\x1b[1;5P" : "\x1bOP");
+    case VK_F2: return (state & SHIFT_PRESSED) ? "\x1b[1;2Q" : (ctrl ? "\x1b[1;5Q" : "\x1bOQ");
+    case VK_F3: return (state & SHIFT_PRESSED) ? "\x1b[1;2R" : (ctrl ? "\x1b[1;5R" : "\x1bOR");
+    case VK_F4: return (state & SHIFT_PRESSED) ? "\x1b[1;2S" : (ctrl ? "\x1b[1;5S" : "\x1bOS");
+    case VK_F5: return (state & SHIFT_PRESSED) ? "\x1b[15;2~" : "\x1b[15~";
+    case VK_F6: return (state & SHIFT_PRESSED) ? "\x1b[17;2~" : "\x1b[17~";
+    case VK_F7: return (state & SHIFT_PRESSED) ? "\x1b[18;2~" : "\x1b[18~";
+    case VK_F8: return (state & SHIFT_PRESSED) ? "\x1b[19;2~" : "\x1b[19~";
+    case VK_F9: return (state & SHIFT_PRESSED) ? "\x1b[20;2~" : "\x1b[20~";
+    case VK_F10: return (state & SHIFT_PRESSED) ? "\x1b[21;2~" : "\x1b[21~";
+    case VK_F11: return (state & SHIFT_PRESSED) ? "\x1b[23;2~" : "\x1b[23~";
+    case VK_F12: return (state & SHIFT_PRESSED) ? "\x1b[24;2~" : "\x1b[24~";
+    default: break;
+    }
+    wchar_t ch = k.uChar.UnicodeChar;
+    if (ch == 0) return {};
+    if (ch == L'\r') return "\r";
+    if (ch == L'\t') return "\t";
+    if (ch == L'\b' || ch == 0x7F) return std::string(1, '\x7f');
+    if (ch < 0x20) return std::string(1, static_cast<char>(ch));
+    if (ch == 0x7F) return std::string(1, '\x7f');
+    if (ctrl && ch == L' ') return std::string(1, '\0');
+    // Surrogate pair (emoji etc.): let WideCharToMultiByte handle it when possible.
+    if (ch >= 0xD800 && ch <= 0xDBFF) return {};
+    return EncodeUtf8(static_cast<char16_t>(ch));
+}
+
+std::string VtMouseEvent(const MOUSE_EVENT_RECORD& m, int& lastButton) {
+    const short x = static_cast<short>(m.dwMousePosition.X + 1);
+    const short y = static_cast<short>(m.dwMousePosition.Y + 1);
+    int button = lastButton;
+    int flags = 0;
+    if (m.dwEventFlags == MOUSE_WHEELED) {
+        const SHORT delta = static_cast<SHORT>(HIWORD(m.dwButtonState));
+        button = delta > 0 ? 64 : 65;
+        flags = 0;
+    } else if (m.dwEventFlags == MOUSE_HWHEELED) {
+        const SHORT delta = static_cast<SHORT>(HIWORD(m.dwButtonState));
+        button = delta > 0 ? 66 : 67;
+        flags = 0;
+    } else {
+        if (m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) button = 0;
+        else if (m.dwButtonState & RIGHTMOST_BUTTON_PRESSED) button = 2;
+        else if (m.dwButtonState & FROM_LEFT_2ND_BUTTON_PRESSED) button = 1;
+        else if (m.dwButtonState == 0 && m.dwEventFlags == 0) {
+            // Button release: report the last held button.
+            std::string seq = "\x1b[<" + std::to_string(button) + ";" + std::to_string(x) + ";" + std::to_string(y) + "m";
+            return seq;
+        }
+        if (m.dwEventFlags & MOUSE_MOVED) flags |= 32;
+        lastButton = button;
+    }
+    if (m.dwControlKeyState & SHIFT_PRESSED) flags |= 4;
+    if (m.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) flags |= 8;
+    if (m.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) flags |= 16;
+    return "\x1b[<" + std::to_string(button + flags) + ";" + std::to_string(x) + ";" + std::to_string(y) + "M";
+}
+
+COORD ConsoleWindowSize(HANDLE hOut) {
+    CONSOLE_SCREEN_BUFFER_INFO csbi{};
+    if (GetConsoleScreenBufferInfo(hOut, &csbi)) {
+        COORD size;
+        size.X = static_cast<SHORT>(csbi.srWindow.Right - csbi.srWindow.Left + 1);
+        size.Y = static_cast<SHORT>(csbi.srWindow.Bottom - csbi.srWindow.Top + 1);
+        if (size.X > 0 && size.Y > 0) return size;
+    }
+    return COORD{80, 24};
+}
+
+bool WriteAll(HANDLE h, const char* data, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        DWORD chunk = static_cast<DWORD>((std::min)(len - off, static_cast<size_t>(4096)));
+        DWORD written = 0;
+        if (!WriteFile(h, data + off, chunk, &written, nullptr) || written == 0) return false;
+        off += written;
+    }
+    return true;
+}
+
+// Returns true when a child was hosted and its exit code was stored.
+bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
+    if (HasArgW(argc, argv, "--mcp") || HasArgW(argc, argv, "--json") ||
+        HasArgW(argc, argv, "--watchdog") || HasArgW(argc, argv, "--in-wt") ||
+        HasArgW(argc, argv, "--in-conpty-child")) {
+        return false;
+    }
+    if (!WinUtils::IsRunAsAdmin()) return false;
+    // A debugger is attached: stay in this process so breakpoints work.
+    if (IsDebuggerPresent()) return false;
+    wchar_t probe[8] = {};
+    if (GetEnvironmentVariableW(L"WT_SESSION", probe, 8) > 0) return false;   // already in a ConPTY host
+    if (GetEnvironmentVariableW(L"TCMT_NO_CONPTY", probe, 8) > 0) return false;
+
+    ConptyApi api;
+    if (!LoadConptyApi(api)) return false;
+
+    const HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    const HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD inMode = 0, outMode = 0;
+    if (!GetConsoleMode(hIn, &inMode) || !GetConsoleMode(hOut, &outMode)) return false;
+    if (!(outMode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+        // ConPTY emits VT sequences; without VT processing on this console the
+        // screen would fill with escape text. Enable it if the console supports it.
+        DWORD probeMode = outMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT;
+        if (!SetConsoleMode(hOut, probeMode)) return false;
+        SetConsoleMode(hOut, outMode);
+    }
+
+    HANDLE inputRead = nullptr, inputWrite = nullptr;
+    HANDLE outputRead = nullptr, outputWrite = nullptr;
+    if (!CreatePipe(&inputRead, &inputWrite, nullptr, 0)) return false;
+    if (!CreatePipe(&outputRead, &outputWrite, nullptr, 0)) {
+        CloseHandle(inputRead); CloseHandle(inputWrite);
+        return false;
+    }
+
+    const COORD size = ConsoleWindowSize(hOut);
+    HANDLE hPC = nullptr;
+    HRESULT hr = api.create(size, inputRead, outputWrite, 0, &hPC);
+    if (FAILED(hr) || !hPC) {
+        CloseHandle(inputRead); CloseHandle(inputWrite);
+        CloseHandle(outputRead); CloseHandle(outputWrite);
+        return false;
+    }
+
+    wchar_t exe[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exe, MAX_PATH) == 0) {
+        api.close(hPC);
+        CloseHandle(inputRead); CloseHandle(inputWrite);
+        CloseHandle(outputRead); CloseHandle(outputWrite);
+        return false;
+    }
+    std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+    for (int i = 1; i < argc; ++i) cmd += L" \"" + Utf8ToWideText(argv[i]) + L"\"";
+    cmd += L" --in-conpty-child";
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(L'\0');
+
+    STARTUPINFOEXW siex{};
+    siex.StartupInfo.cb = sizeof(siex);
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    PPROC_THREAD_ATTRIBUTE_LIST attr =
+        static_cast<PPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(), 0, attrSize));
+    if (!attr || !InitializeProcThreadAttributeList(attr, 1, 0, &attrSize)) {
+        if (attr) HeapFree(GetProcessHeap(), 0, attr);
+        api.close(hPC);
+        CloseHandle(inputRead); CloseHandle(inputWrite);
+        CloseHandle(outputRead); CloseHandle(outputWrite);
+        return false;
+    }
+#ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+#define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+#endif
+    UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC,
+                              sizeof(hPC), nullptr, nullptr);
+    siex.lpAttributeList = attr;
+
+    // Tell the child it is already inside a ConPTY so it keeps Unicode glyphs
+    // instead of falling back to ASCII for lack of WT_SESSION.
+    wchar_t oldConpty[8] = {};
+    const DWORD oldConptyLen = GetEnvironmentVariableW(L"TCMT_CONPTY", oldConpty, 8);
+    SetEnvironmentVariableW(L"TCMT_CONPTY", L"1");
+
+    PROCESS_INFORMATION pi{};
+    const BOOL created = CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+                                        EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                        &siex.StartupInfo, &pi);
+    if (oldConptyLen > 0) SetEnvironmentVariableW(L"TCMT_CONPTY", oldConpty);
+    else if (oldConptyLen == 0) SetEnvironmentVariableW(L"TCMT_CONPTY", nullptr);
+
+    DeleteProcThreadAttributeList(attr);
+    HeapFree(GetProcessHeap(), 0, attr);
+    // The pseudo console has its copies of the two channel ends now.
+    CloseHandle(inputRead);
+    CloseHandle(outputWrite);
+    if (!created) {
+        api.close(hPC);
+        CloseHandle(inputWrite);
+        CloseHandle(outputRead);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+
+    // Put this console into raw VT output / character input. Ctrl+C is passed
+    // through as a key to the child TUI; the parent must not consume it.
+    const DWORD newIn = (inMode & ~(DWORD)(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+                                           ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE |
+                                           ENABLE_VIRTUAL_TERMINAL_INPUT)) |
+                        ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT;
+    SetConsoleMode(hIn, newIn);
+    SetConsoleMode(hOut, outMode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    // The pseudo console sends UTF-8; WriteConsoleA decodes with this console's
+    // output code page, so switch both code pages to UTF-8 while relaying.
+    const UINT oldOutCp = GetConsoleOutputCP();
+    const UINT oldInCp = GetConsoleCP();
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+
+    std::atomic<bool> stop{false};
+    std::thread outThread([&]() {
+        char buf[4096];
+        DWORD n = 0;
+        while (ReadFile(outputRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
+            DWORD written = 0;
+            if (!WriteConsoleA(hOut, buf, n, &written, nullptr)) {
+                if (!WriteAll(hOut, buf, n)) break;
+            }
+        }
+    });
+
+    std::thread inThread([&]() {
+        int lastButton = 0;
+        INPUT_RECORD rec{};
+        DWORD n = 0;
+        while (!stop.load()) {
+            const DWORD w = WaitForSingleObject(hIn, 50);
+            if (w != WAIT_OBJECT_0) continue;
+            while (PeekConsoleInputW(hIn, &rec, 1, &n) && n > 0) {
+                DWORD got = 0;
+                if (!ReadConsoleInputW(hIn, &rec, 1, &got) || got == 0) break;
+                std::string seq;
+                if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
+                    seq = VtKeyEvent(rec.Event.KeyEvent);
+                } else if (rec.EventType == MOUSE_EVENT) {
+                    seq = VtMouseEvent(rec.Event.MouseEvent, lastButton);
+                }
+                if (!seq.empty()) {
+                    if (!WriteAll(inputWrite, seq.data(), seq.size())) break;
+                }
+            }
+        }
+    });
+
+    COORD lastSize = size;
+    bool exited = false;
+    DWORD childExit = 0;
+    while (!exited) {
+        if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+            exited = true;
+            break;
+        }
+        const COORD now = ConsoleWindowSize(hOut);
+        if (now.X != lastSize.X || now.Y != lastSize.Y) {
+            lastSize = now;
+            api.resize(hPC, now);
+        }
+    }
+    GetExitCodeProcess(pi.hProcess, &childExit);
+    stop = true;
+    api.close(hPC);      // ends the output stream so outThread can finish
+    inThread.join();
+    outThread.join();
+    SetConsoleMode(hIn, inMode);
+    SetConsoleMode(hOut, outMode);
+    SetConsoleOutputCP(oldOutCp);
+    SetConsoleCP(oldInCp);
+    CloseHandle(inputWrite);
+    CloseHandle(outputRead);
+    CloseHandle(pi.hProcess);
+    exitCode = static_cast<int>(childExit);
+    return true;
+}
+
+}  // namespace
+#endif  // _DEBUG
+
 int main(int argc, char* argv[]) {
+    tcmt::SetCurrentThreadName("main");
     // Watchdog child: no logger, no TUI, no shared memory — just wait for the
     // parent and report if it vanishes without a clean exit.
     if (argc >= 3 && std::string(argv[1]) == "--watchdog") {
@@ -2854,6 +3212,12 @@ int main(int argc, char* argv[]) {
         return RunExitWatchdog(ppid, logPath);
     }
 
+#if defined(_DEBUG)
+    {
+        int conptyExit = 0;
+        if (TrySelfHostConpty(argc, argv, conptyExit)) return conptyExit;
+    }
+#endif
     if (TryRelaunchInWindowsTerminal(argc, argv)) return 0;
 
     _set_se_translator(SEHTranslator);
@@ -2940,7 +3304,6 @@ int main(int argc, char* argv[]) {
             g_exitCause.compare_exchange_strong(expected, 6);
             tuiApp.RequestQuit();
         });
-        tuiApp.Start();
 
         // Server push settings (TUI settings page, press S).
         {
@@ -3050,6 +3413,9 @@ int main(int argc, char* argv[]) {
             cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
             cfg.Save();
         });
+        // Start only after every setter has run: the TUI thread reads these
+        // fields, and starting it earlier raced the configuration below.
+        tuiApp.Start();
         Logger::Info("TUI started");
 
         //Same as Mac log window: optional, requires TCMT_LOG_WINDOW=1 to open

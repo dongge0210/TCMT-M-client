@@ -3,7 +3,11 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#ifdef TCMT_TUI_NOTCURSES
+#include "NotcursesCompat.h"
+#else
 #include <curses.h>
+#endif
 #ifdef __PDCURSES__
 // PDCurses internals: the ANSI-path switch, see the note in TuiApp::Run().
 extern "C" bool pdc_ansi;
@@ -224,7 +228,21 @@ TuiApp::~TuiApp() {
 void TuiApp::Start() {
     if (running_.load()) return;
     running_ = true;
-    thread_ = std::thread(&TuiApp::Run, this);
+    thread_ = std::thread([this]() {
+        // A terminal or rendering error must not take the whole process down
+        // with std::terminate: log it, restore the terminal, end the TUI thread.
+        try {
+            Run();
+        } catch (const std::exception& e) {
+            running_ = false;
+            SafeEndwin();
+            Logger::Error(std::string("TUI: aborted after exception: ") + e.what());
+        } catch (...) {
+            running_ = false;
+            SafeEndwin();
+            Logger::Error("TUI: aborted after an unknown exception");
+        }
+    });
 }
 
 void TuiApp::Stop() {
@@ -4648,7 +4666,11 @@ void TuiApp::Run() {
     const char* noColorEnv = std::getenv("NO_COLOR");
     noColor_ = (noColorEnv != nullptr) && (*noColorEnv != '\0');
     const char* asciiEnv = std::getenv("TCMT_ASCII");
-    const char* curLocale = std::setlocale(LC_ALL, nullptr);
+    // Copy immediately: setlocale() returns a pointer into the CRT's internal
+    // buffer, which a later setlocale() call (initscr, another thread) rewrites.
+    const char* curLocaleRaw = std::setlocale(LC_ALL, nullptr);
+    const std::string curLocaleCopy(curLocaleRaw ? curLocaleRaw : "");
+    const char* curLocale = curLocaleCopy.empty() ? nullptr : curLocaleCopy.c_str();
     // UCRT may report the locale as "...65001" instead of "...UTF-8", so the
     // code page number counts as well.
 #ifdef _WIN32
@@ -4686,7 +4708,8 @@ void TuiApp::Run() {
     // glyphs, so every such cell becomes a hollow box. Windows Terminal ships
     // with fonts that carry them, so only fall back to ASCII outside it.
     const char* wtSession = std::getenv("WT_SESSION");
-    if (!wtSession || !*wtSession) {
+    const char* conptyEnv = std::getenv("TCMT_CONPTY");
+    if ((!wtSession || !*wtSession) && (!conptyEnv || !*conptyEnv)) {
         asciiMode_ = true;
         sparkChars_ = " .:-=+*#";
         degSuffixTemp_ = "C";
@@ -4722,7 +4745,11 @@ void TuiApp::Run() {
         Logger::Info("TUI: running under a debugger; the screen repaints after each continue");
     }
 
-    initscr();
+    if (!initscr()) {
+        Logger::Error("TUI: initscr() failed; no usable terminal");
+        running_ = false;
+        return;
+    }
     cursesActive_ = true;
 #ifdef __PDCURSES__
     // conhost picks the CHAR_INFO path (pdc_ansi == false) and converts every

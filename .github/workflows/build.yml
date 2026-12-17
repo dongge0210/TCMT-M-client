@@ -115,7 +115,7 @@ jobs:
 
     - name: Build main project
       run: |
-        msbuild ${{ env.SOLUTION_FILE_PATH }} /p:Configuration=${{ env.BUILD_CONFIGURATION }} /p:Platform=${{ env.BUILD_PLATFORM }} /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /p:LangVersion=preview /m
+        msbuild ${{ env.SOLUTION_FILE_PATH }} /p:Configuration=${{ env.BUILD_CONFIGURATION }} /p:Platform=${{ env.BUILD_PLATFORM }} /p:PlatformToolset=v145 /p:WindowsTargetPlatformVersion=10.0 /p:LangVersion=preview /m
 
     - name: Save MSBuild intermediates cache
       if: always() && steps.cache-msbuild-obj.outputs.cache-hit != 'true'

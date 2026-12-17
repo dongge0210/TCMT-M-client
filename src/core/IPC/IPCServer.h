@@ -95,6 +95,9 @@ private:
     mutable std::mutex clientsMutex_;
     struct PipeClientInfo { void* hPipe = nullptr; ClientType type = ClientType::Unknown; };
     std::vector<PipeClientInfo> clients_;
+    // Pipe instance currently blocked in ConnectNamedPipe; Stop() closes it so
+    // the server thread can leave the call and join.
+    std::atomic<void*> listenPipe_{nullptr};
 #else
     // macOS/Linux: Unix Domain Socket + POSIX shm
     int listenFd_ = -1;
