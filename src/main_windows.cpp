@@ -382,6 +382,13 @@ static int RunExitWatchdog(DWORD ppid, const std::wstring& logPath) {
 }
 
 static void StartExitWatchdog(const std::wstring& logPath) {
+    // The debugger owns the process lifetime: stopping a debugging session
+    // terminates the process (usually with 0xFFFFFFFF) and any child process,
+    // so a watchdog here would fire on every normal Stop Debugging.
+    if (IsDebuggerPresent()) {
+        Logger::Info("Exit watchdog disabled while a debugger is attached");
+        return;
+    }
     const DWORD pid = GetCurrentProcessId();
     g_watchdogEvent = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
     if (!g_watchdogEvent) return;
