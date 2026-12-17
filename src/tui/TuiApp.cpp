@@ -4818,8 +4818,8 @@ void TuiApp::Run() {
         if (!g_hoverEnabled) ClearHover();
         int rows = termRows_, cols = termCols_;
 
-        // Detect terminal resize via PDCurses
 #ifdef __PDCURSES__
+        // Detect terminal resize via PDCurses
         if (is_termresized()) {
             resize_term(0, 0);
             getmaxyx(stdscr, rows, cols);
@@ -4827,6 +4827,11 @@ void TuiApp::Run() {
             termCols_ = cols;
             clear();
         }
+#elif defined(_WIN32)
+        // Notcurses on Windows has no POSIX pty/ioctl: the backend reports
+        // NCKEY_RESIZE and the compatibility layer updates LINES/COLS when the
+        // event is translated, so just read the current dimensions.
+        getmaxyx(stdscr, rows, cols);
 #else
         // Ask the pty directly instead of waiting for SIGWINCH: under a
         // debugger the TUI is not always the foreground process group, so the
