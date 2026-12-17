@@ -317,6 +317,7 @@ static std::wstring DescribeExitCode(DWORD code) {
         case 0xC0000005UL: return L"access violation (0xC0000005)";
         case 0xC0000409UL: return L"stack buffer overrun / fast fail (0xC0000409)";
         case 0xC0000374UL: return L"heap corruption (0xC0000374)";
+        case 0xFFFFFFFFUL: return L"terminated with exit code -1 (0xFFFFFFFF) by another process or the debugger";
         default:
             swprintf_s(buf, L"exit code 0x%08lX", static_cast<unsigned long>(code));
             return buf;
@@ -3045,7 +3046,9 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
     HANDLE inputRead = nullptr, inputWrite = nullptr;
     HANDLE outputRead = nullptr, outputWrite = nullptr;
     if (!CreatePipe(&inputRead, &inputWrite, nullptr, 0)) return false;
-    if (!CreatePipe(&outputRead, &outputWrite, nullptr, 0)) {
+    // A 64 KiB buffer lets a full notcurses frame arrive in one or two reads
+    // instead of many 4 KiB ones, which the relay below can coalesce.
+    if (!CreatePipe(&outputRead, &outputWrite, nullptr, 64 * 1024)) {
         CloseHandle(inputRead); CloseHandle(inputWrite);
         return false;
     }
@@ -3135,13 +3138,46 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
 
     std::atomic<bool> stop{false};
     std::thread outThread([&]() {
-        char buf[4096];
-        DWORD n = 0;
-        while (ReadFile(outputRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
-            DWORD written = 0;
-            if (!WriteConsoleA(hOut, buf, n, &written, nullptr)) {
-                if (!WriteAll(hOut, buf, n)) break;
+        std::vector<char> buf(64 * 1024);
+        std::string pending;
+        for (;;) {
+            DWORD n = 0;
+            if (!ReadFile(outputRead, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) || n == 0) {
+                break;
             }
+            pending.append(buf.data(), n);
+            // ConPTY hands a repaint over in several pipe-sized pieces. Drain
+            // whatever is already queued and hand the outer console a single
+            // WriteConsoleA per burst: classic conhost paints each call as it
+            // arrives, which showed up as a top-to-bottom sweep when opening a
+            // detail page.
+            for (;;) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(outputRead, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) {
+                    break;
+                }
+                const DWORD want = (std::min)(avail, static_cast<DWORD>(buf.size()));
+                DWORD got = 0;
+                if (!ReadFile(outputRead, buf.data(), want, &got, nullptr) || got == 0) break;
+                pending.append(buf.data(), got);
+                if (pending.size() >= (1u << 20)) break;
+            }
+            size_t off = 0;
+            while (off < pending.size()) {
+                const DWORD want = static_cast<DWORD>(
+                    (std::min)(pending.size() - off, static_cast<size_t>(1u << 20)));
+                DWORD written = 0;
+                if (!WriteConsoleA(hOut, pending.data() + off, want, &written, nullptr) ||
+                    written == 0) {
+                    if (!WriteAll(hOut, pending.data() + off, want)) {
+                        pending.clear();
+                        return;
+                    }
+                    written = want;
+                }
+                off += written;
+            }
+            pending.clear();
         }
     });
 
@@ -3150,7 +3186,7 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
         INPUT_RECORD rec{};
         DWORD n = 0;
         while (!stop.load()) {
-            const DWORD w = WaitForSingleObject(hIn, 50);
+            const DWORD w = WaitForSingleObject(hIn, 20);
             if (w != WAIT_OBJECT_0) continue;
             while (PeekConsoleInputW(hIn, &rec, 1, &n) && n > 0) {
                 DWORD got = 0;
@@ -3172,7 +3208,7 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
     bool exited = false;
     DWORD childExit = 0;
     while (!exited) {
-        if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+        if (WaitForSingleObject(pi.hProcess, 16) == WAIT_OBJECT_0) {
             exited = true;
             break;
         }
@@ -3275,6 +3311,11 @@ int main(int argc, char* argv[]) {
         bool mcpMode = (argc > 1 && std::string(argv[1]) == "--mcp");
         if (mcpMode) return RunMcpMode();
 
+        // Start the watchdog before the remaining initialization so a failed
+        // startup (for example an unclean return from InitCom) is still
+        // reported instead of disappearing silently.
+        StartExitWatchdog(Utf8ToWideText(WinUtils::GetExecutableDirectory() +
+                                         "\\system_monitor.log"));
         if (!InitCom()) return -1;
 
         std::unique_ptr<tcmt::ipc::IPCServer> ipcServer;
@@ -3463,12 +3504,11 @@ int main(int argc, char* argv[]) {
         HistoryLogger historyLogger;
         InitHistoryLogger(historyLogger);
 
-        StartExitWatchdog(Utf8ToWideText(WinUtils::GetExecutableDirectory() +
-                                         "\\system_monitor.log"));
         RunMonitoringLoop(wmiManager, ipcServer, tuiApp, historyLogger);
         // Ctrl+C is read as a key by PDCurses instead of raising CTRL_C_EVENT;
-        // record it as the exit cause so the shutdown line and the notice say
-        // so rather than "normal exit".
+        // record it as the exit cause so the shutdown line says so rather than
+        // "normal exit". It is still a clean shutdown, so the watchdog stays
+        // quiet and no dialog is shown.
         if (tuiApp.QuitWasInterrupt()) {
             int expected = 0;
             g_exitCause.compare_exchange_strong(expected, 1);
@@ -3485,17 +3525,6 @@ int main(int argc, char* argv[]) {
             Logger::Info("TUI stopped");
             std::fprintf(stderr, "\nTCMT-M exiting: %s\n", ExitCauseText(g_exitCause.load()));
             std::fflush(stderr);
-            // Interrupts are deliberate, not crashes, but the log window is
-            // already gone by now; leave a notice behind.
-            const int cause = g_exitCause.load();
-            if (cause == 1 || cause == 2 || cause == 3) {
-                const wchar_t* text =
-                    cause == 1 ? L"TCMT-M exited: interrupted by Ctrl+C."
-                  : cause == 2 ? L"TCMT-M exited: interrupted by Ctrl+Break."
-                               : L"TCMT-M exited: the console window was closed.";
-                MessageBoxW(nullptr, text, L"TCMT-M",
-                            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-            }
         }
         catch (const std::exception& e) {
             Logger::Error("Error stopping TUI: " + std::string(e.what()));
