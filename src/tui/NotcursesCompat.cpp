@@ -3,8 +3,12 @@
 
 #include <notcurses/notcurses.h>
 
+#include "core/Utils/Logger.h"
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -359,17 +363,104 @@ int clear() {
     return OK;
 }
 
+namespace {
+
+// Optional frame timing instrumentation for diagnosing slow refreshes on
+// Windows/ConPTY. Enable with TCMT_RENDER_STATS=1; every two seconds a summary
+// of our call cost and notcurses' own render/raster/writeout counters is
+// logged. Off by default so the hot path only costs a clock pair.
+struct RenderStats {
+    bool enabled = false;
+    bool started = false;
+    std::chrono::steady_clock::time_point windowStart{};
+    uint64_t calls = 0;
+    uint64_t forcedCalls = 0;
+    double totalMs = 0.0;
+    double maxMs = 0.0;
+    ncstats previous{};
+    bool havePrevious = false;
+};
+
+RenderStats g_renderStats;
+
+void StartRenderStats() {
+    if (g_renderStats.started) return;
+    g_renderStats.started = true;
+    const char* env = std::getenv("TCMT_RENDER_STATS");
+    g_renderStats.enabled = env != nullptr && *env != '\0' && std::strcmp(env, "0") != 0;
+    g_renderStats.windowStart = std::chrono::steady_clock::now();
+    if (g_renderStats.enabled) {
+        Logger::Info("notcurses: render timing enabled (TCMT_RENDER_STATS)");
+    }
+}
+
+void RecordRender(double elapsedMs, bool forced, bool ok) {
+    if (!g_renderStats.enabled || !g_nc) return;
+    g_renderStats.calls += 1;
+    if (forced) g_renderStats.forcedCalls += 1;
+    g_renderStats.totalMs += elapsedMs;
+    if (elapsedMs > g_renderStats.maxMs) g_renderStats.maxMs = elapsedMs;
+    if (!ok) return;
+
+    const auto now = std::chrono::steady_clock::now();
+    const double windowSeconds = std::chrono::duration<double>(now - g_renderStats.windowStart).count();
+    if (windowSeconds < 2.0) return;
+
+    ncstats current{};
+    notcurses_stats(g_nc, &current);
+    const uint64_t renders = g_renderStats.havePrevious ? current.renders - g_renderStats.previous.renders : current.renders;
+    const uint64_t writeouts = g_renderStats.havePrevious ? current.writeouts - g_renderStats.previous.writeouts : current.writeouts;
+    const uint64_t renderNs = g_renderStats.havePrevious ? current.render_ns - g_renderStats.previous.render_ns : current.render_ns;
+    const uint64_t rasterNs = g_renderStats.havePrevious ? current.raster_ns - g_renderStats.previous.raster_ns : current.raster_ns;
+    const uint64_t writeoutNs = g_renderStats.havePrevious ? current.writeout_ns - g_renderStats.previous.writeout_ns : current.writeout_ns;
+    const uint64_t bytes = g_renderStats.havePrevious ? current.raster_bytes - g_renderStats.previous.raster_bytes : current.raster_bytes;
+
+    const double avgCall = g_renderStats.calls > 0 ? g_renderStats.totalMs / static_cast<double>(g_renderStats.calls) : 0.0;
+    const double avgRender = renders > 0 ? static_cast<double>(renderNs) / static_cast<double>(renders) / 1e6 : 0.0;
+    const double avgRaster = renders > 0 ? static_cast<double>(rasterNs) / static_cast<double>(renders) / 1e6 : 0.0;
+    const double avgWriteout = writeouts > 0 ? static_cast<double>(writeoutNs) / static_cast<double>(writeouts) / 1e6 : 0.0;
+    const double bytesPerRender = renders > 0 ? static_cast<double>(bytes) / static_cast<double>(renders) : 0.0;
+
+    char line[384];
+    std::snprintf(line, sizeof(line),
+                  "notcurses: %.1fs frames=%llu forced=%llu call avg=%.2fms max=%.2fms; "
+                  "renders=%llu render avg=%.2fms raster avg=%.2fms writeout avg=%.2fms "
+                  "bytes=%llu (%.0f B/frame)",
+                  windowSeconds,
+                  static_cast<unsigned long long>(g_renderStats.calls),
+                  static_cast<unsigned long long>(g_renderStats.forcedCalls),
+                  avgCall, g_renderStats.maxMs,
+                  static_cast<unsigned long long>(renders), avgRender, avgRaster, avgWriteout,
+                  static_cast<unsigned long long>(bytes), bytesPerRender);
+    Logger::Info(line);
+
+    g_renderStats.windowStart = now;
+    g_renderStats.calls = 0;
+    g_renderStats.forcedCalls = 0;
+    g_renderStats.totalMs = 0.0;
+    g_renderStats.maxMs = 0.0;
+    g_renderStats.previous = current;
+    g_renderStats.havePrevious = true;
+}
+
+}  // namespace
+
 int refresh() {
     if (!g_nc || !g_plane) return ERR;
     unsigned y = 0, x = 0;
     ncplane_dim_yx(g_plane, &y, &x);
     LINES = static_cast<int>(y);
     COLS = static_cast<int>(x);
-    if (g_force_refresh) {
-        g_force_refresh = false;
-        return notcurses_refresh(g_nc, &y, &x) == 0 ? OK : ERR;
-    }
-    return notcurses_render(g_nc) == 0 ? OK : ERR;
+    StartRenderStats();
+    const bool forced = g_force_refresh;
+    if (forced) g_force_refresh = false;
+    const auto started = std::chrono::steady_clock::now();
+    const int rc = forced ? (notcurses_refresh(g_nc, &y, &x) == 0 ? OK : ERR)
+                          : (notcurses_render(g_nc) == 0 ? OK : ERR);
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - started).count();
+    RecordRender(elapsedMs, forced, rc == OK);
+    return rc;
 }
 int wrefresh(WINDOW*) { return refresh(); }
 

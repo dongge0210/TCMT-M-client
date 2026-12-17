@@ -6,13 +6,13 @@
 - fork `dongge0210/notcurses` master `5502d52`：MSVC 垫片（pthread/unistd/term/stdatomic/libunistring）、
   源码去 GNU 扩展、CMake MSVC 核心构建、运行期修复（cbreak 模式、协作式取消 + cleanup 栈、
   Windows 直接 UTF-8 输入解码、强制 `caps.utf8`、控制台 resize 检测、静态库与导入库同名冲突）。
-- 父仓 `fix/notcurses-msvc-compat` `ef4be80d`：Windows 默认启用 notcurses（CMake + MSBuild）、
+- 父仓 `fix/notcurses-msvc-compat` `c16ecddf`：Windows 默认启用 notcurses（CMake + MSBuild）、
   `Notcurses.vcxproj` 跟随默认工具集并补 Win32 配置、TUI 适配层（`is_termresized`、clear 全量重绘、
-  索引转 RGB、notcurses 下强制 UTF-8）、CI workflow。
-- 真实 cl.exe CI 13 步全绿（严格编译，无任何警告屏蔽）：notcurses 三目标 + `Notcurses.vcxproj` +
-  TCMT 库目录冒烟链接 + TCMT TUI/全量编译。
-- 未闭合：刷新率过慢（需帧耗时数据）、非 debug 下 Windows Terminal/PS 判断（需现象）、
-  TCMT 完整 exe 链接（CI 无 curl/zstd/libpsl 预构建库）。
+  索引转 RGB、notcurses 下强制 UTF-8）、CI workflow；子模块已对齐 `5502d52`。
+- 真实 cl.exe CI 全绿（严格编译，无任何警告屏蔽）：`49999614923`（`c16ecddf`）13 步覆盖
+  notcurses 三目标 + `Notcurses.vcxproj` + TCMT 库目录冒烟链接 + TCMT TUI/全量编译。
+- 未闭合：刷新率过慢（`TCMT_RENDER_STATS=1` 计时日志已加，待实机数据）、非 debug 下
+  Windows Terminal/PS 判断（需现象）、TCMT 完整 exe 链接（CI 已加 full link 步骤，待本次 run 结果）。
 
 ## 2026-12-16 — CMake/MSVC 构建一致性收尾
 

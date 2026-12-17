@@ -35,3 +35,6 @@ jobs:
       - name: Compile all of TCMT against notcurses (no link)
         shell: cmd
         run: msbuild TCMT.vcxproj /t:ClCompile /p:Configuration=Release /p:Platform=x64 /p:TCMT_TUI_NOTCURSES=1 /m
+      - name: Build TCMT.exe against notcurses (full link)
+        shell: cmd
+        run: msbuild TCMT.vcxproj /p:Configuration=Release /p:Platform=x64 /p:TCMT_TUI_NOTCURSES=1 /p:SolutionDir=%CD%\ /m

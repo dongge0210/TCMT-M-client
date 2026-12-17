@@ -7,7 +7,7 @@
 | 仓库 | 分支 | 最新提交 |
 |---|---|---|
 | `dongge0210/notcurses` | master | `5502d52` |
-| `TCMT-M-client` | `fix/notcurses-msvc-compat` | `ef4be80d` |
+| `TCMT-M-client` | `fix/notcurses-msvc-compat` | `c16ecddf` |
 
 ## notcurses fork 侧
 
@@ -63,6 +63,7 @@
 
 - run `49995553575`（父仓 `5b47fe73` / fork `5502d52`）13 步全绿
 - run 覆盖 `1e8b3d51`（TUI 适配层修复）同样 13 步全绿
+- run `49998966966`（`ef4be80d`）与 run `49999614923`（`c16ecddf`）同样 13 步全绿
 
 覆盖范围：notcurses `notcurses-core-static` / `notcurses-core`(DLL) / media wrapper、
 `Notcurses.vcxproj`(MSBuild)、「Link against notcurses-core.lib the way TCMT does」、
@@ -71,10 +72,13 @@
 ## 未闭合
 
 1. **刷新率过慢** — 需要帧耗时数据定位（TCMT 主循环 `refresh()` + 30ms sleep，每次 `notcurses_render` 全屏 diff）。
+   `NotcursesCompat.cpp` 已加 `TCMT_RENDER_STATS=1` 计时开关：每 2 秒往日志写一行
+   `notcurses: ... frames=... call avg=...ms ... renders=... render avg=...ms raster avg=...ms writeout avg=...ms bytes=...`，
+   Windows 上带该环境变量启动一次即可把结果贴回来定位。
 2. **非 debug 下 Windows Terminal / PS 判断** — `main_windows.cpp` 的 relaunch（读 `WT_SESSION`）与
    ConPTY 自托管路径（管理员时）需具体现象才能定位。
-3. **TCMT 完整 exe 链接** — CI 无 curl / zstd / libpsl 预构建库，只能实机验证。
-4. `ef4be80d`（强制 UTF-8）的 CI 尚未跑完。
+3. **TCMT 完整 exe 链接** — `notcurses-msvc.yml` 在编译步骤后新增 `Build TCMT.exe against notcurses (full link)`，
+   由 `TCMT.vcxproj` 的 PreBuildEvent 从子模块现编 zstd / libpsl / curl 后完整链接；结果以该 run 为准。
 
 ## 关键教训
 
