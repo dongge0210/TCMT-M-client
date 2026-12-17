@@ -4090,22 +4090,29 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
             }
         }
     }
-    // A radio that is off or unassociated carries no traffic; its column
-    // would only ever be two flat charts, so leave it out.
+    // A radio that is off or unassociated carries no traffic; its chart is
+    // drawn inside the WiFi section instead of the generic Traffic section.
     const bool wifiOffline = data.hasWiFi && (!data.wifiPowerOn || !data.wifiConnected);
     auto hasTrafficColumn = [&](size_t i) {
+        if (static_cast<int>(i) == wifiAdapter) return false;
         const auto& a = data.adapters[i];
         if (a.ip.empty() && a.speed == 0) return false;
-        return !(static_cast<int>(i) == wifiAdapter && wifiOffline);
+        return true;
     };
 
-    int trafficCols = 0;
-    if (data.adapterHistory.size() == data.adapters.size()) {
+    const bool havePerAdapterHistory = data.adapterHistory.size() == data.adapters.size();
+    std::vector<int> wiredCols;
+    if (havePerAdapterHistory) {
         for (size_t i = 0; i < data.adapters.size(); ++i) {
-            if (hasTrafficColumn(i) && ++trafficCols >= 3) break;
+            if (hasTrafficColumn(i)) {
+                wiredCols.push_back(static_cast<int>(i));
+                if (wiredCols.size() >= 3) break;
+            }
         }
     }
-    if (trafficCols < 2) trafficCols = 0;
+    const bool wifiHasChart = havePerAdapterHistory && wifiAdapter >= 0 &&
+                              !wifiOffline &&
+                              data.adapterHistory[static_cast<size_t>(wifiAdapter)].len >= 2;
     // Edge to edge: the per-interface charts divide W - 6 between them, so a
     // wider terminal widens every chart instead of leaving a margin.
     const int W = cols;
@@ -4140,72 +4147,72 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     if (data.adapters.empty()) {
         emitDim(Tr("net.none"));
     } else {
-        section(Tr("panel.adapters"));
+        std::vector<int> listedAdapters;
         for (size_t ai = 0; ai < data.adapters.size(); ++ai) {
-            const auto& a = data.adapters[ai];
-            if (y + 1 >= bottom) break;
-            std::string head = a.name;
-            if (!a.type.empty()) head += "  " + a.type;
-            if (a.speed > 0) head += "  " + FormatSpeed(a.speed);
-            if (!a.ip.empty()) head += "  " + a.ip;
-            if (static_cast<int>(ai) == wifiAdapter) head += "  [WiFi]";
-            emit(head);
-            std::string meta;
-            if (!a.mac.empty()) meta += "hw " + a.mac;
-            if (!meta.empty()) meta += "   ";
-            meta += "D " + FormatRate(a.downloadSpeed) + "   U " + FormatRate(a.uploadSpeed);
-            emitDim(meta);
+            if (static_cast<int>(ai) == wifiAdapter) continue;
+            listedAdapters.push_back(static_cast<int>(ai));
         }
-        if (y < bottom) y++;
+        if (!listedAdapters.empty()) {
+            section(Tr("panel.adapters"));
+            for (int ai : listedAdapters) {
+                const auto& a = data.adapters[static_cast<size_t>(ai)];
+                if (y + 1 >= bottom) break;
+                std::string head = a.name;
+                if (!a.type.empty()) head += "  " + a.type;
+                if (a.speed > 0) head += "  " + FormatSpeed(a.speed);
+                if (!a.ip.empty()) head += "  " + a.ip;
+                emit(head);
+                std::string meta;
+                if (!a.mac.empty()) meta += "hw " + a.mac;
+                if (!meta.empty()) meta += "   ";
+                meta += "D " + FormatRate(a.downloadSpeed) + "   U " + FormatRate(a.uploadSpeed);
+                emitDim(meta);
+            }
+            if (y < bottom) y++;
+        }
     }
 
-    if (data.dlHistoryLen >= 2) {
-        section(Tr("panel.traffic"));
-        // Two stacked charts share the height left after reserving room for
-        // the WiFi/Bluetooth sections below; the cap keeps a tall terminal
-        // from turning this into a full-screen graph.
-        const int remaining = bottom - y;
-        // Reserve the fixed lines below: two chart labels, the peak line, a
-        // trailing blank, then the WiFi and Bluetooth sections. What is left
-        // splits evenly between the two charts.
-        const int wifiReserve = data.hasWiFi ? 7 : 0;
-        const int btReserve = data.hasBluetooth ? 5 : 0;
-        // A per-interface layout spends one more line on the adapter name.
-        int chartRows = (remaining - 6 - wifiReserve - btReserve - (trafficCols > 0 ? 2 : 0)) / 2;
+    const int btReserve = data.hasBluetooth ? 5 : 0;
+    const int wifiReserve = data.hasWiFi ? 7 : 0;
+    const bool wiredHasChart = havePerAdapterHistory ? !wiredCols.empty()
+                                                     : (data.dlHistoryLen >= 2);
+    const int chartPairs = (wiredHasChart ? 1 : 0) + (wifiHasChart ? 1 : 0);
+    int chartRows = 2;
+    if (chartPairs > 0) {
+        const int fixed = wifiReserve + btReserve + (wiredHasChart ? 1 : 0) +
+                          (wiredHasChart ? (havePerAdapterHistory ? 2 : 0) : 0) +
+                          6 * chartPairs;
+        const int rowsLeft = (bottom - y) - fixed;
+        chartRows = rowsLeft > 0 ? rowsLeft / (2 * chartPairs) : 0;
         if (chartRows < 2) chartRows = 2;
+    }
 
-        // One D/U pair. cx/colW place it, so the same code draws the single
-        // tall chart and the per-interface columns. Returns the row after the
-        // pair's time axis.
-        auto drawChart = [&](int cx, int cy, int colW, const char* label,
-                             const uint64_t* hist, int pos, int len,
-                             uint64_t now, uint64_t scale, int pair) -> int {
-            return DrawRateChart(cx, cy, colW, chartRows, bottom, label, hist, pos, len,
-                                 now, scale, 1000000ull, pair,
-                                 (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0);
-        };
+    // One D/U pair. cx/colW place it, so the same code draws the wired and
+    // wireless charts. Returns the row after the pair's time axis.
+    auto drawChart = [&](int cx, int cy, int colW, const char* label,
+                         const uint64_t* hist, int pos, int len,
+                         uint64_t now, uint64_t scale, int pair) -> int {
+        return DrawRateChart(cx, cy, colW, chartRows, bottom, label, hist, pos, len,
+                             now, scale, 1000000ull, pair,
+                             (data.sampleIntervalMs > 0 ? data.sampleIntervalMs : 500) / 1000.0);
+    };
+    auto peakOf = [](const uint64_t* hist, int pos, int len) {
+        return PeakOf(hist, pos, len);
+    };
 
-        // Each direction gets its own scale. A shared one made the upload
-        // chart invisible whenever the download side had a single spike.
-        auto peakOf = [](const uint64_t* hist, int pos, int len) {
-            return PeakOf(hist, pos, len);
-        };
-
-        if (trafficCols >= 2) {
-            // One column per connected interface. Each keeps its own history
-            // and scale, so a busy link cannot flatten the plot beside it.
-            std::vector<int> cols;
-            for (size_t i = 0; i < data.adapters.size() && cols.size() < 3; ++i) {
-                if (hasTrafficColumn(i)) cols.push_back(static_cast<int>(i));
-            }
-            const int perCol = (W - 6) / static_cast<int>(cols.size());
+    if (wiredHasChart) {
+        section(Tr("panel.traffic"));
+        if (havePerAdapterHistory) {
+            // One column per wired interface. Each keeps its own history and
+            // scale, so a busy link cannot flatten the plot beside it.
+            const int perCol = (W - 6) / static_cast<int>(wiredCols.size());
             int endY = y;
-            for (size_t j = 0; j < cols.size(); ++j) {
-                const auto& h = data.adapterHistory[static_cast<size_t>(cols[j])];
+            for (size_t j = 0; j < wiredCols.size(); ++j) {
+                const auto& h = data.adapterHistory[static_cast<size_t>(wiredCols[j])];
                 if (h.len < 2) continue;
                 const int cx = x0 + 3 + static_cast<int>(j) * perCol;
                 mvwprintw(stdscr, y, cx, "%s",
-                          utf8_truncate(data.adapters[static_cast<size_t>(cols[j])].name,
+                          utf8_truncate(data.adapters[static_cast<size_t>(wiredCols[j])].name,
                                         perCol - 2).c_str());
                 const int last = (h.pos - 1 + TuiData::NET_HISTORY_MAX) % TuiData::NET_HISTORY_MAX;
                 int cy = drawChart(cx, y + 1, perCol - 1, "D", h.dl, h.pos, h.len,
@@ -4250,6 +4257,20 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
             wifiTitle += "]";
         }
         section(wifiTitle.c_str());
+        if (wifiAdapter >= 0) {
+            const auto& a = data.adapters[static_cast<size_t>(wifiAdapter)];
+            std::string link;
+            if (!a.type.empty()) link += a.type;
+            if (a.speed > 0) {
+                if (!link.empty()) link += "   ";
+                link += FormatSpeed(a.speed);
+            }
+            if (!a.ip.empty()) {
+                if (!link.empty()) link += "   ";
+                link += a.ip;
+            }
+            if (!link.empty()) emit(link);
+        }
         emit(std::string("State: ") +
              (!data.wifiPowerOn ? Tr("wifi.off")
               : data.wifiConnected ? Tr("wifi.connected") : Tr("wifi.disconnected")));
@@ -4296,6 +4317,24 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
         }
         if (!radio.empty()) emit(radio);
         if (!data.wifiChipset.empty()) emit("Chip: " + data.wifiChipset);
+        if (wifiHasChart && y < bottom) {
+            const auto& h = data.adapterHistory[static_cast<size_t>(wifiAdapter)];
+            const int last = (h.pos - 1 + TuiData::NET_HISTORY_MAX) % TuiData::NET_HISTORY_MAX;
+            const uint64_t dlMax = peakOf(h.dl, h.pos, h.len);
+            const uint64_t ulMax = peakOf(h.ul, h.pos, h.len);
+            int cy = drawChart(x0 + 3, y, W - 6, "D", h.dl, h.pos, h.len,
+                               h.dl[last], dlMax, 6);
+            cy = drawChart(x0 + 3, cy, W - 6, "U", h.ul, h.pos, h.len,
+                           h.ul[last], ulMax, 2);
+            y = cy;
+            if (y < bottom) {
+                snprintf(buf, sizeof(buf), "now %s down / %s up   peak D %s   U %s",
+                         FormatRate(h.dl[last]).c_str(),
+                         FormatRate(h.ul[last]).c_str(),
+                         FormatRate(dlMax).c_str(), FormatRate(ulMax).c_str());
+                emitDim(buf);
+            }
+        }
         if (y < bottom) y++;
     }
 
