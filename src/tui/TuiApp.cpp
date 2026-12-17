@@ -110,6 +110,8 @@ extern bool pdc_ansi, pdc_wt, pdc_conemu;
 // Declared rather than including <windows.h>: its min/max macros would
 // collide with the std:: calls in this file.
 extern "C" __declspec(dllimport) unsigned int __stdcall GetConsoleOutputCP(void);
+extern "C" __declspec(dllimport) void* __stdcall GetConsoleWindow(void);
+extern "C" __declspec(dllimport) int __stdcall IsWindowVisible(void* hwnd);
 #endif
 
 namespace tcmt {
@@ -612,37 +614,32 @@ std::string TuiApp::TrimRight(const std::string& s, int maxLen) {
     return utf8_truncate(s, maxLen);
 }
 
-void TuiApp::DrawHeader(WINDOW* win, const TuiData& data) {
-    // Title only. Key hints, the update banner and the stale chip live on
-    // the status row and are laid out together in Run() so they can never
-    // collide on narrow terminals.
+int TuiApp::DrawHeader(WINDOW* win, const TuiData& data, int row) {
+    // Title and live sampling cadence, drawn on the bottom status band so the
+    // top row stays an unbroken border line. Key hints and transient notices
+    // are laid out beside it in Run(). Returns the last column used.
     int rows, cols;
     getmaxyx(win, rows, cols);
     (void)rows;
     wattron(win, COLOR_PAIR(1) | A_BOLD);
-    std::string title = "TCMT Monitor  " + data.timestamp;
-    int x = (cols - static_cast<int>(title.size())) / 2;
-    mvwprintw(win, 0, std::max(0, x), "%s", title.c_str());
+    const std::string title = "TCMT Monitor  " + data.timestamp;
+    mvwprintw(win, row, 1, "%s", title.c_str());
     wattroff(win, COLOR_PAIR(1) | A_BOLD);
+    int end = 1 + utf8_display_width(title);
 
-    // Live sampling cadence, left-aligned on the title row — always visible
-    // on the dashboard, adjustable on the settings page (S). Rendered only
-    // when the platform reports one, and skipped when the centred title leaves
-    // no room; formatted into a stack buffer so the skipped path allocates
-    // nothing.
-    if (data.sampleIntervalMs <= 0) return;
+    // Sampling cadence is rendered only when the platform reports one and
+    // there is still room for it on the band.
+    if (data.sampleIntervalMs <= 0) return end;
     char sample[64];
     const int n = std::snprintf(sample, sizeof(sample), "%s: %dms",
                                 Tr("hint.sample"), data.sampleIntervalMs);
-    if (n <= 0 || n >= static_cast<int>(sizeof(sample))) return;
-    // The text occupies display columns [1, w] and the title starts at x;
-    // require at least one blank column between them. Measured in display
-    // columns, not bytes — the zh label (采集) is wider than it is long.
+    if (n <= 0 || n >= static_cast<int>(sizeof(sample))) return end;
     const int w = utf8_display_width(sample);
-    if (x <= w + 1) return;
+    if (end + 2 + w > cols - 2) return end;
     wattron(win, COLOR_PAIR(5));
-    mvwprintw(win, 0, 1, "%s", sample);
+    mvwprintw(win, row, end + 2, "%s", sample);
     wattroff(win, COLOR_PAIR(5));
+    return end + 2 + w;
 }
 
 // Whole-machine verdict shown on the status row. It answers "is anything
@@ -4714,10 +4711,31 @@ void TuiApp::Run() {
 #ifdef __PDCURSES__
     // Legacy conhost with a raster font has no shade, block, arrow or degree
     // glyphs, so every such cell becomes a hollow box. Windows Terminal ships
-    // with fonts that carry them, so only fall back to ASCII outside it.
+    // with fonts that carry them, so only fall back to ASCII outside it. A
+    // self-hosted ConPTY still renders onto the outer conhost, so the same
+    // WT_SESSION test applies there.
     const char* wtSession = std::getenv("WT_SESSION");
-    const char* conptyEnv = std::getenv("TCMT_CONPTY");
-    if ((!wtSession || !*wtSession) && (!conptyEnv || !*conptyEnv)) {
+    if (!wtSession || !*wtSession) {
+        asciiMode_ = true;
+        sparkChars_ = " .:-=+*#";
+        degSuffixTemp_ = "C";
+        degSuffixAngle_ = "deg";
+        upArrow_ = "^";
+        downArrow_ = "v";
+        segShade_ = "-";
+        barFill_ = "=";
+        barTrack_ = "-";
+    }
+#endif
+#if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
+    // The legacy console host draws the shade glyph (U+2591) as a dotted
+    // matrix, and ClearType turns a whole bar of them into coloured moire.
+    // Windows Terminal sets WT_SESSION; anything else (conhost, including the
+    // VS debug console and our self-hosted ConPTY) gets crisp ASCII bars.
+    const char* wtSession = std::getenv("WT_SESSION");
+    void* consoleWindow = GetConsoleWindow();
+    const bool visibleConhost = consoleWindow != nullptr && IsWindowVisible(consoleWindow) != 0;
+    if (!wtSession || !*wtSession || visibleConhost) {
         asciiMode_ = true;
         sparkChars_ = " .:-=+*#";
         degSuffixTemp_ = "C";
@@ -5332,85 +5350,15 @@ void TuiApp::Run() {
         // Vertical divider — confined to the panel content area; the rows
         // below (status bands and bottom border) are reserved.
         // Keep the divider above the expanded status footer.
-        int maxContentRow = rows - 7;
-        for (int r = 2; r <= maxContentRow; r++) {
+        int maxContentRow = rows - 8;
+        for (int r = 1; r <= maxContentRow; r++) {
             mvwaddch(stdscr, r, divCol, ACS_VLINE);
         }
 
-        // === Header ===
-        DrawHeader(stdscr, data);
-
-        // Status row: three occupants share row 0/1 without ever colliding —
-        // key hints sit right-aligned on the title row and fall back to the
-        // right end of row 1 on narrow terminals; the stale chip anchors the
-        // row-1 left edge; the update banner centers in whatever row-1 space
-        // is left between them. Hints are built from caps_ + handlers so no
-        // dead keys are advertised.
-        std::string hint = Tr("hint.settings");
-        hint += " "; hint += Tr("hint.panel");
-        if (caps_.inlineLogPage) { hint += " "; hint += Tr("hint.log"); }
-        if (updateRequestHandler_) { hint += " "; hint += Tr("hint.update"); }
-        if (locationRequestHandler_) { hint += " "; hint += Tr("hint.location"); }
-        hint += " "; hint += Tr("hint.help");
-        hint += " "; hint += Tr("hint.quit");
-        // Columns, not bytes: the hint is translated, and a Chinese hint is
-        // three bytes per glyph but two columns (one on PDCurses), so the
-        // byte count pushed the right-aligned block far into the title.
-        const int hintW = utf8_display_width(hint);
-
-        std::string title = "TCMT Monitor  " + data.timestamp;
-        const int titleEnd = (cols - static_cast<int>(title.size())) / 2
-                           + static_cast<int>(title.size());
-        const bool hintRow1 = (cols - hintW - 1) < titleEnd + 2;
-        wattron(stdscr, COLOR_PAIR(5));
-        mvwprintw(stdscr, hintRow1 ? 1 : 0, cols - hintW - 1, "%s", hint.c_str());
-        wattroff(stdscr, COLOR_PAIR(5));
-
-        // Row-1 left reservation: the whole-machine verdict, then the stale
-        // chip when the monitor loop is silent (yellow = warning class).
-        // The verdict goes first because it is the one thing on the status
-        // row a user reads without being told to.
-        int row1Left = 1;   // first column still free for the stale chip
-        const int64_t lastUs = lastUpdateUs_.load();
-        const int64_t staleUs = (lastUs == 0) ? 0
-            : std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count() - lastUs;
-        if (staleUs > kStaleAfterUs) {
-            std::string chip = " stale " + std::to_string(staleUs / 1000000) + "s ";
-            wattron(stdscr, COLOR_PAIR(3));
-            mvwprintw(stdscr, 1, row1Left, "%.*s", cols - 3, chip.c_str());
-            wattroff(stdscr, COLOR_PAIR(3));
-            row1Left += static_cast<int>(chip.size());
-        }
-
-        // Update banner — centered in the free row-1 span (clipped on the
-        // right so it never overwrites the row-1 key hints).
-        if (!data.updateStatus.empty()) {
-            const int color = data.updateState == 6 ? 4
-                : (data.updateState == 5 ? 2 : 3);
-            const chtype bannerAttr = color == 4 ? SeverityAttr(color)
-                                                 : (COLOR_PAIR(color) | A_BOLD);
-            wattron(stdscr, bannerAttr);
-            std::string banner = " " + data.updateStatus + " ";
-            const int rightReserve = hintRow1 ? hintW + 1 : 0;
-            const int zoneL = row1Left + 1;
-            const int zoneR = cols - 2 - rightReserve;
-            if (zoneR >= zoneL) {
-                const int zoneW = zoneR - zoneL + 1;
-                // Centred and clipped in columns: the banner carries update
-                // status copy, which is translated (and therefore wide).
-                const int bannerW = utf8_display_width(banner);
-                int bx = zoneL + (zoneW - bannerW) / 2;
-                bx = (std::max)(zoneL, bx);
-                mvwprintw(stdscr, 1, bx, "%s",
-                          utf8_truncate(banner, zoneR - bx + 1).c_str());
-            }
-            wattroff(stdscr, bannerAttr);
-        }
-
         // === Left panels (CPU + GPU + Memory + processes) ===
-        // The bottom band is rows-5..rows-2, with a separator rule on rows-6;
-        // content may reach rows-7 and anything below is wiped.
+        // The bottom band is rows-6..rows-2, with a separator rule on rows-7;
+        // content may reach rows-8 and anything below is wiped. Row 0 is the
+        // border only, so panels start at row 1.
         //
         // Layout rule (compact mode). Below kCompactRows rows the full stack
         // does not fit: on an 80x24 terminal the process list lost every
@@ -5422,10 +5370,10 @@ void TuiApp::Run() {
         //     left, and the pinned region is wiped first so a panel that
         //     overran cannot leave fragments under the list.
         //   - The two blank spacer rows before the list are dropped.
-        int maxY = rows - 6;
+        int maxY = rows - 7;
         const bool compact = (rows < kCompactRows);
         panelHits_.clear();   // rebuilt below: only panels drawn this frame are focusable
-        int ly = 2;
+        int ly = 1;
         const int procTop = (std::max)(ly, maxY - kCompactProcReserve);
         // Last row the panels above the list may start on in compact mode.
         const int stackEnd = compact ? procTop : maxY;
@@ -5548,18 +5496,19 @@ void TuiApp::Run() {
 
         // === Bottom status rows (GUI tier-1) ===
         // The old framed Connections + System bands (6 rows incl. two
-        // separators) collapse into four compact rows, giving the panels
-        // one extra row while keeping every piece of information:
-        //   rows-6  separator rule
+        // separators) collapse into five compact rows, giving the panels
+        // the same usable height after the header moved down:
+        //   rows-7  separator rule
+        //   rows-6  title · sampling cadence · key hints · stale/update notice
         //   rows-5  verdict | uptime | load | procs (plain)
         //   rows-4  [Connections] clients · push (single severity color)
         //   rows-3  [System] OS ······ battery   (battery keeps its color)
         //   rows-2  [Version] app version | Git commit
-        // Content may run down to rows-7; anything below is wiped and
+        // Content may run down to rows-8; anything below is wiped and
         // these rows repaint on top, so panel overrun can never corrupt them.
         int contentEnd = ly > ry ? ly : ry;
-        if (contentEnd >= rows - 6) contentEnd = rows - 7;
-        for (int r = rows - 6; r <= rows - 2; ++r) {
+        if (contentEnd >= rows - 7) contentEnd = rows - 8;
+        for (int r = rows - 7; r <= rows - 2; ++r) {
             mvhline(r, 0, ' ', cols);
             // The wipe also erased the side borders on these rows; put them
             // back so the frame stays closed down to the bottom rule.
@@ -5568,9 +5517,78 @@ void TuiApp::Run() {
         }
         // Rule between the panels and the status band, drawn after the wipe
         // so a panel that overran cannot leave fragments on it.
-        mvhline(rows - 6, 1, ACS_HLINE, cols - 2);
-        mvwaddch(stdscr, rows - 6, 0, ACS_LTEE);
-        mvwaddch(stdscr, rows - 6, cols - 1, ACS_RTEE);
+        mvhline(rows - 7, 1, ACS_HLINE, cols - 2);
+        mvwaddch(stdscr, rows - 7, 0, ACS_LTEE);
+        mvwaddch(stdscr, rows - 7, cols - 1, ACS_RTEE);
+
+        // Row rows-6: title, sampling cadence, key hints and transient notices.
+        // They live on the bottom band so the top border row stays an unbroken
+        // rule; on narrow terminals the hint is clipped to the space left.
+        const int headerEnd = DrawHeader(stdscr, data, rows - 6);
+        std::string hint = Tr("hint.settings");
+        hint += " "; hint += Tr("hint.panel");
+        if (caps_.inlineLogPage) { hint += " "; hint += Tr("hint.log"); }
+        if (updateRequestHandler_) { hint += " "; hint += Tr("hint.update"); }
+        if (locationRequestHandler_) { hint += " "; hint += Tr("hint.location"); }
+        hint += " "; hint += Tr("hint.help");
+        hint += " "; hint += Tr("hint.quit");
+        const int hintW = utf8_display_width(hint);
+        int hintStart = cols;
+        {
+            const int fullX = cols - hintW - 1;
+            if (fullX > headerEnd + 1) {
+                hintStart = fullX;
+                wattron(stdscr, COLOR_PAIR(5));
+                mvwprintw(stdscr, rows - 6, fullX, "%s", hint.c_str());
+                wattroff(stdscr, COLOR_PAIR(5));
+            } else {
+                const int avail = cols - 2 - (headerEnd + 2);
+                if (avail > 0) {
+                    hintStart = headerEnd + 2;
+                    wattron(stdscr, COLOR_PAIR(5));
+                    mvwprintw(stdscr, rows - 6, hintStart, "%s",
+                              utf8_truncate(hint, avail).c_str());
+                    wattroff(stdscr, COLOR_PAIR(5));
+                }
+            }
+        }
+
+        // Stale chip anchors the free span after the header; the update banner
+        // centers in whatever space remains before the key hints.
+        int rowLeft = headerEnd + 1;
+        const int64_t lastUs = lastUpdateUs_.load();
+        const int64_t staleUs = (lastUs == 0) ? 0
+            : std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count() - lastUs;
+        if (staleUs > kStaleAfterUs) {
+            const std::string chip = " stale " + std::to_string(staleUs / 1000000) + "s ";
+            const int chipW = utf8_display_width(chip);
+            if (rowLeft + chipW < hintStart - 1) {
+                wattron(stdscr, COLOR_PAIR(3));
+                mvwprintw(stdscr, rows - 6, rowLeft, "%s", chip.c_str());
+                wattroff(stdscr, COLOR_PAIR(3));
+                rowLeft += chipW;
+            }
+        }
+        if (!data.updateStatus.empty()) {
+            const int color = data.updateState == 6 ? 4
+                : (data.updateState == 5 ? 2 : 3);
+            const chtype bannerAttr = color == 4 ? SeverityAttr(color)
+                                                 : (COLOR_PAIR(color) | A_BOLD);
+            wattron(stdscr, bannerAttr);
+            const std::string banner = " " + data.updateStatus + " ";
+            const int zoneL = rowLeft + 1;
+            const int zoneR = cols - 2 - (cols - hintStart);
+            if (zoneR >= zoneL) {
+                const int zoneW = zoneR - zoneL + 1;
+                const int bannerW = utf8_display_width(banner);
+                int bx = zoneL + (zoneW - bannerW) / 2;
+                bx = (std::max)(zoneL, bx);
+                mvwprintw(stdscr, rows - 6, bx, "%s",
+                          utf8_truncate(banner, zoneR - bx + 1).c_str());
+            }
+            wattroff(stdscr, bannerAttr);
+        }
 
         // Row rows-5: uptime | load | processes | login user (was System line 2).
         // The user is last so a narrow terminal truncates it before the

@@ -178,13 +178,11 @@ std::string Utf8Of(uint32_t cp) {
 int TranslateInput(const ncinput& ni) {
     if (ni.id == 0) return 0;
     if (ni.id == NCKEY_RESIZE) {
-        if (g_nc) {
-            unsigned y = 0, x = 0;
-            notcurses_refresh(g_nc, &y, &x);
-            LINES = static_cast<int>(y);
-            COLS = static_cast<int>(x);
-        }
-        g_resized = true;   // TuiApp polls is_termresized() to re-lay out
+        // Just flag it. TuiApp calls resizeterm() on its next pass, which
+        // adopts the new geometry; repainting here as well made every resize
+        // step run two or three full refreshes and let stale resize events
+        // pile up in the input queue while dragging a window.
+        g_resized = true;
         return 0;
     }
     if (nckey_mouse_p(ni.id)) {
@@ -336,9 +334,14 @@ int is_termresized() {
 }
 int resize_term(int, int) { return OK; }
 int resizeterm(int lines, int columns) {
-    if (g_nc) {
+    if (g_nc && g_plane) {
+        // ncpile_render() calls notcurses_resize_internal(), which adopts the
+        // terminal's new geometry and resizes the standard plane. It does not
+        // rasterize or touch the terminal, so TuiApp can lay out the next
+        // frame immediately and pay for one repaint in refresh().
+        (void)ncpile_render(g_plane);
         unsigned y = 0, x = 0;
-        notcurses_refresh(g_nc, &y, &x);
+        ncplane_dim_yx(g_plane, &y, &x);
         if (y > 0) LINES = static_cast<int>(y);
         if (x > 0) COLS = static_cast<int>(x);
         return OK;
@@ -469,8 +472,20 @@ int refresh() {
     const bool forced = g_force_refresh;
     if (forced) g_force_refresh = false;
     const auto started = std::chrono::steady_clock::now();
-    const int rc = forced ? (notcurses_refresh(g_nc, &y, &x) == 0 ? OK : ERR)
-                          : (notcurses_render(g_nc) == 0 ? OK : ERR);
+    int rc;
+    if (forced) {
+        // notcurses_refresh() only re-emits the *last rendered* frame, not the
+        // plane's current contents. TuiApp calls clearok() after resizing or
+        // regaining the terminal and then draws a new frame before refresh(),
+        // so replaying the old frame alone left the screen one frame behind
+        // (very noticeable on ConPTY). Replay it to clear the terminal, then
+        // render the current plane so the new layout lands immediately.
+        const int cleared = notcurses_refresh(g_nc, &y, &x);
+        const int rendered = cleared == 0 ? notcurses_render(g_nc) : -1;
+        rc = (cleared == 0 && rendered == 0) ? OK : ERR;
+    } else {
+        rc = notcurses_render(g_nc) == 0 ? OK : ERR;
+    }
     const double elapsedMs = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - started).count();
     RecordRender(elapsedMs, forced, rc == OK);
@@ -561,10 +576,16 @@ int getch() {
         return c;
     }
     if (!g_nc) return ERR;
+    // Drain everything notcurses has queued into our own FIFO, coalescing all
+    // pending resize events into the single g_resized flag. Without this a
+    // drag-resize left dozens of stale NCKEY_RESIZE events in notcurses' queue
+    // and TuiApp, which consumes one getch() per frame, kept replaying them
+    // long after the window had settled.
+    bool first = true;
     for (;;) {
         ncinput ni{};
         uint32_t id = 0;
-        if (g_nodelay || g_timeout_ms == 0) {
+        if (!first || g_nodelay || g_timeout_ms == 0) {
             id = notcurses_get_nblock(g_nc, &ni);
         } else if (g_timeout_ms < 0) {
             id = notcurses_get_blocking(g_nc, &ni);
@@ -574,14 +595,17 @@ int getch() {
             ts.tv_nsec = (g_timeout_ms % 1000) * 1000000L;
             id = notcurses_get(g_nc, &ts, &ni);
         }
-        if (id == 0) return ERR;
-        // NCKEY_EOF stays sticky once stdin reaches EOF; returning it in this
-        // retry loop would spin forever because TranslateInput drops all
-        // synthesized ids. Hand the error to the caller instead.
-        if (id == NCKEY_EOF || id == static_cast<uint32_t>(-1)) return ERR;
+        first = false;
+        if (id == 0) break;
+        // NCKEY_EOF stays sticky once stdin reaches EOF; retrying would spin.
+        if (id == NCKEY_EOF || id == static_cast<uint32_t>(-1)) break;
         const int mapped = TranslateInput(ni);
-        if (mapped != 0) return mapped;
+        if (mapped != 0) g_input.push_back(mapped);
     }
+    if (g_input.empty()) return ERR;
+    const int c = g_input.front();
+    g_input.pop_front();
+    return c;
 }
 
 int ungetch(int ch) {

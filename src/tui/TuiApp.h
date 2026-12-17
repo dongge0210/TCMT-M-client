@@ -615,7 +615,7 @@ private:
     // that never see curses.h (ModuleCoordinator.cpp), and chtype is a curses
     // typedef. Callers pass the result straight to wattron/wattroff.
     unsigned long SeverityAttr(int pair) const;
-    void DrawHeader(WINDOW* win, const TuiData& data);
+    int DrawHeader(WINDOW* win, const TuiData& data, int row);
     // Whole-machine verdict on the status row; returns the display columns it
     // used so the row's other occupants (stale chip, update banner) can be
     // placed after it.
