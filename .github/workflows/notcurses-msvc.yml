@@ -1,0 +1,22 @@
+name: notcurses MSVC
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ fix/notcurses-msvc-compat ]
+
+jobs:
+  build-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Configure notcurses (MSVC)
+        run: cmake -S src/third_party/notcurses -B build/notcurses -A x64
+      - name: Build notcurses-core-static
+        run: cmake --build build/notcurses --config Release --target notcurses-core-static -- /m
+      - name: Build notcurses-core (DLL)
+        run: cmake --build build/notcurses --config Release --target notcurses-core -- /m
+      - name: Build notcurses (media wrapper)
+        run: cmake --build build/notcurses --config Release --target notcurses notcurses-static -- /m
