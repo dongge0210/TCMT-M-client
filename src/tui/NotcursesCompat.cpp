@@ -114,7 +114,11 @@ static bool ConsoleWindowIsWindowsTerminal() {
     if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
     return _wcsicmp(cls, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0;
 }
+#endif
 
+}  // namespace
+
+#ifdef _WIN32
 bool tcmt_IsWindowsTerminalHost() {
     // A self-hosted ConPTY renders onto the outer classic console.
     if (EnvIsSet("TCMT_CONPTY")) return false;
@@ -122,6 +126,8 @@ bool tcmt_IsWindowsTerminalHost() {
     return HasWindowsTerminalAncestor() || ConsoleWindowIsWindowsTerminal();
 }
 #endif
+
+namespace {
 
 // A classic conhost window maps the low palette entries to very dark colours;
 // brightness is lost even when RGB is emitted and downgraded. Callers use this
