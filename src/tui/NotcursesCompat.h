@@ -55,6 +55,13 @@ extern int ESCDELAY;
 #define COLOR_CYAN    6
 #define COLOR_WHITE   7
 
+#ifdef _WIN32
+// True when the TUI is hosted by Windows Terminal rather than the classic
+// console host. Checks the WT environment variables, the process ancestry and
+// the console window class, because elevated shells can lose WT_SESSION.
+bool tcmt_IsWindowsTerminalHost();
+#endif
+
 // ACS box-drawing codes, deliberately outside the 8-bit char range and below
 // the colour-pair shift.
 #define ACS_ULCORNER 0x0100

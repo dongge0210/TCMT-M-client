@@ -5,6 +5,10 @@
 
 #include "core/Utils/Logger.h"
 
+#ifdef _WIN32
+#include <tlhelp32.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -56,29 +60,75 @@ void SetRgbBg(uint32_t rgb) {
     ncplane_set_bg_rgb8(g_plane, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 }
 
-// A classic conhost window (no WT_SESSION and no TCMT_CONPTY handoff) maps the
-// low palette entries to very dark colours; brightness is lost even when RGB
-// is emitted and downgraded. Callers use this to pick a lighter shade there.
-static bool LegacyConsolePalette() {
 #ifdef _WIN32
+static bool EnvIsSet(const char* name) {
     char* value = nullptr;
     size_t length = 0;
-    const errno_t rc = _dupenv_s(&value, &length, "WT_SESSION");
-    const bool noTerminal = (rc != 0 || value == nullptr || *value == '\0');
+    const errno_t rc = _dupenv_s(&value, &length, name);
+    const bool set = (rc == 0 && value != nullptr && *value != '\0');
     std::free(value);
-    if (!noTerminal) return false;
-    value = nullptr;
-    length = 0;
-    const errno_t rcProfile = _dupenv_s(&value, &length, "WT_PROFILE_ID");
-    const bool noProfile = (rcProfile != 0 || value == nullptr || *value == '\0');
-    std::free(value);
-    if (!noProfile) return false;
-    value = nullptr;
-    length = 0;
-    const errno_t rc2 = _dupenv_s(&value, &length, "TCMT_CONPTY");
-    const bool noConpty = (rc2 != 0 || value == nullptr || *value == '\0');
-    std::free(value);
-    return noConpty;
+    return set;
+}
+
+// Walk the parent chain looking for the Windows Terminal host. This still
+// works when an elevated shell drops WT_SESSION/WT_PROFILE_ID; a classic
+// conhost session has conhost.exe/csrss.exe ancestors and never reaches it.
+static bool HasWindowsTerminalAncestor() {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    std::vector<PROCESSENTRY32W> entries;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snapshot, &pe)) {
+        do { entries.push_back(pe); } while (Process32NextW(snapshot, &pe));
+    }
+    CloseHandle(snapshot);
+
+    DWORD pid = GetCurrentProcessId();
+    for (int depth = 0; depth < 16; ++depth) {
+        const PROCESSENTRY32W* self = nullptr;
+        for (const auto& e : entries) {
+            if (e.th32ProcessID == pid) { self = &e; break; }
+        }
+        if (!self) return false;
+        const DWORD parent = self->th32ParentProcessID;
+        if (parent == 0 || parent == pid) return false;
+        const PROCESSENTRY32W* p = nullptr;
+        for (const auto& e : entries) {
+            if (e.th32ProcessID == parent) { p = &e; break; }
+        }
+        if (!p) return false;
+        if (_wcsicmp(p->szExeFile, L"WindowsTerminal.exe") == 0 ||
+            _wcsicmp(p->szExeFile, L"wt.exe") == 0) {
+            return true;
+        }
+        pid = parent;
+    }
+    return false;
+}
+
+static bool ConsoleWindowIsWindowsTerminal() {
+    const HWND hwnd = GetConsoleWindow();
+    if (!hwnd) return false;
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    return _wcsicmp(cls, L"CASCADIA_HOSTING_WINDOW_CLASS") == 0;
+}
+
+bool tcmt_IsWindowsTerminalHost() {
+    // A self-hosted ConPTY renders onto the outer classic console.
+    if (EnvIsSet("TCMT_CONPTY")) return false;
+    if (EnvIsSet("WT_SESSION") || EnvIsSet("WT_PROFILE_ID")) return true;
+    return HasWindowsTerminalAncestor() || ConsoleWindowIsWindowsTerminal();
+}
+#endif
+
+// A classic conhost window maps the low palette entries to very dark colours;
+// brightness is lost even when RGB is emitted and downgraded. Callers use this
+// to pick a lighter shade there.
+static bool LegacyConsolePalette() {
+#ifdef _WIN32
+    return !tcmt_IsWindowsTerminalHost();
 #else
     return false;
 #endif

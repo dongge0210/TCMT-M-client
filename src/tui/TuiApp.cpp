@@ -4778,13 +4778,10 @@ void TuiApp::Run() {
 #if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
     // The legacy console host draws the shade glyph (U+2591) as a dotted
     // matrix, and ClearType turns a whole bar of them into coloured moire.
-    // Windows Terminal sets WT_SESSION; anything else (conhost, including the
+    // Windows Terminal gets the glyphs; anything else (conhost, including the
     // VS debug console) gets crisp ASCII bars. A self-hosted ConPTY still
-    // renders on the outer conhost, so TCMT_CONPTY keeps ASCII there.
-    const char* wtSession = std::getenv("WT_SESSION");
-    const char* conptyEnv = std::getenv("TCMT_CONPTY");
-    const bool inConpty = conptyEnv && *conptyEnv;
-    if (!inConpty && (!wtSession || !*wtSession)) {
+    // renders on the outer classic console, so TCMT_CONPTY keeps ASCII there.
+    if (!tcmt_IsWindowsTerminalHost()) {
         asciiMode_ = true;
         sparkChars_ = " .:-=+*#";
         degSuffixTemp_ = "C";
@@ -4853,17 +4850,11 @@ void TuiApp::Run() {
 #endif
 #if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
     // notcurses draws into the console directly, so PDCurses' pdc_wt flag is
-    // not available. WT_SESSION/WT_PROFILE_ID mean Windows Terminal; a
-    // self-hosted ConPTY (TCMT_CONPTY) always renders on the outer conhost.
-    {
-        const char* wtEnv = std::getenv("WT_SESSION");
-        const char* wtProfile = std::getenv("WT_PROFILE_ID");
-        const char* conptyEnv = std::getenv("TCMT_CONPTY");
-        const bool inConpty = conptyEnv && *conptyEnv;
-        const bool inTerminal = !inConpty &&
-            ((wtEnv && *wtEnv) || (wtProfile && *wtProfile));
-        consoleMode_ += std::string(" / ") + (inTerminal ? "Windows Terminal" : "console");
-    }
+    // not available. Detect the host from the environment, process ancestry
+    // and console window class; a self-hosted ConPTY (TCMT_CONPTY) always
+    // renders on the outer classic console.
+    consoleMode_ += std::string(" / ") +
+        (tcmt_IsWindowsTerminalHost() ? "Windows Terminal" : "console");
 #endif
 
     cbreak();
