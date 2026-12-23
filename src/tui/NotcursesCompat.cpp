@@ -334,6 +334,13 @@ int TranslateInput(const ncinput& ni) {
         return KEY_F0 + static_cast<int>(ni.id - NCKEY_F00);
     }
     if (ni.id >= PRETERUNICODEBASE) return 0;   // unhandled synthetic key
+    // notcurses reports Ctrl+letter as the uppercase letter with the CONTROL
+    // modifier set. Fold it back to the ASCII control code so TuiApp sees
+    // Ctrl+C as 0x03 instead of the plain 'C' shortcut.
+    if ((ni.modifiers & NCKEY_MOD_CTRL) != 0 &&
+        ni.id >= 'A' && ni.id <= 'Z') {
+        return static_cast<int>(ni.id - 'A' + 1);
+    }
     if (ni.id < 0x80) return static_cast<int>(ni.id);
     // Multi-byte input: ncurses' narrow getch yields the UTF-8 bytes one at a
     // time; queue the rest and hand back the first byte.
