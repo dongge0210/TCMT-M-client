@@ -827,7 +827,7 @@ bool IsCpuHwmon(const std::string& name) {
     return false;
 }
 
-bool PlausibleTemp(double c) { return std::isfinite(c); }
+bool PlausibleTemp(double c) { return std::isfinite(c) && c != 0.0 && c > -273.0; }
 
 // Map from (physical package, core id) to the first logical CPU in that core,
 // plus the per-package core order used by coretemp ("Core 0", "Core 1", ...).

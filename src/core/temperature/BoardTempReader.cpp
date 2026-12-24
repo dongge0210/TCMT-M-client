@@ -387,7 +387,7 @@ std::vector<BoardTemp> BoardTempReader::ReadAll(std::vector<BoardFan>* fansOut) 
             // and drift across any bound near them, so only the sentinel raw
             // values are rejected as "no reading".
             const uint8_t rawTemp = static_cast<uint8_t>(raw);
-            if (rawTemp == 0x7F || rawTemp == 0x80) {
+            if (rawTemp >= 0x7C && rawTemp <= 0x83) {
                 if (!dropped.empty()) dropped += ",";
                 dropped += TEMP_SOURCES[i].name;
                 continue;

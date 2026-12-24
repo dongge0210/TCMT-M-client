@@ -744,18 +744,20 @@ static double as_smc_decode_temp(const uint8_t* bytes, const AsKeyInfo* info) {
     if (strcmp(typeStr, "flt ") == 0 && info->dataSize >= 4) {
         float f;
         memcpy(&f, bytes, sizeof(f));  // direct memcpy on little-endian (ARM64)
-        if (std::isfinite(f)) return static_cast<double>(f);
+        if (std::isfinite(f) && f != 0.0f) return static_cast<double>(f);
+        return std::numeric_limits<double>::quiet_NaN();
     }
     // "sp78" = signed 16-bit 7.8 fixed-point big-endian (common for Intel SMC)
     if (strcmp(typeStr, "sp78") == 0 && info->dataSize >= 2) {
         int16_t raw = ((int16_t)bytes[0] << 8) | bytes[1];
+        if (raw == 0) return std::numeric_limits<double>::quiet_NaN();
         return static_cast<double>(raw) / 256.0;
     }
     // Generic fallback: try as float32 little-endian
     if (info->dataSize >= 4) {
         float f;
         memcpy(&f, bytes, sizeof(f));
-        if (std::isfinite(f)) return static_cast<double>(f);
+        if (std::isfinite(f) && f != 0.0f) return static_cast<double>(f);
     }
     return std::numeric_limits<double>::quiet_NaN();
 }
@@ -1124,7 +1126,7 @@ static std::vector<std::pair<std::string, double>> iokit_hid_temps(void) {
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && std::isfinite(tC)) {
+                    && std::isfinite(tC) && tC != 0.0) {
                     temps.push_back({"HID Temperature", tC});
                 }
             }
@@ -1169,7 +1171,7 @@ static std::vector<std::pair<std::string, double>> iokit_arm_temp_sensors(void) 
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && std::isfinite(tC)) {
+                    && std::isfinite(tC) && tC != 0.0) {
                     std::string label = (idx == 0) ? "CPU Die" : "CPU Die #" + std::to_string(idx);
                     temps.push_back({label, tC});
                 }
@@ -1239,7 +1241,7 @@ static double iokit_battery_temp(void) {
         svc, CFSTR("Temperature"), kCFAllocatorDefault, 0);
     if (ref && CFGetTypeID(ref) == CFNumberGetTypeID()) {
         SInt64 raw = 0;
-        if (CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, &raw)) {
+        if (CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, &raw) && raw > 0) {
             // decikelvin → Celsius: raw/10 - 273.15
             result = (raw / 10.0) - 273.15;
         }
@@ -1428,7 +1430,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             if (type.empty()) continue;
 
             double temp = ReadTempMillideg(base + "/temp");
-            if (!std::isfinite(temp)) continue;
+            if (!std::isfinite(temp) || temp == 0.0 || temp <= -273.0) continue;
 
             temps.push_back({type, temp});
         }
@@ -1482,7 +1484,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             for (const auto& input : inputs) {
                 int idx = input.first;
                 double val = input.second;
-                if (!std::isfinite(val)) continue;
+                if (!std::isfinite(val) || val == 0.0 || val <= -273.0) continue;
 
                 std::string label;
                 auto lit = labels.find(idx);
@@ -1543,7 +1545,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
         // quiet it is reported as N/A instead of silently disappearing.
         std::map<std::string, double> fresh;
         for (const auto& s : GetTemperaturesImpl()) {
-            if (!std::isfinite(s.second))
+            if (!std::isfinite(s.second) || s.second == 0.0 || s.second <= -273.0)
                 continue;
             if (std::find(known.begin(), known.end(), s.first) == known.end())
                 known.push_back(s.first);

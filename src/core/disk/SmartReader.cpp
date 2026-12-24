@@ -230,14 +230,12 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
 
                     // Temperature: 190(=BE)=Airflow, 194(=C2)=Temperature
                     if (id == 0xBE || id == 0xC2) {
-                        for (int bo = 5; bo <= 10; bo++) {
-                            int t = raw[attrOff + bo];
-                            if (t != 0) { tempRead = (double)t; break; }
-                        }
-                        if (std::isnan(tempRead)) {
-                            int nv = cur;
-                            if (nv != 0) tempRead = (double)nv;
-                        }
+                        // raw[0] is the current temperature; the remaining raw
+                        // bytes are min/max/history, not fallbacks. 0 and 0xFF
+                        // mean the field was never populated.
+                        int t = raw[attrOff + 5];
+                        if (t == 0 || t == 0xFF) t = cur;
+                        if (t != 0 && t != 0xFF) tempRead = (double)t;
                     }
 
                     // Health-critical: 5, 196, 197, 198
@@ -342,7 +340,7 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
 
                 // Temperature: composite temp (2 bytes LE, Kelvin) → Celsius
                 USHORT tempKelvin = raw[1] | (raw[2] << 8);
-                if (tempKelvin != 0) {
+                if (tempKelvin != 0 && tempKelvin != 0xFFFF) {
                     smartData.temperature = static_cast<double>(tempKelvin) - 273.0;
                 }
 
@@ -568,7 +566,7 @@ bool ReadNvmeHealth(const std::string& device, PhysicalDiskSmartData& disk) {
 
     disk.smartSupported = true;
     disk.smartEnabled = true;
-    disk.temperature = kelvin != 0 ? static_cast<double>(kelvin) - 273.0 : -1.0;
+    disk.temperature = (kelvin != 0 && kelvin != 0xFFFF) ? static_cast<double>(kelvin) - 273.0 : -1.0;
     disk.wearLeveling = percentageUsed;
     disk.totalBytesRead = Le128Low64(buffer + 32) * 512000ULL;
     disk.totalBytesWritten = Le128Low64(buffer + 48) * 512000ULL;

@@ -100,7 +100,9 @@ std::vector<AcpiThermalZone> AcpiThermalZoneReader::ReadAll() {
                     deci = static_cast<long>(vTemp.ulVal);
                     have = true;
                 }
-                if (have) celsius = deci / 10.0 - 273.15;
+                // ACPI returns 0 when the thermal zone is not implemented.
+                if (have && deci > 0) celsius = deci / 10.0 - 273.15;
+                else have = false;
             }
             VariantClear(&vTemp);
 

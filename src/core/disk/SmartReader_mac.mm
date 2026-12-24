@@ -185,7 +185,7 @@ static bool ReadNVMeSmart(int diskIndex, PhysicalDiskSmartData &out) {
                 out.smartEnabled = true;
 
                 int tempC = (int)raw.TEMPERATURE - 273;
-                if (raw.TEMPERATURE != 0)
+                if (raw.TEMPERATURE != 0 && raw.TEMPERATURE != 0xFFFF)
                     out.temperature = (double)tempC;
 
                 if (raw.PERCENTAGE_USED <= 100) {
@@ -295,14 +295,12 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
 
                     // Temperature: 190(=BE)=Airflow, 194(=C2)=Temperature
                     if (aid == 0xBE || aid == 0xC2) {
-                        for (int bo = 5; bo <= 10; bo++) {
-                            int t = bytes[attrOff + bo];
-                            if (t != 0) { tempRead = (double)t; break; }
-                        }
-                        if (std::isnan(tempRead)) {
-                            int nv = cur;
-                            if (nv != 0) tempRead = (double)nv;
-                        }
+                        // raw[0] is the current temperature; the remaining raw
+                        // bytes are min/max/history, not fallbacks. 0 and 0xFF
+                        // mean the field was never populated.
+                        int t = bytes[attrOff + 5];
+                        if (t == 0 || t == 0xFF) t = cur;
+                        if (t != 0 && t != 0xFF) tempRead = (double)t;
                     }
 
                     // Power-on hours (ID 9)

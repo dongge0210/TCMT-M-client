@@ -576,7 +576,7 @@ BatteryDetail ReadBatteryDetail(const std::string& basePath) {
     int64_t tempTenths = 0;
     if (ReadInt64(basePath + "/temp", tempTenths)) {
         const double celsius = static_cast<double>(tempTenths) / 10.0;
-        if (std::isfinite(celsius)) {
+        if (tempTenths != 0 && std::isfinite(celsius) && celsius > -273.0) {
             detail.temperatureC = celsius;
             detail.temperatureValid = true;
         }
