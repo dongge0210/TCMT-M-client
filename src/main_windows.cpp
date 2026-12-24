@@ -3303,10 +3303,22 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        // Apply logging.level from the config file (mirrors macOS/Linux).
+        try {
+            const std::string logLevel = GetServerCfg().GetString("logging.level", "info");
+            if (logLevel == "trace") Logger::SetLogLevel(LOG_TRACE);
+            else if (logLevel == "debug") Logger::SetLogLevel(LOG_DEBUG);
+            else if (logLevel == "warning") Logger::SetLogLevel(LOG_WARNING);
+            else if (logLevel == "error") Logger::SetLogLevel(LOG_ERROR);
+            else Logger::SetLogLevel(LOG_INFO);
+        } catch (...) {
+        }
+
         // --debug / --verbose: lower the log threshold below the WARNING default
         // (scan any argv position; --json/--mcp keep their argv[1] matching below).
         for (int i = 1; i < argc; ++i) {
-            if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
+            if (std::string(argv[i]) == "--trace") Logger::SetLogLevel(LOG_TRACE);
+            else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
             else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
         }
 

@@ -30,7 +30,7 @@
 //   INFO     process lifecycle events / user-visible state changes only
 //            (low frequency — never inside sampling or per-tick loops)
 //   DEBUG    probing and capability-absence detail, per-tick/per-round detail
-//   TRACE    reserved for future per-tick spam (never on by default)
+//   TRACE    per-tick / high-frequency diagnostics (opt-in: logging.level=trace or --trace)
 //
 // Messages that describe detection of missing optional capabilities
 // ("not found" / "not installed" / "not available" / "not supported" /
@@ -38,7 +38,8 @@
 // unless the absence disables the core feature entirely, in which case WARN.
 // The app starts at LOG_INFO — the in-app log page needs it, and a WARN-only
 // gate left that page permanently empty. system_monitor.json logging.level
-// (info / warning / debug) and --debug / --verbose move the level from there.
+// (trace / debug / info / warning / error) and --trace / --debug / --verbose
+// move the level from there.
 enum LogLevel {
     LOG_TRACE = 0,
     LOG_DEBUG = 1,

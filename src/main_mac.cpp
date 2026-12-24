@@ -772,7 +772,9 @@ int main(int argc, char* argv[]) {
             Logger::Info("Config loaded: " + g_cfg.GetPath());
             // Apply config-driven settings
             std::string logLevel = g_cfg.GetString("logging.level", "info");
-            if (logLevel == "debug")
+            if (logLevel == "trace")
+                Logger::SetLogLevel(LOG_TRACE);
+            else if (logLevel == "debug")
                 Logger::SetLogLevel(LOG_DEBUG);
             else if (logLevel == "warning")
                 Logger::SetLogLevel(LOG_WARNING);
@@ -801,6 +803,7 @@ int main(int argc, char* argv[]) {
     bool jsonMode = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--json") jsonMode = true;
+        else if (std::string(argv[i]) == "--trace") Logger::SetLogLevel(LOG_TRACE);
         else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
         else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
     }

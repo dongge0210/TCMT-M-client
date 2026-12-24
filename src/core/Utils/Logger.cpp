@@ -317,6 +317,11 @@ void Logger::WriteLog(const std::string& level, const std::string& message,
        << "[" << level << "] " << message << "\n";
     std::string logEntry = ss.str();
 
+    // Push to TUI buffer before moving string to async queue
+#if defined(TCMT_MACOS) || defined(TCMT_LINUX) || defined(_WIN32)
+    g_tuiLogBuffer.Push(logEntry);
+#endif
+
     // Console output before moving logEntry to queue
     if (consoleOutputEnabled) {
         printf("%s", logEntry.c_str());
