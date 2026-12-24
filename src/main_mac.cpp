@@ -138,6 +138,24 @@ static std::string MacLogPath(const char* name) {
     return dir + "/" + name;
 }
 
+// The config lives in Application Support so it does not depend on the working
+// directory (Finder/open and Xcode launch the bundle with an unwritable cwd).
+// Copy a legacy config next to the launch directory once, if one exists.
+static std::string MacConfigPath() {
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return "system_monitor.json";
+    const std::string dir = std::string(home) + "/Library/Application Support/TCMT-M";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = dir + "/system_monitor.json";
+    if (!std::filesystem::exists(path, ec) &&
+        std::filesystem::exists("system_monitor.json", ec)) {
+        std::filesystem::copy_file("system_monitor.json", path,
+            std::filesystem::copy_options::skip_existing, ec);
+    }
+    return path;
+}
+
 // ── Exit watchdog ───────────────────────────────────────────────────────────
 // A forked child that survives SIGKILL and crashes. It waits on a pipe; a
 // clean shutdown writes 'Q' before the parent exits. EOF without that byte
@@ -661,7 +679,7 @@ static std::string SmartAttrsToJson(const PhysicalDiskSmartData& src) {
 // on the TUI settings page (press S) and persisted to system_monitor.json
 // (server.*). The TUI handler stores a pending copy here; the monitor loop
 // applies it (restart the probe) on its own thread.
-static ConfigManager g_cfg("system_monitor.json");
+static ConfigManager g_cfg(MacConfigPath());
 static std::mutex s_settingsMutex;
 static bool s_settingsPending = false;
 static tcmt::ServerSettings s_pendingSettings;
