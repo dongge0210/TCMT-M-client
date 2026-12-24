@@ -3464,6 +3464,7 @@ int main(int argc, char* argv[]) {
             uiOptions.hover = cfg.GetBool("ui.hover", true);
             uiOptions.charts = cfg.GetBool("ui.charts", true);
             uiOptions.tempNaWarn = cfg.GetBool("ui.temp_na_warn", true);
+            uiOptions.animations = cfg.GetBool("ui.animations", true);
             tuiApp.SetUiOptions(uiOptions);
         }
         tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
@@ -3471,6 +3472,7 @@ int main(int argc, char* argv[]) {
             cfg.SetBool("ui.hover", o.hover);
             cfg.SetBool("ui.charts", o.charts);
             cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
+            cfg.SetBool("ui.animations", o.animations);
             cfg.Save();
         });
         // Start only after every setter has run: the TUI thread reads these

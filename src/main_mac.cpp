@@ -1153,11 +1153,16 @@ int main(int argc, char* argv[]) {
     uiOptions.hover = g_cfg.GetBool("ui.hover", true);
     uiOptions.charts = g_cfg.GetBool("ui.charts", true);
     uiOptions.tempNaWarn = g_cfg.GetBool("ui.temp_na_warn", true);
+    uiOptions.animations = g_cfg.GetBool("ui.animations", true);
+    Logger::Info(std::string("UI options: hover=") + (uiOptions.hover ? "on" : "off")
+                 + ", charts=" + (uiOptions.charts ? "on" : "off")
+                 + ", animations=" + (uiOptions.animations ? "on" : "off"));
     tuiApp.SetUiOptions(uiOptions);
     tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
         g_cfg.SetBool("ui.hover", o.hover);
         g_cfg.SetBool("ui.charts", o.charts);
         g_cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
+        g_cfg.SetBool("ui.animations", o.animations);
         g_cfg.Save();
     });
 

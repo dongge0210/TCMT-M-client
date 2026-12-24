@@ -120,10 +120,15 @@ static bool ConsoleWindowIsWindowsTerminal() {
 
 #ifdef _WIN32
 bool tcmt_IsWindowsTerminalHost() {
-    // A self-hosted ConPTY renders onto the outer classic console.
-    if (EnvIsSet("TCMT_CONPTY")) return false;
-    if (EnvIsSet("WT_SESSION") || EnvIsSet("WT_PROFILE_ID")) return true;
-    return HasWindowsTerminalAncestor() || ConsoleWindowIsWindowsTerminal();
+    // The host cannot change during the process lifetime; cache the probe so
+    // per-cell palette decisions never enumerate processes again.
+    static const bool isTerminalHost = [] {
+        // A self-hosted ConPTY renders onto the outer classic console.
+        if (EnvIsSet("TCMT_CONPTY")) return false;
+        if (EnvIsSet("WT_SESSION") || EnvIsSet("WT_PROFILE_ID")) return true;
+        return HasWindowsTerminalAncestor() || ConsoleWindowIsWindowsTerminal();
+    }();
+    return isTerminalHost;
 }
 #endif
 
@@ -152,8 +157,8 @@ static bool PalIndexToRgb(int idx, uint32_t* rgb) {
         0x0000ffu, 0xff00ffu, 0x00ffffu, 0xffffffu,
     };
     if (idx < 0 || idx > 255 || rgb == nullptr) return false;
-    if ((idx == COLOR_YELLOW || idx == COLOR_RED) && LegacyConsolePalette()) {
-        *rgb = 0xff5f5fu;   // warning/critical reds are too dark in conhost; use light red
+    if (idx == COLOR_RED && LegacyConsolePalette()) {
+        *rgb = 0xff5f5fu;   // critical red is too dark in conhost; use light red
         return true;
     }
     if (idx < 16) {
@@ -186,7 +191,7 @@ static void SetFgIndex(int idx) {
     else if (LegacyConsolePalette()) {
         if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
         else ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
-    } else if (idx == COLOR_RED || idx == COLOR_YELLOW) {
+    } else if (idx == COLOR_RED) {
         SetRgbFg(kLightRed);
     } else {
         ncplane_set_fg_palindex(g_plane, static_cast<unsigned>(idx));
@@ -233,7 +238,15 @@ void ApplyAttr(chtype attr) {
             SetBgIndex(COLOR_WHITE);
         }
     } else {
-        SetFgIndex(fg);
+        // Bold on default-coloured text: terminals such as Terminal.app map
+        // bold text to the bright palette colour, which can look paler than
+        // the normal foreground. Pin the captured default RGB so the hover
+        // cue changes weight without changing colour.
+        if ((attr & A_BOLD) && fg < 0 && g_haveDefFg) {
+            SetRgbFg(g_defFg);
+        } else {
+            SetFgIndex(fg);
+        }
         SetBgIndex(bg);
     }
     ncplane_set_styles(g_plane, StyleOf(attr));
@@ -487,12 +500,10 @@ int clear() {
 
 namespace {
 
-// Optional frame timing instrumentation for diagnosing slow refreshes on
-// Windows/ConPTY. Enable with TCMT_RENDER_STATS=1; every two seconds a summary
-// of our call cost and notcurses' own render/raster/writeout counters is
-// logged. Off by default so the hot path only costs a clock pair.
+// Frame timing instrumentation for diagnosing slow refreshes on
+// Windows/ConPTY. Always on; every two seconds a summary of our call cost
+// and notcurses' own render/raster/writeout counters is logged.
 struct RenderStats {
-    bool enabled = false;
     bool started = false;
     std::chrono::steady_clock::time_point windowStart{};
     uint64_t calls = 0;
@@ -505,33 +516,15 @@ struct RenderStats {
 
 RenderStats g_renderStats;
 
-bool EnvFlagEnabled(const char* name) {
-#ifdef _WIN32
-    char* value = nullptr;
-    size_t length = 0;
-    const errno_t rc = _dupenv_s(&value, &length, name);
-    if (rc != 0 || value == nullptr) return false;
-    const bool enabled = *value != '\0' && std::strcmp(value, "0") != 0;
-    std::free(value);
-    return enabled;
-#else
-    const char* value = std::getenv(name);
-    return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
-#endif
-}
-
 void StartRenderStats() {
     if (g_renderStats.started) return;
     g_renderStats.started = true;
-    g_renderStats.enabled = EnvFlagEnabled("TCMT_RENDER_STATS");
     g_renderStats.windowStart = std::chrono::steady_clock::now();
-    if (g_renderStats.enabled) {
-        Logger::Info("notcurses: render timing enabled (TCMT_RENDER_STATS)");
-    }
+    Logger::Trace("notcurses: render timing enabled");
 }
 
 void RecordRender(double elapsedMs, bool forced, bool ok) {
-    if (!g_renderStats.enabled || !g_nc) return;
+    if (!g_nc) return;
     g_renderStats.calls += 1;
     if (forced) g_renderStats.forcedCalls += 1;
     g_renderStats.totalMs += elapsedMs;
@@ -568,7 +561,7 @@ void RecordRender(double elapsedMs, bool forced, bool ok) {
                   avgCall, g_renderStats.maxMs,
                   static_cast<unsigned long long>(renders), avgRender, avgRaster, avgWriteout,
                   static_cast<unsigned long long>(bytes), bytesPerRender);
-    Logger::Info(line);
+    Logger::Trace(line);
 
     g_renderStats.windowStart = now;
     g_renderStats.calls = 0;
