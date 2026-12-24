@@ -15,7 +15,7 @@ if(APPLE)
 endif()
 
 project(TCMT-M
-    VERSION 0.0.80
+    VERSION 0.0.90
     DESCRIPTION "TCMT Windows Client - Cross-platform hardware monitoring tool"
     LANGUAGES C CXX
 )
