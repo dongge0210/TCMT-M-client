@@ -200,6 +200,7 @@ std::string GetSEHExceptionName(DWORD exceptionCode);
 
 void SafeConsoleOutput(const std::string& message);
 void SafeConsoleOutput(const std::string& message, int color);
+static void StopExitWatchdogCleanly();
 BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
     switch (dwCtrlType) {
     case CTRL_C_EVENT:
@@ -219,6 +220,11 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
                                                               : 5;
         int expected = 0;
         g_exitCause.compare_exchange_strong(expected, cause);
+        // Ctrl+C / console close are orderly exits requested by the user or
+        // the console host. Silence the crash watchdog immediately: cleanup
+        // below may take longer than the 5s hard-exit timer, and that forced
+        // termination must not be reported as an abnormal exit.
+        StopExitWatchdogCleanly();
         // Start the hard-exit timer first: logging and console output can block
         // (console host gone, log mutex held), and the timer must still fire.
         try {
@@ -244,7 +250,7 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
 // is set on every orderly exit; if the parent disappears without it, the child
 // shows a message box and appends a line to system_monitor.log, because the
 // parent's own log window is gone by then.
-static HANDLE g_watchdogEvent = nullptr;
+static std::atomic<HANDLE> g_watchdogEvent{nullptr};
 
 static std::wstring Utf8ToWideText(const std::string& s) {
     if (s.empty()) return {};
@@ -390,8 +396,9 @@ static void StartExitWatchdog(const std::wstring& logPath) {
         return;
     }
     const DWORD pid = GetCurrentProcessId();
-    g_watchdogEvent = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
-    if (!g_watchdogEvent) return;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
+    if (!ev) return;
+    g_watchdogEvent = ev;
     std::wstring exe(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, exe.data(),
                                       static_cast<DWORD>(exe.size()));
@@ -411,10 +418,10 @@ static void StartExitWatchdog(const std::wstring& logPath) {
 }
 
 static void StopExitWatchdogCleanly() {
-    if (!g_watchdogEvent) return;
-    SetEvent(g_watchdogEvent);
-    CloseHandle(g_watchdogEvent);
-    g_watchdogEvent = nullptr;
+    if (HANDLE ev = g_watchdogEvent.exchange(nullptr)) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
 }
 
 // Thread-safe console output function implementation
