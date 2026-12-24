@@ -2,11 +2,12 @@
 // Data source: tcmt-server via IPC MotionClient
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { MotionClient } from './ipc-client.js?v=13-fix-logo';
+import { MotionClient } from './ipc-client.js?v=14-gpu-friendly';
 
 // Keyboard state (must be before render loop)
 let keys = {};
 let dirty = true;
+let motionDirty = false;
 
 /* ── Scene ──────────────────────────────────────────────────── */
 const scene = new THREE.Scene();
@@ -17,7 +18,7 @@ camera.position.set(4.7, 2.1, -5.4);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(innerWidth, innerHeight);
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1;
@@ -74,7 +75,7 @@ scene.add(new THREE.AmbientLight(0x6a7590, 1.9));
 const sun = new THREE.DirectionalLight(0xffffff, 3.2);
 sun.position.set(2.5, 9, 1.5);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.near = 0.5;  sun.shadow.camera.far = 40;
 sun.shadow.camera.left = -8;   sun.shadow.camera.right = 8;
 sun.shadow.camera.top = 8;     sun.shadow.camera.bottom = -2;
@@ -628,6 +629,7 @@ const _gWorld = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _tiltQ = new THREE.Quaternion();
 const _yawQ = new THREE.Quaternion();
+const _prevQuat = new THREE.Quaternion();
 
 export function update(data) {
   const { ax = 0, ay = 0, az = -1, gx = 0, gy = 0, gz = 0, lidAngle, hb, imut } = data;
@@ -651,12 +653,19 @@ export function update(data) {
   const rawYawRate = Math.abs(gz) > GYRO_DEADZONE ? gz : 0;
   _sYawRate += YAW_ALPHA * (rawYawRate - _sYawRate);
   _yaw += _sYawRate * dt;
+  const prevQuat = _prevQuat.copy(device.quaternion);
+  const prevLid = hingePivot.rotation.x;
   const yawQ = _yawQ.setFromAxisAngle(_upAxis, _yaw * (Math.PI / 180));
   device.quaternion.copy(yawQ.multiply(tiltQ));
-  dirty = true;
   // Lid: smoothed angle for 30Hz sync
   if (lidAngle != null && lidAngle > 0) _slid += ALPHA * (lidAngle - _slid);
   hingePivot.rotation.x = _slid * (Math.PI / 180);
+  // Only queue a frame when the pose actually moved beyond sensor noise.
+  const qDot = Math.min(1, Math.abs(prevQuat.dot(device.quaternion)));
+  const angleDelta = 2 * Math.acos(qDot);
+  if (angleDelta > 0.0008 || Math.abs(hingePivot.rotation.x - prevLid) > 0.001) {
+    motionDirty = true;
+  }
 
   // Panel values
   ui.ax.textContent = _sax.toFixed(3);
@@ -691,14 +700,20 @@ console.log('MotionClient started, polling', 'http://127.0.0.1:9876/sensors/moti
 /* ── Render ─────────────────────────────────────────────────── */
 // Render on demand: only when the model, camera controls or HUD state changed.
 controls.addEventListener('change', () => { dirty = true; });
+let lastFrameAt = 0;
 (function loop() {
   requestAnimationFrame(loop);
   if (document.hidden) return;
   controls.update();
   if (updateKeys()) dirty = true;
-  if (dirty) {
+  const now = performance.now();
+  // Camera interaction renders immediately; sensor-driven redraws are capped at 30 fps.
+  const motionDue = motionDirty && now - lastFrameAt >= 33;
+  if (dirty || motionDue) {
     renderer.render(scene, camera);
     dirty = false;
+    motionDirty = false;
+    lastFrameAt = now;
   }
 })();
 
