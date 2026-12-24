@@ -869,7 +869,7 @@ elseif(TCMT_LINUX)
     )
 endif()
 
-# Inject the labelled version (ALPHA_0.0.80), not PROJECT_VERSION; see the
+# Inject the labelled version (ALPHA_0.0.90), not PROJECT_VERSION; see the
 # TCMT_VERSION_DISPLAY comment in the root CMakeLists. The UI and MCP show
 # this string.
 target_compile_definitions(TCMTCore PUBLIC

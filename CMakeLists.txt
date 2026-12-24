@@ -20,10 +20,10 @@ project(TCMT-M
     LANGUAGES C CXX
 )
 
-# Version string shown to users, with the stage prefix: ALPHA_0.0.80.
+# Version string shown to users, with the stage prefix: ALPHA_0.0.90.
 #
 # Why not put it straight into project(VERSION): CMake only accepts pure
-# numbers like major.minor.patch[.tweak], and ALPHA_0.0.80 makes configure
+# numbers like major.minor.patch[.tweak], and ALPHA_0.0.90 makes configure
 # fail. So the number is kept for CMake, the labelled string is assembled
 # here once and injected as a compile definition by src/CMakeLists.txt.
 #
