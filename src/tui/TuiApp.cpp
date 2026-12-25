@@ -445,6 +445,24 @@ EntranceFrame NextEntranceFrame(int& frame, int rows, int cols, bool enabled = t
     const int H = startH + (rows - startH) * eased / 1000;
     return {W, H, (cols - W) / 2, (rows - H) / 2, frame < kEntranceFrames};
 }
+// While an overlay page (detail, settings, help, connections) is being drawn,
+// clip curses output to its frame rectangle. The overlay layouts target the
+// frame size, but a few grids (disk capacity columns, SMART cells, network
+// chart axes) assume a minimum width; without this clip their cells land
+// outside the growing entrance frame and read as a colour flash on slower
+// terminals (notably Windows conhost) while the frame expands.
+struct ScopedClip {
+#ifdef TCMT_TUI_NOTCURSES
+    ScopedClip(int y, int x, int h, int w) { tcmt_SetClipRect(y, x, h, w); }
+    ~ScopedClip() { tcmt_ClearClipRect(); }
+#else
+    // PDCurses has no output clip; the overlays' own width guards apply.
+    ScopedClip(int, int, int, int) {}
+#endif
+    ScopedClip(const ScopedClip&) = delete;
+    ScopedClip& operator=(const ScopedClip&) = delete;
+};
+
 // Left navigation sidebar on the dashboard. It only appears when the terminal
 // has enough room to keep both dashboard columns usable next to it.
 constexpr int kSidebarMinCols = 100;
@@ -2358,6 +2376,7 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     const int textX = x0 + 3;
@@ -2605,6 +2624,7 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
     const int x0 = std::max(1, (cols - W) / 2);
     const int y0 = 2;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     mvwprintw(stdscr, y0, x0 + 3, " Key Bindings ");
@@ -2701,6 +2721,7 @@ void TuiApp::RenderConnectionsList(int rows, int cols, int ch) {
     const int x0 = std::max(1, (cols - W) / 2);
     const int y0 = std::max(1, (rows - H) / 2);
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     mvwprintw(stdscr, y0, x0 + 3, " %s ",
@@ -2806,6 +2827,7 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -3024,6 +3046,7 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -3212,6 +3235,7 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -3320,6 +3344,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -3362,8 +3387,12 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     // right-hand column beside the volume list so the page does not spend its
     // width on two short stacks; on a narrow one it falls back under the list.
     const int nVol = (std::min)(3, static_cast<int>(data.disks.size()));
+    // One chart column needs at least 20 cells (9-cell value axis + 4-cell
+    // minimum plot + gaps). Below that the columns would run past the frame
+    // edge, so drop the capacity band until the frame is wide enough.
     bool capReady = !data.disks.empty() && uiOptions_.charts &&
-                    data.diskUsageHistory.size() >= data.disks.size();
+                    data.diskUsageHistory.size() >= data.disks.size() &&
+                    W - 6 >= 20 * nVol;
     if (capReady) {
         bool anyHistory = false;
         for (int k = 0; k < nVol; ++k) {
@@ -3684,6 +3713,7 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -3874,6 +3904,7 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);
@@ -4225,6 +4256,7 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     const int x0 = entrance.x0;
     const int y0 = entrance.y0;
 
+    ScopedClip clip(y0, x0, H, W);
     erase();
     DrawOverlayFrame(y0, x0, W, H);
     wattron(stdscr, A_BOLD);

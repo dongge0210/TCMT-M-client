@@ -7,6 +7,7 @@
 - 设计原型 `designs/attitude-3d.html`：午夜蓝 MacBook Air M2 模型（真实配列键盘图标、生成壁纸 `designs/assets/screen-wallpaper.jpg`、左侧 MagSafe/USB-C/耳机孔、Apple logo 轮廓贴图、去顶部 HUD）、按需渲染与 DPR/阴影降本（`dc5c542d`、`0a51dc89`）；`designs/vendor/three` 的 `generateUUID` 改 crypto 随机（`2a7c6227`）；`MotionHTTPServer` 空闲连接不阻塞、`ipc-client` 超时/串行轮询/在线状态（`950a8ec4`）。
 - 2026-12-25 修复 TUI PowerShell 配色：`NotcursesCompat.cpp` 在 Windows 上把语义色固定为显式 RGB（强调蓝改浅蓝 `#7CB8FF`、警告琥珀 `#FFD75F`、绿/青/红/白配套提亮），避免 conhost 调色板把详情页图表显示成紫色、把温度告警显示成深蓝（`cf9953a4`）。notcurses 子模块更新到 `4a2cd4d`（合并上游 master，保留 Windows 清屏后光标归位修复，`c71e54f7`）。
 - 验证：macOS `cmake --build build -j8`（含 notcurses 兼容层）0 错误；Windows 实机配色行为待用户确认。这两个提交尚未推送。
+- 2026-12-25 修复 Windows 详情页入场动画的颜色爆闪：动画帧尚未铺满时布局仍按最终宽度绘制，磁盘容量图表（每卷最小 20 列）、SMART 网格、网络分栏坐标轴等会画到动画框外。`NotcursesCompat` 新增输出裁剪矩形 `tcmt_SetClipRect/ClearClipRect`（按显示列右截断且不拆分 UTF-8/宽字符），`TuiApp` 在所有叠加页面绘制入口按当前帧矩形裁剪；帧未铺满时暂不绘制放不下的磁盘容量图表。
 
 ## 2026-12-17 — notcurses MSVC 兼容
 

@@ -42,6 +42,12 @@ uint32_t g_defBg = 0;
 bool g_haveDefFg = false;
 bool g_haveDefBg = false;
 
+// Optional output clip (half-open cell rectangle). Detail and settings
+// overlays turn this on while their entrance frame is still growing and turn
+// it off once the frame fills the terminal; see tcmt_SetClipRect().
+bool g_clipActive = false;
+int g_clipY0 = 0, g_clipX0 = 0, g_clipY1 = 0, g_clipX1 = 0;
+
 std::deque<int> g_input;
 std::deque<MEVENT> g_mice;
 
@@ -266,8 +272,71 @@ void ApplyAttr(chtype attr) {
     ncplane_set_styles(g_plane, StyleOf(attr));
 }
 
+// Minimal display width used only for clipping: exactness matters at the cut
+// edge, where a wide glyph must never be split across the clip boundary.
+static int ClipCodepointWidth(uint32_t cp) {
+    if (cp == 0 || cp < 0x20 || (cp >= 0x7F && cp < 0xA0)) return 0;   // control
+    // Combining marks (common blocks; zero width).
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F)) return 0;
+    // East Asian wide / fullwidth blocks and emoji.
+    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+        (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFE10 && cp <= 0xFE19) || (cp >= 0xFE30 && cp <= 0xFE6F) ||
+        (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+        (cp >= 0x1F300 && cp <= 0x1FAFF) || (cp >= 0x20000 && cp <= 0x3FFFD)) return 2;
+    return 1;
+}
+
+static size_t DecodeUtf8(const std::string& s, size_t i, uint32_t* cp) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) { *cp = c; return 1; }
+    int extra = 0;
+    uint32_t v = 0;
+    if ((c & 0xE0) == 0xC0) { v = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { v = c & 0x0F; extra = 2; }
+    else if ((c & 0xF8) == 0xF0) { v = c & 0x07; extra = 3; }
+    else { *cp = 0xFFFDu; return 1; }
+    if (i + static_cast<size_t>(extra) >= s.size()) { *cp = 0xFFFDu; return 1; }
+    for (int k = 1; k <= extra; ++k) {
+        const unsigned char cc = static_cast<unsigned char>(s[i + static_cast<size_t>(k)]);
+        if ((cc & 0xC0) != 0x80) { *cp = 0xFFFDu; return 1; }
+        v = (v << 6) | (cc & 0x3F);
+    }
+    *cp = v;
+    return static_cast<size_t>(extra + 1);
+}
+
+// Keep the longest prefix of s that fits in maxCols display cells without
+// splitting a UTF-8 code point or a wide glyph.
+static std::string ClipTextToColumns(const std::string& s, int maxCols) {
+    if (maxCols <= 0) return std::string();
+    int cols = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        uint32_t cp = 0;
+        const size_t len = DecodeUtf8(s, i, &cp);
+        const int w = ClipCodepointWidth(cp);
+        if (cols + w > maxCols) break;
+        cols += w;
+        i += len;
+    }
+    return s.substr(0, i);
+}
+
 void PutAt(int y, int x, const std::string& text, chtype attr) {
     if (!g_plane) return;
+    if (g_clipActive) {
+        // Overlay entrance clips: drop cells outside the frame and truncate
+        // text on the right edge instead of letting it bleed across the screen.
+        if (y < g_clipY0 || y >= g_clipY1 || x < g_clipX0 || x >= g_clipX1) return;
+        const std::string clipped = ClipTextToColumns(text, g_clipX1 - x);
+        if (clipped.empty()) return;
+        ApplyAttr(attr);
+        ncplane_putstr_yx(g_plane, y, x, clipped.c_str());
+        return;
+    }
     ApplyAttr(attr);
     ncplane_putstr_yx(g_plane, y, x, text.c_str());
 }
@@ -381,6 +450,38 @@ int TranslateInput(const ncinput& ni) {
 }
 
 }  // namespace
+
+void tcmt_SetClipRect(int y, int x, int h, int w) {
+    if (!g_plane || h <= 0 || w <= 0) {
+        // Empty clip: drop all output until the next reset.
+        g_clipActive = true;
+        g_clipY0 = g_clipY1 = 0;
+        g_clipX0 = g_clipX1 = 0;
+        return;
+    }
+    unsigned py = 0, px = 0;
+    ncplane_dim_yx(g_plane, &py, &px);
+    const int y0 = std::max(0, y);
+    const int x0 = std::max(0, x);
+    const int y1 = std::min(static_cast<int>(py), y + h);
+    const int x1 = std::min(static_cast<int>(px), x + w);
+    if (y0 >= y1 || x0 >= x1) {
+        g_clipActive = true;
+        g_clipY0 = g_clipY1 = y0;
+        g_clipX0 = g_clipX1 = x0;
+        return;
+    }
+    if (y0 == 0 && x0 == 0 && y1 == static_cast<int>(py) && x1 == static_cast<int>(px)) {
+        // Full-screen frame: clipping adds nothing, keep the fast path.
+        g_clipActive = false;
+        return;
+    }
+    g_clipActive = true;
+    g_clipY0 = y0; g_clipX0 = x0;
+    g_clipY1 = y1; g_clipX1 = x1;
+}
+
+void tcmt_ClearClipRect() { g_clipActive = false; }
 
 WINDOW* initscr() {
     notcurses_options opts{};

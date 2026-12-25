@@ -153,6 +153,13 @@ int mvhline(int y, int x, chtype ch, int n);
 int mvwvline(WINDOW* win, int y, int x, chtype ch, int n);
 int mvwaddnstr(WINDOW* win, int y, int x, const char* str, int n);
 
+// Restrict subsequent text/glyph output to the half-open cell rectangle
+// [y, y + h) x [x, x + w), intersected with the plane. Used while an overlay's
+// entrance animation is still smaller than the terminal so content laid out
+// for the frame size cannot spill (coloured) cells outside the growing frame.
+void tcmt_SetClipRect(int y, int x, int h, int w);
+void tcmt_ClearClipRect();
+
 // Input
 int getch();
 int ungetch(int ch);
@@ -204,3 +211,5 @@ using ::is_termresized;
 using ::resize_term;
 using ::resizeterm;
 using ::touchwin;
+using ::tcmt_SetClipRect;
+using ::tcmt_ClearClipRect;
