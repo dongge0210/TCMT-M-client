@@ -182,11 +182,44 @@ static bool PalIndexToRgb(int idx, uint32_t* rgb) {
 // into maroon. Use palette indices there, and only spell out RGB for the
 // legacy conhost palette (which maps them too dark). Red is the exception:
 // pair 4 is the warning/critical colour and needs to stay readable, so use a
-// light red explicitly everywhere.
+// light red explicitly everywhere. Windows is the other exception: its
+// semantic roles are pinned to explicit RGB below (light blue accents and
+// amber warnings) so conhost and Windows Terminal both render them clearly.
 static constexpr uint32_t kLightRed = 0xff5f5fu;
+
+#ifdef _WIN32
+// Windows hosts disagree on what the low palette indices mean: the legacy
+// PowerShell conhost table is dark (and ordered BGR), Windows Terminal follows
+// whatever colour scheme the user picked, and notcurses may quantize RGB down
+// to an index when the host does not advertise truecolor. Paint the semantic
+// TUI roles with explicit readable RGB on Windows so the detail charts cannot
+// turn purple and temperature/warning text cannot collapse into dark blue.
+// The accent blue is deliberately a light blue, readable on the classic
+// PowerShell dark-blue background.
+static bool WindowsSemanticRgb(int idx, uint32_t* rgb) {
+    switch (idx) {
+        case COLOR_BLACK:   *rgb = 0x000000u; return true;
+        case COLOR_RED:     *rgb = 0xff6b6bu; return true;
+        case COLOR_GREEN:   *rgb = 0x5fd75fu; return true;
+        case COLOR_YELLOW:  *rgb = 0xffd75fu; return true;
+        case COLOR_BLUE:    *rgb = 0x7cb8ffu; return true;
+        case COLOR_MAGENTA: *rgb = 0xd79bffu; return true;
+        case COLOR_CYAN:    *rgb = 0x5fd7ffu; return true;
+        case COLOR_WHITE:   *rgb = 0xe6edf3u; return true;
+        case 12:            *rgb = 0x7cb8ffu; return true; // bright-blue accent -> light blue
+        default:            return false;
+    }
+}
+#endif
 
 static void SetFgIndex(int idx) {
     uint32_t rgb;
+#ifdef _WIN32
+    if (idx >= 0 && WindowsSemanticRgb(idx, &rgb)) {
+        SetRgbFg(rgb);
+        return;
+    }
+#endif
     if (idx < 0) ncplane_set_fg_default(g_plane);
     else if (LegacyConsolePalette()) {
         if (PalIndexToRgb(idx, &rgb)) SetRgbFg(rgb);
@@ -200,6 +233,12 @@ static void SetFgIndex(int idx) {
 
 static void SetBgIndex(int idx) {
     uint32_t rgb;
+#ifdef _WIN32
+    if (idx >= 0 && WindowsSemanticRgb(idx, &rgb)) {
+        SetRgbBg(rgb);
+        return;
+    }
+#endif
     if (idx < 0) ncplane_set_bg_default(g_plane);
     else if (LegacyConsolePalette()) {
         if (PalIndexToRgb(idx, &rgb)) SetRgbBg(rgb);
