@@ -127,7 +127,9 @@ int main(int argc, char* argv[]) {
         if (cfg.Load()) {
             Logger::Info("Config loaded: " + cfg.GetPath());
             std::string logLevel = cfg.GetString("logging.level", "info");
-            if (logLevel == "debug")
+            if (logLevel == "trace")
+                Logger::SetLogLevel(LOG_TRACE);
+            else if (logLevel == "debug")
                 Logger::SetLogLevel(LOG_DEBUG);
             else if (logLevel == "warning")
                 Logger::SetLogLevel(LOG_WARNING);
@@ -147,6 +149,7 @@ int main(int argc, char* argv[]) {
             jsonMode = true;
             break;
         }
+        else if (std::string(argv[i]) == "--trace") Logger::SetLogLevel(LOG_TRACE);
         else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
         else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
     }

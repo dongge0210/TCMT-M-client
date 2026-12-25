@@ -138,6 +138,24 @@ static std::string MacLogPath(const char* name) {
     return dir + "/" + name;
 }
 
+// The config lives in Application Support so it does not depend on the working
+// directory (Finder/open and Xcode launch the bundle with an unwritable cwd).
+// Copy a legacy config next to the launch directory once, if one exists.
+static std::string MacConfigPath() {
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return "system_monitor.json";
+    const std::string dir = std::string(home) + "/Library/Application Support/TCMT-M";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = dir + "/system_monitor.json";
+    if (!std::filesystem::exists(path, ec) &&
+        std::filesystem::exists("system_monitor.json", ec)) {
+        std::filesystem::copy_file("system_monitor.json", path,
+            std::filesystem::copy_options::skip_existing, ec);
+    }
+    return path;
+}
+
 // ── Exit watchdog ───────────────────────────────────────────────────────────
 // A forked child that survives SIGKILL and crashes. It waits on a pipe; a
 // clean shutdown writes 'Q' before the parent exits. EOF without that byte
@@ -661,7 +679,7 @@ static std::string SmartAttrsToJson(const PhysicalDiskSmartData& src) {
 // on the TUI settings page (press S) and persisted to system_monitor.json
 // (server.*). The TUI handler stores a pending copy here; the monitor loop
 // applies it (restart the probe) on its own thread.
-static ConfigManager g_cfg("system_monitor.json");
+static ConfigManager g_cfg(MacConfigPath());
 static std::mutex s_settingsMutex;
 static bool s_settingsPending = false;
 static tcmt::ServerSettings s_pendingSettings;
@@ -772,7 +790,9 @@ int main(int argc, char* argv[]) {
             Logger::Info("Config loaded: " + g_cfg.GetPath());
             // Apply config-driven settings
             std::string logLevel = g_cfg.GetString("logging.level", "info");
-            if (logLevel == "debug")
+            if (logLevel == "trace")
+                Logger::SetLogLevel(LOG_TRACE);
+            else if (logLevel == "debug")
                 Logger::SetLogLevel(LOG_DEBUG);
             else if (logLevel == "warning")
                 Logger::SetLogLevel(LOG_WARNING);
@@ -801,6 +821,7 @@ int main(int argc, char* argv[]) {
     bool jsonMode = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--json") jsonMode = true;
+        else if (std::string(argv[i]) == "--trace") Logger::SetLogLevel(LOG_TRACE);
         else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
         else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
     }
@@ -1150,11 +1171,16 @@ int main(int argc, char* argv[]) {
     uiOptions.hover = g_cfg.GetBool("ui.hover", true);
     uiOptions.charts = g_cfg.GetBool("ui.charts", true);
     uiOptions.tempNaWarn = g_cfg.GetBool("ui.temp_na_warn", true);
+    uiOptions.animations = g_cfg.GetBool("ui.animations", true);
+    Logger::Info(std::string("UI options: hover=") + (uiOptions.hover ? "on" : "off")
+                 + ", charts=" + (uiOptions.charts ? "on" : "off")
+                 + ", animations=" + (uiOptions.animations ? "on" : "off"));
     tuiApp.SetUiOptions(uiOptions);
     tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
         g_cfg.SetBool("ui.hover", o.hover);
         g_cfg.SetBool("ui.charts", o.charts);
         g_cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
+        g_cfg.SetBool("ui.animations", o.animations);
         g_cfg.Save();
     });
 

@@ -8,7 +8,7 @@ TCMT-M is a cross-platform system telemetry and hardware monitoring toolkit writ
 
 The project focuses on collecting and presenting system and hardware information through platform-specific implementations, with a shared architecture for data handling and multiple data consumers.
 
-**Project Status:** ALPHA — `0.0.80`
+**Project Status:** ALPHA — `0.0.90`
 
 ---
 

@@ -29,6 +29,7 @@ constexpr CfgKey kClientConfigKeys[] = {
     {"ui.hover", CfgType::Bool},
     {"ui.charts", CfgType::Bool},
     {"ui.temp_na_warn", CfgType::Bool},
+    {"ui.animations", CfgType::Bool},
 };
 
 const CfgKey* FindCfgKey(const std::string& key) {
@@ -114,6 +115,7 @@ std::string BuildConfigSnapshotJson(const ConfigManager& cfg, int sampleInterval
     j["ui.hover"] = cfg.GetBool("ui.hover", true);
     j["ui.charts"] = cfg.GetBool("ui.charts", true);
     j["ui.temp_na_warn"] = cfg.GetBool("ui.temp_na_warn", true);
+    j["ui.animations"] = cfg.GetBool("ui.animations", true);
     return j.dump();
 }
 

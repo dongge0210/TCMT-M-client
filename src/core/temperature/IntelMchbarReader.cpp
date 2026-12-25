@@ -73,18 +73,16 @@ std::vector<MchbarSensor> IntelMchbarReader::ReadAll() {
 
     // Read IMC temperature via PCODE mailbox command 0x01
     uint32_t imcRaw = PcodeRead(s_pa, s_mchbarAddr + PCODE_MBOX_CMD, 0x01);
-    if (imcRaw != 0xFFFFFFFF && imcRaw != 0) {
-        double temp = (double)(imcRaw & 0xFF);
-        if (temp > 10 && temp < 125)
-            result.push_back({"IMC Temp (PCODE)", temp});
+    const uint8_t imcByte = static_cast<uint8_t>(imcRaw & 0xFF);
+    if (imcRaw != 0xFFFFFFFF && imcRaw != 0 && imcByte != 0 && imcByte != 0xFF) {
+        result.push_back({"IMC Temp (PCODE)", static_cast<double>(imcByte)});
     }
 
     // Try SoC temperature via PCODE mailbox command 0x2A
     uint32_t socRaw = PcodeRead(s_pa, s_mchbarAddr + PCODE_MBOX_CMD, 0x2A);
-    if (socRaw != 0xFFFFFFFF && socRaw != 0) {
-        double temp = (double)(socRaw & 0xFF);
-        if (temp > 10 && temp < 125)
-            result.push_back({"SoC Temp (PCODE)", temp});
+    const uint8_t socByte = static_cast<uint8_t>(socRaw & 0xFF);
+    if (socRaw != 0xFFFFFFFF && socRaw != 0 && socByte != 0 && socByte != 0xFF) {
+        result.push_back({"SoC Temp (PCODE)", static_cast<double>(socByte)});
     }
 
     return result;

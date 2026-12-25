@@ -15,15 +15,15 @@ if(APPLE)
 endif()
 
 project(TCMT-M
-    VERSION 0.0.80
+    VERSION 0.0.90
     DESCRIPTION "TCMT Windows Client - Cross-platform hardware monitoring tool"
     LANGUAGES C CXX
 )
 
-# Version string shown to users, with the stage prefix: ALPHA_0.0.80.
+# Version string shown to users, with the stage prefix: ALPHA_0.0.90.
 #
 # Why not put it straight into project(VERSION): CMake only accepts pure
-# numbers like major.minor.patch[.tweak], and ALPHA_0.0.80 makes configure
+# numbers like major.minor.patch[.tweak], and ALPHA_0.0.90 makes configure
 # fail. So the number is kept for CMake, the labelled string is assembled
 # here once and injected as a compile definition by src/CMakeLists.txt.
 #
@@ -95,7 +95,11 @@ include(Dependencies)
 # option also switches the bundle to the get-task-allow entitlements, without
 # which macOS refuses to attach.
 option(TCMT_DEBUG_ATTACH "Build with debug info and a debuggable bundle signature" OFF)
+if(WIN32)
+option(TCMT_TUI_NOTCURSES "Build the TUI against notcurses instead of ncurses" ON)
+else()
 option(TCMT_TUI_NOTCURSES "Build the TUI against notcurses instead of ncurses" OFF)
+endif()
 if(TCMT_DEBUG_ATTACH)
     string(APPEND CMAKE_CXX_FLAGS_RELEASE " -g")
     string(APPEND CMAKE_C_FLAGS_RELEASE " -g")

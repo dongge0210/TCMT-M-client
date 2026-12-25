@@ -1,25 +1,27 @@
 # Session State (start: 2026-08-08)
 
-## 2026-12-17 — notcurses MSVC 兼容层完成（核心代码）
+## 2026-12-25 — 状态同步与 Windows 控制台配色
 
-- fork notcurses 新增 `src/compat/msvc/`：pthread（Win32 临界区/条件变量/线程/once）、unistd/io 宏映射、term.h/curses.h + tiparm 展开、stdatomic（Interlocked）、libunistring 最小实现（类别/字素/UTF-32→UTF-8）、msvc_time 声明；compat.c 的 MSVC 分支实现 clock_gettime/nanosleep/clock_nanosleep/gettimeofday/term 查询。
-- 核心源去 GNU 扩展：4 处 `typeof` 改显式类型、`atomic++` 改 atomic_fetch_add、fade.c 的 `<sys/time.h>` 加 Windows 守卫、`tty_check` 补 #else、windows.c 的 `\E` 改 `\x1b`、strcasecmp/strdup/fileno/open/read/write/close 等宏映射、restrict/ssize_t/fwide 兜底。
-- notcurses CMake 的 MSVC 分支：C17、核心目标 include 前置 `src/compat/msvc`、跳过 libunistring 探测、守卫 POSIX 编译选项和 /usr/local 路径。
-- 本机 macOS 重新配置/构建 notcurses-core 与 TCMT-M（TUI_NOTCURSES=ON）通过；MSVC 实机编译仍待验证。
+- 当前版本 `ALPHA_0.0.90`（六处版本位点一致，`f22a64cb` 补齐剩余部分）；分支 `fix/notcurses-msvc-compat`。
+- 2026-12-24 已完成并推送：温度哨兵过滤（`a3c65aaf`）、trace 日志级别与 `--trace`（`8bd031bc`）、TUI 侧栏/页面动画/内嵌日志页（`dda0817f`）、macOS 配置迁到 Application Support（`2179f525`）、Windows 退出看门狗在 Ctrl+C/控制台关闭时静默（`9e2b1db4`）。
+- 设计原型 `designs/attitude-3d.html`：午夜蓝 MacBook Air M2 模型（真实配列键盘图标、生成壁纸 `designs/assets/screen-wallpaper.jpg`、左侧 MagSafe/USB-C/耳机孔、Apple logo 轮廓贴图、去顶部 HUD）、按需渲染与 DPR/阴影降本（`dc5c542d`、`0a51dc89`）；`designs/vendor/three` 的 `generateUUID` 改 crypto 随机（`2a7c6227`）；`MotionHTTPServer` 空闲连接不阻塞、`ipc-client` 超时/串行轮询/在线状态（`950a8ec4`）。
+- 2026-12-25 修复 TUI PowerShell 配色：`NotcursesCompat.cpp` 在 Windows 上把语义色固定为显式 RGB（强调蓝改浅蓝 `#7CB8FF`、警告琥珀 `#FFD75F`、绿/青/红/白配套提亮），避免 conhost 调色板把详情页图表显示成紫色、把温度告警显示成深蓝（`cf9953a4`）。notcurses 子模块更新到 `4a2cd4d`（合并上游 master，保留 Windows 清屏后光标归位修复，`c71e54f7`）。
+- 验证：macOS `cmake --build build -j8`（含 notcurses 兼容层）0 错误；Windows 实机配色行为待用户确认。这两个提交尚未推送。
+- 2026-12-25 修复 Windows 详情页入场动画的颜色爆闪：动画帧尚未铺满时布局仍按最终宽度绘制，磁盘容量图表（每卷最小 20 列）、SMART 网格、网络分栏坐标轴等会画到动画框外。`NotcursesCompat` 新增输出裁剪矩形 `tcmt_SetClipRect/ClearClipRect`（按显示列右截断且不拆分 UTF-8/宽字符），`TuiApp` 在所有叠加页面绘制入口按当前帧矩形裁剪；帧未铺满时暂不绘制放不下的磁盘容量图表。
 
-## 2026-12-17 — notcurses MSVC 兼容（头文件与 TUI 条件分支）
+## 2026-12-17 — notcurses MSVC 兼容
 
-- fork notcurses `include/notcurses/{notcurses,nckeys,direct}.h`：对真正的 MSVC cl.exe（`_MSC_VER && !__clang__`）把 GNU `__attribute__` 定义为空宏、`API` 置空；`ncport.h` 的 Windows 分支由 `__MINGW32__` 改为 `_WIN32`，MSVC 不再误包含 `<netinet/in.h>` / `<sys/endian.h>`（fork 提交 `9c0c8fa`）。
-- `src/tui/TuiApp.cpp:4822` resize 探测拆成三路：PDCurses / Windows(notcurses，仅 getmaxyx，尺寸由 NCKEY_RESIZE 更新) / POSIX ioctl，避免 notcurses 在 MSVC 下编译 POSIX `struct winsize`/`ioctl`。
-- 验证：本机 CMake 构建 `TCMT_TUI_NOTCURSES=ON` 的 Debug 全量通过（仅 notcurses 手工静态库自带的 deployment-target 链接警告）。fork 提交与父仓指针都尚未 push。
-- 尚未做：notcurses C 源码仍是 `__MINGW32__` + pthread 体系（24 个文件按 MinGW 分流），CMake 仍没有 Windows notcurses 构建规则/工程文件。
-
-## 2026-12-17 — 子模块许可与 notcurses fork
-
-- `THIRD_PARTY_NOTICES.md` 补齐 12 个子模块：新增 ncurses（MIT-style）、notcurses（Apache-2.0 + COPYRIGHT 里的 ncart.c MIT 声明），填上 PDCurses 固定 revision，更新 .NET 表里 Avalonia 12.2.2 / Serilog.Sinks.File 8.0.0。
-- `LICENSES/` 不再是空目录：按声明里的链接放入各子模块原始许可文本（Apache-2.0、BSD-2-Clause、BSD-3-Clause、curl + 其 ISC/BSD-4-Clause-UC、SQLite、nlohmann-json、libpsl、ncurses、notcurses、USBMonitor-cpp、PDCurses 公共领域声明）；`libusb_scsi_command` 仓库内无许可文件，仍只做参考且不进产物。
-- `.gitmodules` 的 notcurses 从 `dankamongmen/notcurses` 改为 `dongge0210/notcurses.git`（同一 pinned commit `9641635`），本地子模块远端已 sync。
-- 全部许可文件/子模块哈希已用脚本对照 `git submodule status` 校验通过。
+- 完整记录见 `docs/notcurses-msvc-compat.md`。
+- fork `dongge0210/notcurses` master `5502d52`：MSVC 垫片（pthread/unistd/term/stdatomic/libunistring）、
+  源码去 GNU 扩展、CMake MSVC 核心构建、运行期修复（cbreak 模式、协作式取消 + cleanup 栈、
+  Windows 直接 UTF-8 输入解码、强制 `caps.utf8`、控制台 resize 检测、静态库与导入库同名冲突）。
+- 父仓 `fix/notcurses-msvc-compat` `c16ecddf`：Windows 默认启用 notcurses（CMake + MSBuild）、
+  `Notcurses.vcxproj` 跟随默认工具集并补 Win32 配置、TUI 适配层（`is_termresized`、clear 全量重绘、
+  索引转 RGB、notcurses 下强制 UTF-8）、CI workflow；子模块已对齐 `5502d52`。
+- 真实 cl.exe CI 全绿（严格编译，无任何警告屏蔽）：`49999614923`（`c16ecddf`）13 步覆盖
+  notcurses 三目标 + `Notcurses.vcxproj` + TCMT 库目录冒烟链接 + TCMT TUI/全量编译。
+- 未闭合：刷新率过慢（`TCMT_RENDER_STATS=1` 计时日志已加，待实机数据）、非 debug 下
+  Windows Terminal/PS 判断（需现象）；完整 `TCMT.exe` 链接已在 CI 通过（run `50039557385`，`5e5beab4`）。
 
 ## 2026-12-16 — CMake/MSVC 构建一致性收尾
 
@@ -38,7 +40,7 @@
 
 ## 2026-12-06 — 版本更新
 
-- 当前版本更新为 `ALPHA_0.0.80`，同步 CMake、C++ 兜底值、Avalonia、MCP 和项目说明。
+- 当前版本更新为 `ALPHA_0.0.90`，同步 CMake、C++ 兜底值、Avalonia、MCP 和项目说明。
 
 ## 2026-12-04 — PR 134 安全检查与 review 反馈处理
 

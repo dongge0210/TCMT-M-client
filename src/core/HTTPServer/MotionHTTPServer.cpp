@@ -4,6 +4,8 @@
 #include "../Utils/ThreadName.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <cerrno>
 #include <unistd.h>
 #include <cstring>
 #include <sstream>
@@ -25,7 +27,7 @@ bool MotionHTTPServer::Start(int port, Handler handler) {
     if (bind(_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
         Logger::Error("MotionHTTPServer: bind failed"); close(_fd); _fd = -1; return false;
     }
-    if (listen(_fd, 2) < 0) {
+    if (listen(_fd, 64) < 0) {
         Logger::Error("MotionHTTPServer: listen failed"); close(_fd); _fd = -1; return false;
     }
     _running = true;
@@ -62,20 +64,43 @@ int MotionHTTPServer::ActiveClients() const {
     return 0;
 }
 
+static bool SendAll(int fd, const char* data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = send(fd, data + sent, len - sent, 0);
+        if (n > 0) { sent += static_cast<size_t>(n); continue; }
+        if (n < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+}
+
 void MotionHTTPServer::AcceptLoop() {
     tcmt::SetCurrentThreadName("motion-http");
     while (_running) {
+        // Poll the listening socket with a timeout so Stop() is prompt and a
+        // connection flood cannot spin this loop.
+        pollfd listenFd{_fd, POLLIN, 0};
+        if (poll(&listenFd, 1, 500) <= 0) continue;
+
         sockaddr_in client{};
         socklen_t len = sizeof(client);
         int clientFd = accept(_fd, (sockaddr*)&client, &len);
         if (clientFd < 0) continue;
         s_connCount++;
 
-        // Single-threaded accept loop: a client that connects but never sends
-        // (browser speculative/idle connections) would block recv() forever
-        // and stall the whole server. Drop silent connections after 3s.
+        // Browsers open speculative/preconnect sockets that never send a
+        // request. Wait briefly for the request headers, then drop them so
+        // one idle socket cannot stall the single-threaded loop.
+        pollfd clientPoll{clientFd, POLLIN, 0};
+        if (poll(&clientPoll, 1, 500) <= 0) {
+            s_connCount--;
+            close(clientFd);
+            continue;
+        }
         timeval tv{};
-        tv.tv_sec = 3;
+        tv.tv_sec = 0;
+        tv.tv_usec = 300 * 1000;
         setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         // Read request
@@ -107,7 +132,7 @@ void MotionHTTPServer::AcceptLoop() {
                 "Access-Control-Max-Age: 86400\r\n"
                 "Content-Length: 0\r\n"
                 "Connection: close\r\n\r\n";
-            send(clientFd, r.c_str(), r.size(), 0);
+            SendAll(clientFd, r.c_str(), r.size());
             s_connCount--;
             close(clientFd);
             continue;
@@ -129,7 +154,7 @@ void MotionHTTPServer::AcceptLoop() {
              << body;
 
         std::string r = resp.str();
-        send(clientFd, r.c_str(), r.size(), 0);
+        SendAll(clientFd, r.c_str(), r.size());
         s_connCount--;
         close(clientFd);
     }

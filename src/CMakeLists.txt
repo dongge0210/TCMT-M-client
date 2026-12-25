@@ -144,9 +144,6 @@ if(TCMT_WINDOWS OR TCMT_MACOS OR TCMT_LINUX)
     )
 endif()
 if(TCMT_TUI_NOTCURSES)
-    if(TCMT_WINDOWS)
-        message(FATAL_ERROR "TCMT_TUI_NOTCURSES is not wired for the Windows build yet")
-    endif()
     list(APPEND TUI_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/tui/NotcursesCompat.cpp
     )
@@ -872,7 +869,7 @@ elseif(TCMT_LINUX)
     )
 endif()
 
-# Inject the labelled version (ALPHA_0.0.80), not PROJECT_VERSION; see the
+# Inject the labelled version (ALPHA_0.0.90), not PROJECT_VERSION; see the
 # TCMT_VERSION_DISPLAY comment in the root CMakeLists. The UI and MCP show
 # this string.
 target_compile_definitions(TCMTCore PUBLIC
@@ -892,7 +889,7 @@ target_compile_definitions(TCMT-M PRIVATE APP_VERSION="${TCMT_VERSION_DISPLAY}")
 target_link_libraries(TCMT-M PRIVATE TCMTCore)
 if(TCMT_MACOS)
     target_link_libraries(TCMT-M PRIVATE ${CURSES_LIBRARIES})
-elseif(TCMT_WINDOWS)
+elseif(TCMT_WINDOWS AND NOT TCMT_TUI_NOTCURSES)
     target_link_libraries(TCMT-M PRIVATE pdcurses)
 endif()
 
@@ -927,24 +924,40 @@ if(TCMT_TUI_NOTCURSES)
         ${CMAKE_BINARY_DIR}/notcurses/include
         ${CMAKE_SOURCE_DIR}/build/notcurses/include
     )
-    set(TCMT_NOTCURSES_CORE_LIB
-        "${CMAKE_SOURCE_DIR}/build/notcurses/libnotcurses-core.a"
-        CACHE FILEPATH "Path to the notcurses core static library")
-    if(NOT EXISTS "${TCMT_NOTCURSES_CORE_LIB}")
-        message(FATAL_ERROR
-            "TCMT_TUI_NOTCURSES is ON but notcurses is not built: "
-            "${TCMT_NOTCURSES_CORE_LIB} was not found. Build the submodule first "
-            "(see docs) or pass -DTCMT_NOTCURSES_CORE_LIB=<path>.")
-    endif()
-    find_library(TCMT_UNISTRING_LIB unistring REQUIRED)
-    find_library(TCMT_ZLIB_LIB z REQUIRED)
-    target_link_libraries(TCMT-M PRIVATE
-        "${TCMT_NOTCURSES_CORE_LIB}"
-        ${TCMT_UNISTRING_LIB}
-        ${TCMT_ZLIB_LIB}
-        m
-    )
-    if(NOT TCMT_WINDOWS)
+    if(TCMT_WINDOWS)
+        # Build the notcurses core static library from the submodule with the
+        # MSVC-compatible settings (C only, no external multimedia/zlib needs).
+        if(NOT TARGET notcurses-core-static)
+            set(USE_CXX OFF CACHE BOOL "" FORCE)
+            set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+            set(USE_DEFLATE OFF CACHE BOOL "" FORCE)
+            set(USE_MULTIMEDIA none CACHE STRING "" FORCE)
+            set(BUILD_EXECUTABLES OFF CACHE BOOL "" FORCE)
+            set(BUILD_FFI_LIBRARY OFF CACHE BOOL "" FORCE)
+            set(USE_POC OFF CACHE BOOL "" FORCE)
+            set(USE_PANDOC OFF CACHE BOOL "" FORCE)
+            set(USE_STATIC ON CACHE BOOL "" FORCE)
+            add_subdirectory(third_party/notcurses "${CMAKE_BINARY_DIR}/notcurses" EXCLUDE_FROM_ALL)
+        endif()
+        target_link_libraries(TCMT-M PRIVATE notcurses-core-static)
+    else()
+        set(TCMT_NOTCURSES_CORE_LIB
+            "${CMAKE_SOURCE_DIR}/build/notcurses/libnotcurses-core.a"
+            CACHE FILEPATH "Path to the notcurses core static library")
+        if(NOT EXISTS "${TCMT_NOTCURSES_CORE_LIB}")
+            message(FATAL_ERROR
+                "TCMT_TUI_NOTCURSES is ON but notcurses is not built: "
+                "${TCMT_NOTCURSES_CORE_LIB} was not found. Build the submodule first "
+                "(see docs) or pass -DTCMT_NOTCURSES_CORE_LIB=<path>.")
+        endif()
+        find_library(TCMT_UNISTRING_LIB unistring REQUIRED)
+        find_library(TCMT_ZLIB_LIB z REQUIRED)
+        target_link_libraries(TCMT-M PRIVATE
+            "${TCMT_NOTCURSES_CORE_LIB}"
+            ${TCMT_UNISTRING_LIB}
+            ${TCMT_ZLIB_LIB}
+            m
+        )
         target_link_libraries(TCMT-M PRIVATE ${CMAKE_DL_LIBS})
     endif()
 endif()

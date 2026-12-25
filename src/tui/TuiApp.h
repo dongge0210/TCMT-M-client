@@ -58,6 +58,7 @@ struct UiOptions {
     bool hover = true;         // highlight the panel or row under the pointer
     bool charts = true;        // draw the usage curves on the detail pages
     bool tempNaWarn = true;    // a sensor that went silent counts as a warning
+    bool animations = true;    // page entrance and startup transition animations
 };
 
 // Data snapshot for TUI rendering (filled by main thread)
@@ -476,8 +477,8 @@ struct TuiData {
 // code. Each platform builds its report once (DetectPlatformCaps in
 // TuiApp.cpp); everything else reads these flags.
 struct PlatformCaps {
-    bool inlineLogPage = false;        // in-TUI log page (L/Tab). Windows pairs the dashboard with its own window instead.
-    bool nativeLogWindow = false;      // OS-native log window exists (Win32 LogWindow / AppKit MacLogWindow).
+    bool inlineLogPage = false;        // in-TUI log page (L/Tab), available on every platform.
+    bool nativeLogWindow = false;      // optional OS-native log window (Win32 LogWindow / AppKit MacLogWindow).
     bool resizableTerminal = false;    // terminal reports live resize events (PDCurses is_termresized).
     bool wifiLocationServices = false; // macOS Location Services SSID flow (R key + guidance text).
 };
@@ -586,6 +587,7 @@ private:
     // panels actually drawn this frame, and a click inside a panel focuses
     // it. The focused panel's title chip is the active-surface cue.
     enum class PanelId {
+        Sidebar,
         Cpu, Gpu, Memory, Process, Core,
         Disk, PhysicalDisk, Network, WifiBluetooth,
         Temp, Power, Display, Accel, Tpm,
@@ -615,7 +617,7 @@ private:
     // that never see curses.h (ModuleCoordinator.cpp), and chtype is a curses
     // typedef. Callers pass the result straight to wattron/wattroff.
     unsigned long SeverityAttr(int pair) const;
-    void DrawHeader(WINDOW* win, const TuiData& data);
+    int DrawHeader(WINDOW* win, const TuiData& data, int row);
     // Whole-machine verdict on the status row; returns the display columns it
     // used so the row's other occupants (stale chip, update banner) can be
     // placed after it.
@@ -750,6 +752,7 @@ private:
     // surface was keyboard-addressable before panels could be focused, and
     // keeping it keeps the arrow keys live from the first frame.
     PanelId focusedPanel_ = PanelId::Process;
+    int sidebarIndex_ = 0;                 // selected entry in the dashboard sidebar
     std::vector<PanelHit> panelHits_;   // panels drawn last frame, in draw order
 
     // Settings page state (press S): framed interactive form.
@@ -763,6 +766,10 @@ private:
     std::function<void(Lang)> languageHandler_;        // settings page: UI language
     std::string configuredLang_;                       // ui.language from config ("" = unset)
     bool settingsPage_ = false;
+    int settingsAnimFrame_ = 0;            // frames since the settings page opened
+    int detailAnimFrame_ = 0;              // frames since the active detail page opened
+    long long splashStartMs_ = 0;          // first loading frame (steady clock ms)
+    long long splashLoadedMs_ = 0;         // when loading completed (steady clock ms)
     bool helpPage_ = false;                // ? key-reference overlay (modal, like settings)
     bool connListPage_ = false;            // connections list overlay ('c' on the dashboard)
     bool cpuPage_ = false;                 // CPU detail overlay (Space on, or double-click, the CPU panel)

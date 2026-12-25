@@ -734,6 +734,7 @@ void DiskInfo::SampleIoRates(std::vector<PhysicalDiskSmartData>& disks) {
 #include <cctype>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -818,9 +819,8 @@ std::map<std::string, DiskCounters> ReadDiskstats() {
 
 double ReadMillidegreeCelsius(const std::string& path) {
     int64_t milli = 0;
-    if (!ReadInt64(path, milli)) return 0.0;
-    const double celsius = static_cast<double>(milli) / 1000.0;
-    return celsius > 0.0 && celsius <= 150.0 ? celsius : 0.0;
+    if (!ReadInt64(path, milli)) return std::nan("");
+    return static_cast<double>(milli) / 1000.0;
 }
 
 std::string RealPath(const std::string& path) {
@@ -932,7 +932,7 @@ bool ReadDiskTemperatureC(const std::string& device, double& celsius) {
     for (const std::string& root : hwmonRoots) {
         for (const std::string& hw : ListDir(root, "hwmon")) {
             const double value = ReadMillidegreeCelsius(root + hw + "/temp1_input");
-            if (value > 0.0) {
+            if (std::isfinite(value) && value != 0.0 && value > -273.0) {
                 celsius = value;
                 return true;
             }
@@ -968,7 +968,7 @@ bool ReadDiskTemperatureC(const std::string& device, double& celsius) {
         if (!matches) continue;
 
         const double value = ReadMillidegreeCelsius(base + "/temp1_input");
-        if (value > 0.0) {
+        if (std::isfinite(value) && value != 0.0 && value > -273.0) {
             celsius = value;
             return true;
         }
@@ -1201,7 +1201,8 @@ void DiskInfo::CollectSmartData(SystemInfo& sysInfo) {
 
         // Temperature from NVMe hwmon or drivetemp works without privileges.
         double hwmonTemp = 0.0;
-        if (tcmt::linux::ReadDiskTemperatureC(name, hwmonTemp)) {
+        const bool haveHwmonTemp = tcmt::linux::ReadDiskTemperatureC(name, hwmonTemp);
+        if (haveHwmonTemp) {
             pd.temperature = hwmonTemp;
         }
 
@@ -1213,7 +1214,7 @@ void DiskInfo::CollectSmartData(SystemInfo& sysInfo) {
             pd.smartEnabled = false;
             pd.healthPercentage = 0;
         }
-        if (pd.temperature <= 0.0 && hwmonTemp > 0.0) pd.temperature = hwmonTemp;
+        if (pd.temperature <= 0.0 && haveHwmonTemp) pd.temperature = hwmonTemp;
 
         const auto io = ioDeltas.find(name);
         if (io != ioDeltas.end()) {
