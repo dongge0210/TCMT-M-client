@@ -1,5 +1,13 @@
 # Session State (start: 2026-08-08)
 
+## 2026-12-25 — 状态同步与 Windows 控制台配色
+
+- 当前版本 `ALPHA_0.0.90`（六处版本位点一致，`f22a64cb` 补齐剩余部分）；分支 `fix/notcurses-msvc-compat`。
+- 2026-12-24 已完成并推送：温度哨兵过滤（`a3c65aaf`）、trace 日志级别与 `--trace`（`8bd031bc`）、TUI 侧栏/页面动画/内嵌日志页（`dda0817f`）、macOS 配置迁到 Application Support（`2179f525`）、Windows 退出看门狗在 Ctrl+C/控制台关闭时静默（`9e2b1db4`）。
+- 设计原型 `designs/attitude-3d.html`：午夜蓝 MacBook Air M2 模型（真实配列键盘图标、生成壁纸 `designs/assets/screen-wallpaper.jpg`、左侧 MagSafe/USB-C/耳机孔、Apple logo 轮廓贴图、去顶部 HUD）、按需渲染与 DPR/阴影降本（`dc5c542d`、`0a51dc89`）；`designs/vendor/three` 的 `generateUUID` 改 crypto 随机（`2a7c6227`）；`MotionHTTPServer` 空闲连接不阻塞、`ipc-client` 超时/串行轮询/在线状态（`950a8ec4`）。
+- 2026-12-25 修复 TUI PowerShell 配色：`NotcursesCompat.cpp` 在 Windows 上把语义色固定为显式 RGB（强调蓝改浅蓝 `#7CB8FF`、警告琥珀 `#FFD75F`、绿/青/红/白配套提亮），避免 conhost 调色板把详情页图表显示成紫色、把温度告警显示成深蓝（`cf9953a4`）。notcurses 子模块更新到 `4a2cd4d`（合并上游 master，保留 Windows 清屏后光标归位修复，`c71e54f7`）。
+- 验证：macOS `cmake --build build -j8`（含 notcurses 兼容层）0 错误；Windows 实机配色行为待用户确认。这两个提交尚未推送。
+
 ## 2026-12-17 — notcurses MSVC 兼容
 
 - 完整记录见 `docs/notcurses-msvc-compat.md`。
