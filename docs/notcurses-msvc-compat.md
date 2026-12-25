@@ -52,6 +52,12 @@
     → 改为消费 `NCKEY_RESIZE`，`TuiApp.cpp` 增加 notcurses 分支。
   - `clear()` / `clearok(TRUE)` 触发全量 `notcurses_refresh()`（curses `clear()` 的语义），避免终端丢输出时残留旧 cell。
   - 调色板索引转 xterm RGB 后输出（legacy conhost 用自己的深色调色板解释 16 色索引）。
+  - **Windows 控制台语义色隔离**在 `src/tui/WindowsConsolePalette.h`（仅 `_WIN32` 编译，其他平台是返回 `false` 的内联桩）：
+    固定 TUI 语义角色的显式 RGB —— 强调蓝/详情图与使用率条（pair 6、bright blue 槽 12）用浅蓝 `#7CB8FF`，
+    警告/温度（pair 3、yellow 槽 3）用琥珀 `#FFD75F`，关键红 `#FF6B6B`，绿 `#5FD75F`、青 `#5FD7FF`、白 `#E6EDF3`。
+    原因：经典 PowerShell conhost 的旧 16 色表偏暗且按 BGR 顺序，槽 12 会渲染成紫色、槽 3 会压成深蓝；
+    Windows Terminal 则跟随用户配色，且无 truecolor 时 notcurses 会把 RGB 再量化回槽位。
+    `NotcursesCompat.cpp` 的通用路径保持平台无关，只先询问这张表。
   - notcurses 后端下强制 UTF-8，仅 `TCMT_ASCII` 可显式降级。
 - CI：常规 `.github/workflows/build.yml` 的 Windows job 直接构建 `TCMT.sln`（已含 `cmake/Notcurses.vcxproj`），
   不再维护单独的 notcurses 工作流（开发期的 `notcurses-msvc.yml` 已验证后移除）。
