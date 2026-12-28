@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "AcpiThermalZoneReader.h"
+#include "TemperatureValidation.h"
 #include "../Utils/Logger.h"
 
 // winsock2.h 必须排在 windows.h 前面。这个文件自己管住包含顺序，不依赖调用方的。
@@ -119,7 +120,7 @@ std::vector<AcpiThermalZone> AcpiThermalZoneReader::ReadAll() {
 
             // Only a zone that actually returned a reading is shown; 0 can be
             // a real value, so do not clamp the range.
-            if (have && std::isfinite(celsius)) {
+            if (have && tcmt::IsPlausibleTemperature(celsius)) {
                 cache.push_back({label, celsius});
             }
         }

@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "BoardTempReader.h"
+#include "TemperatureValidation.h"
 #include "../memory/PawnIOWrapper.h"
 #include "../Utils/IsaLock.h"
 #include "../Utils/Logger.h"
@@ -387,7 +388,8 @@ std::vector<BoardTemp> BoardTempReader::ReadAll(std::vector<BoardFan>* fansOut) 
             // and drift across any bound near them, so only the sentinel raw
             // values are rejected as "no reading".
             const uint8_t rawTemp = static_cast<uint8_t>(raw);
-            if (rawTemp >= 0x7C && rawTemp <= 0x83) {
+            if ((rawTemp >= 0x7C && rawTemp <= 0x83) ||
+                !tcmt::IsPlausibleTemperature(temp)) {
                 if (!dropped.empty()) dropped += ",";
                 dropped += TEMP_SOURCES[i].name;
                 continue;

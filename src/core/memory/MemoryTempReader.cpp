@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "MemoryTempReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "PawnIOWrapper.h"
 #include "../Utils/IsaLock.h"
 #include "../Utils/Logger.h"
@@ -125,7 +126,7 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
     int dimmIdx = 0;
     for (uint8_t addr = SPD_ADDR_BEGIN; addr <= SPD_ADDR_END; addr++) {
         double t = ReadSpdTemp(s_pa, s_funcName.c_str(), addr, SPD_TEMP_REG);
-        if (std::isfinite(t)) {
+        if (tcmt::IsPlausibleTemperature(t)) {
             DimmTempInfo info;
             info.temperature = t;
             char nameBuf[32];
@@ -145,7 +146,7 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
             int16_t tRaw = (int16_t)(be >> 5);
             if (tRaw & 0x0400) tRaw |= 0xF800;
             double tC = tRaw * 0.125;
-            if (std::isfinite(tC) && tC != 0.0) {
+            if (tcmt::IsPlausibleTemperature(tC)) {
                 char nameBuf[32];
                 snprintf(nameBuf, sizeof(nameBuf), "SMBus 0x%02X", addr);
                 result.push_back({nameBuf, tC});

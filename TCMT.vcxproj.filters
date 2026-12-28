@@ -84,6 +84,9 @@
     <ClInclude Include="src\core\temperature\TemperatureWrapper.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="src\core\temperature\TemperatureValidation.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="src\core\temperature\IntelOobmsmReader.h">
       <Filter>头文件</Filter>
     </ClInclude>

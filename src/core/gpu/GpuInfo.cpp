@@ -1,4 +1,5 @@
 #include "GpuInfo.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../Utils/Logger.h"
 #include "../Utils/ThreadName.h"
 
@@ -1536,7 +1537,7 @@ void ReadGpuHwmon(const std::string& hwmonRoot, GpuSnapshot& gpu, double& fanRpm
         int64_t tempMilli = 0;
         if (!gpu.temperatureValid && ReadInt64(base + "temp1_input", tempMilli)) {
             const double c = static_cast<double>(tempMilli) / 1000.0;
-            if (std::isfinite(c) && c != 0.0 && c > -273.0) {
+            if (tcmt::IsPlausibleTemperature(c)) {
                 gpu.temperatureC = c;
                 gpu.temperatureValid = true;
             }
@@ -1606,7 +1607,7 @@ std::vector<GpuSnapshot> CollectNvidia() {
 
         unsigned int temperature = 0;
         if (api.temperature && api.temperature(device, 0, &temperature) == 0 &&
-            temperature != 0 && temperature != 0xFFFF) {
+            tcmt::IsPlausibleTemperature(static_cast<double>(temperature))) {
             gpu.temperatureC = static_cast<double>(temperature);
             gpu.temperatureValid = true;
         }

@@ -15,6 +15,7 @@ extern "C" bool pdc_ansi;
 #include "TuiApp.h"
 #include "core/DataStruct/DataStruct.h"
 #include "core/I18n.h"
+#include "core/temperature/TemperatureValidation.h"
 #include "core/Utils/Logger.h"   // log page header shows the active level
 #include "core/Utils/ThreadName.h"
 #if defined(_MSC_VER) && !defined(TCMT_GIT_SHA) && __has_include("TCMTBuildInfo.generated.h")
@@ -30,6 +31,7 @@ extern "C" bool pdc_ansi;
 #include <ctime>
 #include <cstring>
 #include <cstdio>
+#include <limits>
 #include <cmath>
 #ifndef _WIN32
 #include <unistd.h>
@@ -421,10 +423,9 @@ void ClearHover() {
     g_hoverY = -1;
 }
 
-// Shared page-entrance transition: a centered frame that grows to the whole
-// terminal with an ease-out curve over 16 frames (~0.5s at the 30ms loop).
-// Used by the settings page, every detail overlay and the startup dashboard.
-constexpr int kEntranceFrames = 16;
+// Page frame: the full content area to the right of the sidebar. Pages open
+// at their final size with no scaling transition, so the sidebar, its border
+// and the main frame stay completely static.
 struct EntranceFrame {
     int W;
     int H;
@@ -432,25 +433,18 @@ struct EntranceFrame {
     int y0;
     bool animating;
 };
-EntranceFrame NextEntranceFrame(int& frame, int rows, int cols, bool enabled = true) {
-    if (!enabled) return {cols, rows, 0, 0, false};
-    const int animFrame = frame;
-    if (frame < kEntranceFrames) ++frame;
-    const int rem = kEntranceFrames - std::min(animFrame, kEntranceFrames);
-    const int eased = 1000 - (1000 * rem * rem * rem) /
-                                (kEntranceFrames * kEntranceFrames * kEntranceFrames);
-    const int startW = std::min(cols, (std::max)(44, cols * 3 / 5));
-    const int startH = std::min(rows, (std::max)(12, rows * 2 / 3));
-    const int W = startW + (cols - startW) * eased / 1000;
-    const int H = startH + (rows - startH) * eased / 1000;
-    return {W, H, (cols - W) / 2, (rows - H) / 2, frame < kEntranceFrames};
+EntranceFrame NextEntranceFrame(int& frame, int rows, int cols, bool enabled = true,
+                                int leftReserve = 0) {
+    (void)frame;
+    (void)enabled;
+    const int areaW = cols - leftReserve;
+    return {areaW, rows, leftReserve, 0, false};
 }
 // While an overlay page (detail, settings, help, connections) is being drawn,
 // clip curses output to its frame rectangle. The overlay layouts target the
 // frame size, but a few grids (disk capacity columns, SMART cells, network
 // chart axes) assume a minimum width; without this clip their cells land
-// outside the growing entrance frame and read as a colour flash on slower
-// terminals (notably Windows conhost) while the frame expands.
+// outside the frame.
 struct ScopedClip {
 #ifdef TCMT_TUI_NOTCURSES
     ScopedClip(int y, int x, int h, int w) { tcmt_SetClipRect(y, x, h, w); }
@@ -470,11 +464,46 @@ constexpr int kSidebarWidth = 14;
 constexpr int kSidebarX = 1;
 constexpr int kSidebarTop = 1;
 constexpr int kSidebarItemCount = 11;
+constexpr int kSidebarReserve = kSidebarWidth + 1;   // sidebar + separator column
 const char* const kSidebarKeys[kSidebarItemCount] = {
     "nav.dashboard", "nav.cpu", "nav.gpu", "nav.memory", "nav.disk",
     "nav.network", "nav.process", "nav.power", "nav.logs", "nav.settings",
     "nav.help",
 };
+
+bool SidebarVisible(int cols) {
+    return cols >= kSidebarMinCols;
+}
+
+int SidebarReserveFor(int cols) {
+    return SidebarVisible(cols) ? kSidebarReserve : 0;
+}
+
+int SidebarItemsVisible(int rows) {
+    return (std::max)(0, (std::min)(kSidebarItemCount, rows - 2));
+}
+
+// Page body reveal. The frame and sidebar are already at their final size
+// and never move; on open only the page body wipes in from the top over a
+// few frames. Masking the lower interior rows after the page has drawn its
+// full layout avoids any per-widget animation or geometry changes.
+constexpr int kPageRevealFrames = 8;
+void ApplyPageRevealMask(int& frame, int rows, int cols, bool enabled) {
+    const int contentX = SidebarReserveFor(cols);
+    const int W = cols - contentX;
+    const int bodyTop = 2;
+    const int bodyBottom = rows - 1;   // bottom border stays visible
+    const int bodyH = (std::max)(0, bodyBottom - bodyTop);
+    if (bodyH == 0 || W < 4) return;
+    int visible = bodyH;
+    if (enabled) {
+        visible = bodyH * (std::min)(frame + 1, kPageRevealFrames) / kPageRevealFrames;
+        if (frame < kPageRevealFrames) ++frame;
+    }
+    for (int r = bodyTop + visible; r < bodyBottom; ++r) {
+        mvwhline(stdscr, r, contentX + 1, ' ', (std::max)(1, W - 2));
+    }
+}
 
 long long SteadyNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -757,9 +786,9 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     // temperatures are the fallback (and the only source on non-Apple hosts).
     if (data.thermalState > 0)
         noteSev(data.thermalState >= 2 ? 2 : 1, "verdict.issue_thermal");
-    if (data.cpuTemp > 0)
+    if (tcmt::IsPlausibleTemperature(data.cpuTemp))
         noteSev(hi(data.cpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
-    if (data.gpuTemp > 0)
+    if (tcmt::IsPlausibleTemperature(data.gpuTemp))
         noteSev(hi(data.gpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
     for (const auto& reading : data.temperatures) {
         // A sensor that stops answering keeps its slot as N/A; count it as a
@@ -768,9 +797,7 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
             if (tempNaWarn) noteSev(1, "verdict.issue_temp");
             continue;
         }
-        // A sensor reporting 0 is a missing sensor, not a cold one: counting
-        // it as a reading would let a dead sensor vouch for the machine.
-        if (reading.second <= 0) continue;
+        if (!tcmt::IsPlausibleTemperature(reading.second)) continue;
         noteSev(hi(reading.second, kTempWarn, kTempCrit), "verdict.issue_temp");
     }
 
@@ -1444,7 +1471,7 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
         {
             char buf[128];
             int off = 0;
-            if (pd.temperature > 0)
+            if (tcmt::IsPlausibleTemperature(pd.temperature))
                 off += snprintf(buf + off, sizeof(buf) - off, " %.0fC", pd.temperature);
             if (pd.smartSupported && pd.powerOnHours > 0)
                 off += snprintf(buf + off, sizeof(buf) - off, " %lluh",
@@ -2238,6 +2265,58 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
 // Up/Down (or Tab) moves focus; Space toggles ON/OFF fields; typing edits
 // the URL field (Left/Right/Home/End/Backspace); Enter saves + applies via
 // the settings handler; Esc cancels without applying.
+// Persistent left navigation sidebar shared by every full-screen page. The
+// page itself draws from column kSidebarReserve to cols-1; this helper fills
+// the sidebar area, its outer border and the separator column, and lights the
+// item for the active page. On the dashboard the active item follows keyboard
+// focus instead (activeIndex < 0).
+void TuiApp::DrawSidebarChrome(int rows, int cols, int activeIndex) {
+    if (!SidebarVisible(cols)) return;
+#ifndef TCMT_TUI_NOTCURSES
+    // Keep the page's cursor position (the settings page places it on the
+    // active text field). The notcurses backend does not move a hardware
+    // cursor, so nothing to preserve there.
+    int savedY = 0, savedX = 0;
+    getyx(stdscr, savedY, savedX);
+#endif
+    const int sepCol = kSidebarReserve;
+    mvhline(0, 0, ACS_HLINE, sepCol);
+    mvhline(rows - 1, 0, ACS_HLINE, sepCol);
+    for (int r = 1; r < rows - 1; ++r) {
+        mvwaddch(stdscr, r, 0, ACS_VLINE);
+        mvwaddch(stdscr, r, sepCol, ACS_VLINE);
+    }
+    mvwaddch(stdscr, 0, 0, ACS_ULCORNER);
+    mvwaddch(stdscr, rows - 1, 0, ACS_LLCORNER);
+    // The page frame's top-left/bottom-left corners sit on the separator;
+    // turn them into plain horizontal rules so the border reads as one piece.
+    mvwaddch(stdscr, 0, sepCol, ACS_HLINE);
+    mvwaddch(stdscr, rows - 1, sepCol, ACS_HLINE);
+
+    const int labelW = kSidebarWidth - 2;
+    const int itemsVisible = SidebarItemsVisible(rows);
+    for (int i = 0; i < itemsVisible; ++i) {
+        std::string label = Tr(kSidebarKeys[i]);
+        if (utf8_display_width(label) > labelW) label = utf8_truncate(label, labelW);
+        const int pad = (std::max)(0, labelW - utf8_display_width(label));
+        label.append(static_cast<size_t>(pad), ' ');
+        const std::string line = " " + label + " ";
+        const bool active = (activeIndex >= 0)
+            ? (i == activeIndex)
+            : (focusedPanel_ == PanelId::Sidebar && sidebarIndex_ == i);
+        const bool hovered = g_hoverEnabled &&
+            g_hoverY == kSidebarTop + i &&
+            g_hoverX >= kSidebarX && g_hoverX < kSidebarX + kSidebarWidth;
+        const chtype lit = (active || hovered) ? (A_REVERSE | A_BOLD) : 0;
+        if (lit) attron(lit);
+        mvwprintw(stdscr, kSidebarTop + i, kSidebarX, "%s", line.c_str());
+        if (lit) attroff(lit);
+    }
+#ifndef TCMT_TUI_NOTCURSES
+    move(savedY, savedX);
+#endif
+}
+
 void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
     const int FIELD_COUNT = 11;
     auto insertUrlChar = [&](char c) {
@@ -2365,11 +2444,11 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
             break;
     }
 
-    // ---- draw full-screen page (with a short ease-out entrance) ----
-    // The frame starts as a centered box and expands to the whole terminal
-    // over 16 frames (~0.5s at the 30ms loop cadence). Content rows fade in
-    // as the growing frame reaches them, so the page opens onto the screen.
-    const EntranceFrame entrance = NextEntranceFrame(settingsAnimFrame_, rows, cols, uiOptions_.animations);
+    // ---- draw full-screen page (no scaling entrance) ----
+    // The settings page fills the content area immediately; the sidebar and
+    // main frame never resize while opening a page.
+    const EntranceFrame entrance = NextEntranceFrame(settingsAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const bool animating = entrance.animating;
     const int W = entrance.W;
     const int H = entrance.H;
@@ -2545,8 +2624,10 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
 
     erase();
 
-    mvhline(0, 0, ACS_HLINE, cols);
-    mvhline(rows - 1, 0, ACS_HLINE, cols);
+    const int contentX = SidebarReserveFor(cols);
+    const int contentW = cols - contentX;
+    mvhline(0, contentX, ACS_HLINE, contentW);
+    mvhline(rows - 1, contentX, ACS_HLINE, contentW);
 
     std::string header = std::string(" ") + Tr("log.title") + "    " + Tr("log.lines")
                        + std::to_string(lines.size())
@@ -2556,7 +2637,8 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
     // (Esc/l back to dashboard and q=quit are listed in the ? help page;
     // they are deliberately not repeated on every log line of the header.)
     wattron(stdscr, COLOR_PAIR(5) | A_BOLD);
-    mvwprintw(stdscr, 1, 1, "%s", utf8_truncate(header, cols - 2).c_str());
+    mvwprintw(stdscr, 1, contentX + 1, "%s",
+              utf8_truncate(header, contentW - 2).c_str());
     wattroff(stdscr, COLOR_PAIR(5) | A_BOLD);
 
     int contentRows = rows - 3;
@@ -2576,7 +2658,8 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
     }
 
     if (total == 0) {
-        mvwprintw(stdscr, 2, 2, "%s", utf8_truncate(Tr("log.empty"), cols - 4).c_str());
+        mvwprintw(stdscr, 2, contentX + 2, "%s",
+                  utf8_truncate(Tr("log.empty"), contentW - 4).c_str());
     }
 
     for (int r = 0; r < contentRows; ++r) {
@@ -2600,9 +2683,9 @@ void TuiApp::RenderLogPage(int rows, int cols, int ch) {
         else if (lvl == "WARN" || lvl == "WARNING") color = 3;
         else if (lvl == "DEBUG" || lvl == "TRACE") color = 6;
 
-        std::string disp = utf8_truncate(entry, cols - 3);
+        std::string disp = utf8_truncate(entry, contentW - 3);
         if (color >= 0) wattron(stdscr, SeverityAttr(color));
-        mvwprintw(stdscr, 2 + r, 1, "%s", disp.c_str());
+        mvwprintw(stdscr, 2 + r, contentX + 1, "%s", disp.c_str());
         if (color >= 0) wattroff(stdscr, SeverityAttr(color));
     }
 }
@@ -2619,9 +2702,11 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
         return;
     }
 
-    const int W = std::min(74, cols - 6);
+    const int contentX = SidebarReserveFor(cols);
+    const int contentW = cols - contentX;
+    const int W = std::min(74, contentW - 6);
     const int H = rows - 4;
-    const int x0 = std::max(1, (cols - W) / 2);
+    const int x0 = contentX + std::max(1, (contentW - W) / 2);
     const int y0 = 2;
 
     ScopedClip clip(y0, x0, H, W);
@@ -2716,9 +2801,11 @@ void TuiApp::RenderConnectionsList(int rows, int cols, int ch) {
         data = data_;
     }
 
-    const int W = std::min(64, cols - 8);
+    const int contentX = SidebarReserveFor(cols);
+    const int contentW = cols - contentX;
+    const int W = std::min(64, contentW - 8);
     const int H = 16;
-    const int x0 = std::max(1, (cols - W) / 2);
+    const int x0 = contentX + std::max(1, (contentW - W) / 2);
     const int y0 = std::max(1, (rows - H) / 2);
 
     ScopedClip clip(y0, x0, H, W);
@@ -2821,7 +2908,8 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     // Edge to edge like the other overlays. The per-core bars below take the
     // width left after the label and the value column, so extra columns turn
     // into a longer bar rather than blank space.
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -3040,7 +3128,8 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
         return;
     }
 
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -3109,9 +3198,10 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     // Per-card readings first; the aggregate scalars are the fallback so a
     // single-GPU machine still shows temperature/power even when the backend
     // only has the system-level value.
-    const double tempC = (g && g->temperature > 0) ? g->temperature
-                        : (multi ? 0.0 : data.gpuTemp);
-    if (tempC > 0.0) {
+    const bool perCardValid = g && tcmt::IsPlausibleTemperature(g->temperature);
+    const double tempC = perCardValid ? g->temperature
+                        : (multi ? std::numeric_limits<double>::quiet_NaN() : data.gpuTemp);
+    if (tcmt::IsPlausibleTemperature(tempC)) {
         snprintf(buf, sizeof(buf), "Temp: %.0f C", tempC);
         emit(buf);
     }
@@ -3229,7 +3319,8 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
         data = data_;
     }
 
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -3338,7 +3429,8 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
 
     // Edge to edge, like the main frame: model names and the SMART grid are
     // the content, and any margin here just hides columns that already fit.
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -3553,7 +3645,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             } else {
                 stats += "Health N/A";
             }
-            if (pd.temperature > 0) {
+            if (tcmt::IsPlausibleTemperature(pd.temperature)) {
                 snprintf(buf, sizeof(buf), "   Temp %.0f C", pd.temperature);
                 stats += buf;
             }
@@ -3707,7 +3799,8 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
         data = data_;
     }
 
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -3898,7 +3991,8 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
         return;
     }
 
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -4250,7 +4344,8 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
                               data.adapterHistory[static_cast<size_t>(wifiAdapter)].len >= 2;
     // Edge to edge: the per-interface charts divide W - 6 between them, so a
     // wider terminal widens every chart instead of leaving a margin.
-    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols, uiOptions_.animations);
+    const EntranceFrame entrance = NextEntranceFrame(detailAnimFrame_, rows, cols,
+                                                     uiOptions_.animations, SidebarReserveFor(cols));
     const int W = entrance.W;
     const int H = entrance.H;
     const int x0 = entrance.x0;
@@ -4647,6 +4742,42 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
 
     const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ && !connListPage_;
 
+    // Sidebar clicks are live on every page, not just the dashboard: the
+    // sidebar is persistent chrome drawn beside the open page. Close the
+    // current page first, then hand ' ' to the dashboard handler so the
+    // clicked item opens exactly as a keyboard activation would.
+    if (SidebarVisible(cols) &&
+        (mev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED)) &&
+        mev.x >= kSidebarX && mev.x < kSidebarX + kSidebarWidth) {
+        const int item = mev.y - kSidebarTop;
+        if (item >= 0 && item < SidebarItemsVisible(rows)) {
+            if (settingsPage_) {
+                g_lang = langOnOpen_;
+                settingsPage_ = false;
+                curs_set(0);
+            }
+            if (logPage_) {
+                if (mouseIsTty_) mousemask(static_cast<mmask_t>(mouseMask_), nullptr);
+                logPage_ = false;
+            }
+            helpPage_ = false;
+            connListPage_ = false;
+            cpuPage_ = false;
+            gpuPage_ = false;
+            memoryPage_ = false;
+            diskPage_ = false;
+            batteryPage_ = false;
+            procPage_ = false;
+            networkPage_ = false;
+            focusedPanel_ = PanelId::Sidebar;
+            sidebarIndex_ = item;
+            clear();
+            touchwin(stdscr);
+            return ' ';
+        }
+        return ERR;
+    }
+
 #if defined(BUTTON4_PRESSED) && defined(BUTTON5_PRESSED)
     // Wheel. Coalesce every queued notch into one move first: a fast gesture
     // can queue dozens of reports, and replaying them one per frame made the
@@ -5011,15 +5142,18 @@ void TuiApp::Run() {
 #else
     const bool stdoutIsTty = isatty(STDOUT_FILENO) != 0;
 #endif
+    mouseIsTty_ = stdoutIsTty;
     mmask_t mouseMask = stdoutIsTty ? ALL_MOUSE_EVENTS : 0;
 #if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
     if (stdoutIsTty) mouseMask |= REPORT_MOUSE_POSITION;
 #endif
+    mouseMask_ = mouseMask;
     if (stdoutIsTty) mousemask(mouseMask, nullptr);
-    // The log page is read-and-copy territory: drop mouse reporting while it
-    // is open so the terminal's own selection works, then restore the mask.
-    auto syncLogMouse = [&](bool logMode) {
-        if (stdoutIsTty) mousemask(logMode ? 0 : mouseMask, nullptr);
+    // Keep mouse reporting on the log page as well: the persistent sidebar
+    // and the wheel are mouse-driven there. (Ctrl/Cmd+Shift-drag still
+    // selects text in most terminals in mouse-reporting mode.)
+    auto syncLogMouse = [&](bool) {
+        if (stdoutIsTty && mouseMask != 0) mousemask(mouseMask, nullptr);
     };
 
     InitColors();
@@ -5154,6 +5288,10 @@ void TuiApp::Run() {
         // repainting the same dialog.
         if (settingsPage_) {
             RenderSettingsPage(rows, cols, ch);
+            if (settingsPage_) {
+                ApplyPageRevealMask(settingsAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 9);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5163,6 +5301,7 @@ void TuiApp::Run() {
         // global quit handler so q inside help closes the page, not the app.
         if (helpPage_) {
             RenderHelpPage(rows, cols, ch);
+            if (helpPage_) DrawSidebarChrome(rows, cols, 10);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5172,6 +5311,7 @@ void TuiApp::Run() {
         // into one row per live client. Same modal semantics.
         if (connListPage_) {
             RenderConnectionsList(rows, cols, ch);
+            if (connListPage_) DrawSidebarChrome(rows, cols, 0);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5181,6 +5321,10 @@ void TuiApp::Run() {
         // double-click on it. Same modal semantics as the other pages.
         if (cpuPage_) {
             RenderCpuDetails(rows, cols, ch);
+            if (cpuPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 1);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5188,6 +5332,10 @@ void TuiApp::Run() {
 
         if (gpuPage_) {
             RenderGpuDetails(rows, cols, ch);
+            if (gpuPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 2);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5195,6 +5343,10 @@ void TuiApp::Run() {
 
         if (memoryPage_) {
             RenderMemoryDetails(rows, cols, ch);
+            if (memoryPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 3);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5202,6 +5354,10 @@ void TuiApp::Run() {
 
         if (diskPage_) {
             RenderDiskDetails(rows, cols, ch);
+            if (diskPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 4);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5209,6 +5365,10 @@ void TuiApp::Run() {
 
         if (batteryPage_) {
             RenderBatteryDetails(rows, cols, ch);
+            if (batteryPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 7);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5232,6 +5392,10 @@ void TuiApp::Run() {
                 }
             }
             RenderProcessDetails(rows, cols, ch);
+            if (procPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 6);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5239,6 +5403,10 @@ void TuiApp::Run() {
 
         if (networkPage_) {
             RenderNetworkDetails(rows, cols, ch);
+            if (networkPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 5);
+            }
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             continue;
@@ -5329,6 +5497,7 @@ void TuiApp::Run() {
                                     (logBuf_ && logBuf_->Version() != lastLogVer_);
             if (needRedraw) {
                 RenderLogPage(rows, cols, ch);
+                DrawSidebarChrome(rows, cols, 8);
                 lastLogVer_ = logBuf_ ? logBuf_->Version() : 0;
                 lastLogRows_ = rows;
                 lastLogCols_ = cols;

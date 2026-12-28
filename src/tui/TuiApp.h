@@ -556,6 +556,7 @@ public:
 
 private:
     void Run();
+    void DrawSidebarChrome(int rows, int cols, int activeIndex);
     void RenderSettingsPage(int rows, int cols, int ch);
     void RenderLogPage(int rows, int cols, int ch);
     void RenderHelpPage(int rows, int cols, int ch);
@@ -753,6 +754,8 @@ private:
     // keeping it keeps the arrow keys live from the first frame.
     PanelId focusedPanel_ = PanelId::Process;
     int sidebarIndex_ = 0;                 // selected entry in the dashboard sidebar
+    unsigned long mouseMask_ = 0;          // saved mouse mask for restoring after the log page
+    bool mouseIsTty_ = false;
     std::vector<PanelHit> panelHits_;   // panels drawn last frame, in draw order
 
     // Settings page state (press S): framed interactive form.

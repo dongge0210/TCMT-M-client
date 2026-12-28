@@ -233,6 +233,7 @@ if errorlevel 1 exit /b 1</Command>
     <ClInclude Include="src\core\process\ProcessMonitor.h" />
     <ClInclude Include="src\core\os\OSInfo.h" />
     <ClInclude Include="src\core\temperature\TemperatureWrapper.h" />
+    <ClInclude Include="src\core\temperature\TemperatureValidation.h" />
     <ClInclude Include="src\core\ServerProbe.h" />
     <ClInclude Include="src\core\net\HttpClient.h" />
     <ClInclude Include="src\core\net\DeviceWebSocket.h" />

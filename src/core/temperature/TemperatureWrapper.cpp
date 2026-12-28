@@ -1,4 +1,5 @@
 #include "TemperatureWrapper.h"
+#include "TemperatureValidation.h"
 #include "../Utils/Logger.h"
 #include "../Utils/ThreadName.h"
 
@@ -60,7 +61,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
     // GPU temperature via NVML (NVIDIA only, returns -1 on non-NVIDIA)
     try {
         double gpuTemp = GpuInfo::GetGpuTemperature();
-        if (std::isfinite(gpuTemp) && gpuTemp >= 0)
+        if (gpuTemp >= 0 && tcmt::IsPlausibleTemperature(gpuTemp))
             temps.push_back({"GPU Core", gpuTemp});
     } catch (...) {
         Logger::Debug("GpuInfo::GetGpuTemperature: exception");
@@ -70,7 +71,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
     try {
         auto dimms = MemoryTempReader::ReadAll();
         for (const auto& d : dimms) {
-            if (std::isfinite(d.temperature) && d.temperature >= 0)
+            if (tcmt::IsPlausibleTemperature(d.temperature))
                 temps.push_back({d.name, d.temperature});
         }
     } catch (...) {
@@ -880,7 +881,7 @@ static std::vector<std::pair<std::string, double>> as_smc_read_temps(void) {
     int validReadings = 0;
     for (const auto& entry : g_as_smc_temp_keys) {
         double v = readKey(entry.key);
-        if (!std::isfinite(v)) continue;
+        if (!tcmt::IsPlausibleTemperature(v)) continue;
         validReadings++;
         std::string label = entry.groupLabel.empty() ? entry.displayName : entry.groupLabel;
         groups[label].push_back(v);
@@ -1126,7 +1127,7 @@ static std::vector<std::pair<std::string, double>> iokit_hid_temps(void) {
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && std::isfinite(tC) && tC != 0.0) {
+                    && tcmt::IsPlausibleTemperature(tC)) {
                     temps.push_back({"HID Temperature", tC});
                 }
             }
@@ -1171,7 +1172,7 @@ static std::vector<std::pair<std::string, double>> iokit_arm_temp_sensors(void) 
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && std::isfinite(tC) && tC != 0.0) {
+                    && tcmt::IsPlausibleTemperature(tC)) {
                     std::string label = (idx == 0) ? "CPU Die" : "CPU Die #" + std::to_string(idx);
                     temps.push_back({label, tC});
                 }
@@ -1357,7 +1358,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
 
     // Battery temperature (always available on laptops)
     double batTemp = iokit_battery_temp();
-    if (std::isfinite(batTemp)) {
+    if (tcmt::IsPlausibleTemperature(batTemp)) {
         temps.push_back({"Battery", batTemp});
     }
 
@@ -1430,7 +1431,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             if (type.empty()) continue;
 
             double temp = ReadTempMillideg(base + "/temp");
-            if (!std::isfinite(temp) || temp == 0.0 || temp <= -273.0) continue;
+            if (!tcmt::IsPlausibleTemperature(temp)) continue;
 
             temps.push_back({type, temp});
         }
@@ -1484,7 +1485,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             for (const auto& input : inputs) {
                 int idx = input.first;
                 double val = input.second;
-                if (!std::isfinite(val) || val == 0.0 || val <= -273.0) continue;
+                if (!tcmt::IsPlausibleTemperature(val)) continue;
 
                 std::string label;
                 auto lit = labels.find(idx);
@@ -1545,7 +1546,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
         // quiet it is reported as N/A instead of silently disappearing.
         std::map<std::string, double> fresh;
         for (const auto& s : GetTemperaturesImpl()) {
-            if (!std::isfinite(s.second) || s.second == 0.0 || s.second <= -273.0)
+            if (!tcmt::IsPlausibleTemperature(s.second))
                 continue;
             if (std::find(known.begin(), known.end(), s.first) == known.end())
                 known.push_back(s.first);

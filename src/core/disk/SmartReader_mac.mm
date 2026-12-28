@@ -11,6 +11,7 @@
 #import <IOKit/IOCFPlugIn.h>
 
 #include "SmartReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../DataStruct/DataStruct.h"
 #include "../I18n.h"   // attribute names are prose, so they live in the table
 #include "../Utils/Logger.h"
@@ -184,9 +185,11 @@ static bool ReadNVMeSmart(int diskIndex, PhysicalDiskSmartData &out) {
                 out.smartSupported = true;
                 out.smartEnabled = true;
 
-                int tempC = (int)raw.TEMPERATURE - 273;
-                if (raw.TEMPERATURE != 0 && raw.TEMPERATURE != 0xFFFF)
-                    out.temperature = (double)tempC;
+                const double tempCelsius = static_cast<double>(raw.TEMPERATURE) - 273.0;
+                const bool tempValid = tcmt::IsPlausibleTemperature(tempCelsius);
+                const int tempC = tempValid ? static_cast<int>(tempCelsius) : 0;
+                if (tempValid)
+                    out.temperature = tempCelsius;
 
                 if (raw.PERCENTAGE_USED <= 100) {
                     out.healthPercentage = (uint8_t)(100 - raw.PERCENTAGE_USED);
@@ -300,7 +303,9 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
                         // mean the field was never populated.
                         int t = bytes[attrOff + 5];
                         if (t == 0 || t == 0xFF) t = cur;
-                        if (t != 0 && t != 0xFF) tempRead = (double)t;
+                        if (t != 0 && t != 0xFF &&
+                            tcmt::IsPlausibleTemperature(static_cast<double>(t)))
+                            tempRead = (double)t;
                     }
 
                     // Power-on hours (ID 9)

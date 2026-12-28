@@ -1,4 +1,5 @@
 #include "DiskInfo.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../Utils/Logger.h"
 #include "SmartReader.h"
 
@@ -932,7 +933,7 @@ bool ReadDiskTemperatureC(const std::string& device, double& celsius) {
     for (const std::string& root : hwmonRoots) {
         for (const std::string& hw : ListDir(root, "hwmon")) {
             const double value = ReadMillidegreeCelsius(root + hw + "/temp1_input");
-            if (std::isfinite(value) && value != 0.0 && value > -273.0) {
+            if (tcmt::IsPlausibleTemperature(value)) {
                 celsius = value;
                 return true;
             }
@@ -968,7 +969,7 @@ bool ReadDiskTemperatureC(const std::string& device, double& celsius) {
         if (!matches) continue;
 
         const double value = ReadMillidegreeCelsius(base + "/temp1_input");
-        if (std::isfinite(value) && value != 0.0 && value > -273.0) {
+        if (tcmt::IsPlausibleTemperature(value)) {
             celsius = value;
             return true;
         }

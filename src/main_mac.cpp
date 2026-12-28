@@ -107,6 +107,7 @@ static const char* ExitCauseText(int cause) {
 }
 
 static void RemoveIpcArtifacts();
+static void StopExitWatchdogCleanly();
 
 static void SignalHandler(int sig) {
     int expected = 0;
@@ -118,6 +119,9 @@ static void SignalHandler(int sig) {
     char line[96];
     std::snprintf(line, sizeof(line), "[exit] %s received, shutting down\n", name);
     WriteExitLine(line);
+    // SIGINT/SIGTERM/SIGHUP are orderly exits: tell the watchdog right away
+    // so it never reports a crash if cleanup is interrupted or takes long.
+    StopExitWatchdogCleanly();
     // Force fast exit on second Ctrl+C
     static std::atomic<int> sigCount{0};
     if (++sigCount >= 2) {

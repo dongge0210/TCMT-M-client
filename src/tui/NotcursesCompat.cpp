@@ -487,7 +487,12 @@ WINDOW* initscr() {
     notcurses_options opts{};
     opts.termtype = nullptr;
     opts.loglevel = NCLOGLEVEL_SILENT;
-    opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_FONT_CHANGES;
+    // The application installs its own SIGINT/SIGTERM handlers. Without
+    // NO_QUIT_SIGHANDLERS notcurses wraps them and re-raises the signal after
+    // calling them, which kills the process before its orderly shutdown runs
+    // and makes the exit watchdog report an unclean exit on Ctrl+C.
+    opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_FONT_CHANGES |
+                 NCOPTION_NO_QUIT_SIGHANDLERS;
     // Keep one spare row at the bottom. Writing the terminal's very last cell
     // leaves the cursor in the pending-wrap state; on conhost and some macOS
     // terminals the next output then scrolls the screen by one row, which

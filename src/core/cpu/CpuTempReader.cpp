@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "CpuTempReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../memory/PawnIOWrapper.h"
 #include "../Utils/Logger.h"
 
@@ -135,7 +136,7 @@ std::vector<CpuCoreTemp> CpuTempReader::ReadAll() {
         if ((eax & 0x80000000) == 0) continue;
         uint32_t dig = (eax >> 16) & 0x7F;
         int tempC = (int)st.tjMax - (int)dig;
-        if (tempC == 0 || tempC <= -273) continue;
+        if (!tcmt::IsPlausibleTemperature(static_cast<double>(tempC))) continue;
 
         if (i == 0) packageTemp = tempC;
         if (tempC > coreMax) coreMax = tempC;

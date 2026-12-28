@@ -1,6 +1,7 @@
 // SmartReader.cpp — DeviceIoControl SMART reader for Windows physical disks
 
 #include "SmartReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "NVMe_HealthLog.h"
 #include "../DataStruct/DataStruct.h"
 #include "../I18n.h"   // attribute names are prose, so they live in the table
@@ -235,7 +236,8 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
                         // mean the field was never populated.
                         int t = raw[attrOff + 5];
                         if (t == 0 || t == 0xFF) t = cur;
-                        if (t != 0 && t != 0xFF) tempRead = (double)t;
+                        if (t != 0 && t != 0xFF && tcmt::IsPlausibleTemperature(static_cast<double>(t)))
+                            tempRead = (double)t;
                     }
 
                     // Health-critical: 5, 196, 197, 198
@@ -340,8 +342,9 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
 
                 // Temperature: composite temp (2 bytes LE, Kelvin) → Celsius
                 USHORT tempKelvin = raw[1] | (raw[2] << 8);
-                if (tempKelvin != 0 && tempKelvin != 0xFFFF) {
-                    smartData.temperature = static_cast<double>(tempKelvin) - 273.0;
+                const double tempCelsius = static_cast<double>(tempKelvin) - 273.0;
+                if (tcmt::IsPlausibleTemperature(tempCelsius)) {
+                    smartData.temperature = tempCelsius;
                 }
 
                 // Health percentage (100 - PercentageUsed)
@@ -669,7 +672,10 @@ bool ReadAtaSmart(const std::string& device, PhysicalDiskSmartData& disk) {
                 break;
             case 194: {  // Temperature: raw[0] is Celsius on most drives
                 const int celsius = entry[5] != 0 ? entry[5] : entry[6];
-                if (celsius != 0 || entry[5] != 0 || entry[6] != 0) temperature = celsius;
+                if ((entry[5] != 0 || entry[6] != 0) &&
+                    tcmt::IsPlausibleTemperature(static_cast<double>(celsius))) {
+                    temperature = celsius;
+                }
                 AddAttribute(disk, id, current, worst, raw, "Temperature", false);
                 break;
             }
