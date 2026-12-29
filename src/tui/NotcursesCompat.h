@@ -1,9 +1,8 @@
 // NotcursesCompat.h — a small curses-compatible API on top of notcurses.
 //
-// TuiApp.cpp is written against the subset of ncurses it actually uses
+// TuiApp.cpp is written against the subset of curses it actually uses
 // (mvwprintw, wattron/wattroff, COLOR_PAIR, mvhline, getch/getmouse, ...).
-// Building it with TCMT_TUI_NOTCURSES replaces <curses.h> with this header so
-// the same rendering code can run on notcurses without a rewrite.
+// This header provides that subset on top of notcurses, the only TUI backend.
 #pragma once
 
 #include <cstdarg>
@@ -54,6 +53,13 @@ extern int ESCDELAY;
 #define COLOR_MAGENTA 5
 #define COLOR_CYAN    6
 #define COLOR_WHITE   7
+
+#ifdef _WIN32
+// True when the TUI is hosted by Windows Terminal rather than the classic
+// console host. Checks the WT environment variables, the process ancestry and
+// the console window class, because elevated shells can lose WT_SESSION.
+bool tcmt_IsWindowsTerminalHost();
+#endif
 
 // ACS box-drawing codes, deliberately outside the 8-bit char range and below
 // the colour-pair shift.
@@ -146,6 +152,13 @@ int mvhline(int y, int x, chtype ch, int n);
 int mvwvline(WINDOW* win, int y, int x, chtype ch, int n);
 int mvwaddnstr(WINDOW* win, int y, int x, const char* str, int n);
 
+// Restrict subsequent text/glyph output to the half-open cell rectangle
+// [y, y + h) x [x, x + w), intersected with the plane. Used while an overlay's
+// entrance animation is still smaller than the terminal so content laid out
+// for the frame size cannot spill (coloured) cells outside the growing frame.
+void tcmt_SetClipRect(int y, int x, int h, int w);
+void tcmt_ClearClipRect();
+
 // Input
 int getch();
 int ungetch(int ch);
@@ -197,3 +210,5 @@ using ::is_termresized;
 using ::resize_term;
 using ::resizeterm;
 using ::touchwin;
+using ::tcmt_SetClipRect;
+using ::tcmt_ClearClipRect;

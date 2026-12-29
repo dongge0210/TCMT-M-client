@@ -1,4 +1,5 @@
 #include "PowerInfo.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../Utils/Logger.h"
 
 #ifdef TCMT_WINDOWS
@@ -576,7 +577,7 @@ BatteryDetail ReadBatteryDetail(const std::string& basePath) {
     int64_t tempTenths = 0;
     if (ReadInt64(basePath + "/temp", tempTenths)) {
         const double celsius = static_cast<double>(tempTenths) / 10.0;
-        if (celsius > -40.0 && celsius < 150.0) {
+        if (tcmt::IsPlausibleTemperature(celsius)) {
             detail.temperatureC = celsius;
             detail.temperatureValid = true;
         }

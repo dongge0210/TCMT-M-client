@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Cross-platform hardware monitoring tool (ALPHA_0.0.80, GPL-3.0). Monitors CPU, GPU, memory, disk, network, WiFi, Bluetooth, OS, and temperature data, exposing results via shared memory IPC for a desktop UI or TUI.
+Cross-platform hardware monitoring tool (ALPHA_0.0.90, GPL-3.0). Monitors CPU, GPU, memory, disk, network, WiFi, Bluetooth, OS, and temperature data, exposing results via shared memory IPC for a desktop UI or TUI.
 
 **Version.** One string, `ALPHA_<主>.<次>.<修订>` — the stage marker stays in front because
 everything shipped so far is alpha and the wire format is not frozen. Six places carry a copy:
 
 | 位置 | 值 | 备注 |
 |---|---|---|
-| `CMakeLists.txt` | `project(VERSION 0.0.80)` + `TCMT_VERSION_DISPLAY` | `project()` 只吃数字，`ALPHA_` 在 `TCMT_VERSION_DISPLAY` 里拼 |
+| `CMakeLists.txt` | `project(VERSION 0.0.90)` + `TCMT_VERSION_DISPLAY` | `project()` 只吃数字，`ALPHA_` 在 `TCMT_VERSION_DISPLAY` 里拼 |
 | `src/core/DataStruct/DataStruct.h` | `TCMT_VERSION_STR` | 兜底值；CMake 正常构建时会覆盖它，但 vcxproj 那条路会用到 |
 | `AvaloniaUI/Core/Constants.cs` | `AppConstants.AppVersion` | 界面离线时显示的那个 |
 | `AvaloniaUI/TCMT.Avalonia.csproj` | `<AssemblyVersion>` | 同样只能填数字，不带 `ALPHA_` |
@@ -21,8 +21,8 @@ everything shipped so far is alpha and the wire format is not frozen. Six places
 They have drifted twice already — that is how `alpha-0.2` (2026-05-11, only two files touched)
 and `2.0.0` (2026-06-17 merge) got in. There is no single source; change all six together.
 
-`ALPHA_0.0.80` is 11 characters and fits `appVersion[16]`. **Adding a git suffix would not** —
-`ALPHA_0.0.80-129ead3a` is 20 and would be truncated at 15; that change needs the field widened
+`ALPHA_0.0.90` is 11 characters and fits `appVersion[16]`. **Adding a git suffix would not** —
+`ALPHA_0.0.90-129ead3a` is 20 and would be truncated at 15; that change needs the field widened
 first.
 
 **Two separate build systems co-exist:**
@@ -110,7 +110,7 @@ IPCDataBlock —— 一块 schema 驱动的共享内存，所有平台字段布�
   │
   ├── AvaloniaUI（.NET 10，前端）—— 用 IPCPipeClient 拿到 schema，之后靠 IPCMemoryReader
   │                                 直接读共享内存，不再经过管道
-  ├── TUI（Windows 用 PDCurses，macOS/Linux 用 ncurses）—— 同进程，直接读当前快照
+  ├── TUI（notcurses，兼容层 `src/tui/NotcursesCompat.*`）—— 同进程，直接读当前快照
   └── MCP（`TCMT-M --mcp`）—— 对外是 stdio JSON-RPC 的 MCP server，对内只是 IPC 客户端：
                               有采集端就用它的数据，没有就自己采，从不启动 IPCServer
 ```
@@ -137,9 +137,9 @@ IPCDataBlock —— 一块 schema 驱动的共享内存，所有平台字段布�
     `designs/attitude-3d.html` + `designs/ipc-client.js` (its `MotionClient` polls that URL every
     200 ms). Note `tools/mcp-http-bridge.mjs` also defaults to port 9876 — they cannot run at the
     same time. Reverse-engineering reference: `docs/apple-silicon-private-apis.md`.
-- `src/main_mac.cpp` — macOS entry (pure C++, ncurses TUI, ObjC++ via .mm modules)
+- `src/main_mac.cpp` — macOS entry (pure C++, notcurses TUI, ObjC++ via .mm modules)
 - `src/main.cpp` — Windows entry (C++/CLI, Console app with SEH)
-- `src/tui/` — ncurses TUI (cross-platform; PDCurses on Windows, ncurses on macOS)
+- `src/tui/` — notcurses TUI (cross-platform via `NotcursesCompat.*`)
 - `src/core/DataStruct/DataStruct.h` — collector-side structs (`SystemInfo`, `DiskData`, `GpuSpec`, `TemperatureData`, `NetworkAdapterData`, `SmartAttributeData`, …). **`WCHAR`** = `char16_t` on macOS, `wchar_t` on Windows (`using WCHAR`, lines 23/25). Do NOT change. `GpuSpec` 的字符串是 `std::string`，不是 `WCHAR[]`：它只喂 IPC 的 `gpu/json`（见下）。
 - `AvaloniaUI/Services/Hardware/IPC/` — C# IPC pipeline (IPCPipeClient, IPCMemoryReader, IPCSchema, IPCSystemInfoMapper)
 
@@ -259,7 +259,7 @@ git submodule update --init --recursive
 | 「CsWin32 / P/Invoke Rules」整节（原 15-18 条 + `SetupApi.cs` 事件） | 整节作废。LibreHardwareMonitor 子模块已由 `d98e601f` 移除；全仓已无 CsWin32 包引用、无 `NativeMethods.txt`、无 `PInvoke.` 调用（手动 `DllImport` 另存 5 处，与本规则无关） | 2026-10-13 |
 | `AvaloniaUI/Services/IPCServices/` | 目录不存在，实际是 `AvaloniaUI/Services/Hardware/IPC/` | 2026-10-13 |
 | 「NCT6798D 风扇转速计数器在 bank 4 的 `0x4C0` 起，照 Linux `nct6775` 的 `NCT6779_REG_FAN`」 | 那是另一个窗口。实际在 `0x4B0` `0x4B2` `0x4B4` `0x4B6` `0x4B8` `0x4BA` `0x4CC`，高字节在前，`count = high * 32 + (low & 0x1F)`，`rpm = 1350000 / count`。读 `0x4C0` 段时偶地址恒定、奇地址乱跳，就是这个错的直接症状 | 2026-10-27 |
-| MSVC 工具集是 `v143`（本文件构建命令、`build.yml` 的 `/p:PlatformToolset`） | `v145`（VS 2026）。`TCMT.vcxproj`、`cmake/PDCurses.vcxproj`、`tests/TCMT.Tests.vcxproj` 与 README 都固定 v145；v143 只是旧的 CI 覆盖和本文件的过期写法 | 2026-12-16 |
+| MSVC 工具集是 `v143`（本文件构建命令、`build.yml` 的 `/p:PlatformToolset`） | `v145`（VS 2026）。`TCMT.vcxproj`、`cmake/Notcurses.vcxproj`、`tests/TCMT.Tests.vcxproj` 与 README 都固定 v145；v143 只是旧的 CI 覆盖和本文件的过期写法 | 2026-12-29 |
 
 ## Scope & Boundaries
 - **Stay focused**: When debugging, focus narrowly on the specific error or crash. Do NOT deep-dive into unrelated internals, propose tangential refactors, or expand the scope without asking.

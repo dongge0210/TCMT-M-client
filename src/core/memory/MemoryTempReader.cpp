@@ -1,10 +1,13 @@
 #ifdef TCMT_WINDOWS
 #include "MemoryTempReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "PawnIOWrapper.h"
 #include "../Utils/IsaLock.h"
 #include "../Utils/Logger.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 // DDR5 SPD Hub temperature register: offset 0x31 (TS_READ), 10-bit signed, 0.25°C/LSB
 static const uint8_t SPD_ADDR_BEGIN = 0x50;
@@ -47,15 +50,14 @@ static double ReadSpdTemp(PawnIOWrapper& pa, const char* funcName,
     uint64_t inBuf[4] = { smbusAddr, I2C_SMBUS_READ, reg, I2C_SMBUS_WORD_DATA };
     uint64_t outBuf[1] = { 0 };
     if (!pa.Execute(funcName, inBuf, 4, outBuf, 1, nullptr))
-        return -1.0;
+        return std::numeric_limits<double>::quiet_NaN();
 
     // Decode: raw16 >> 2, sign-extend 10-bit, * 0.25°C
     uint16_t raw = (uint16_t)(outBuf[0] & 0xFFFF);
+    if (raw == 0 || raw == 0xFFFF) return std::numeric_limits<double>::quiet_NaN();
     int16_t val = (int16_t)(raw >> 2);
     if (val & 0x0200) val |= 0xFC00;  // sign-extend from bit 9 (was bit 11 pre-shift)
-    double tempC = val * 0.25;
-    if (tempC > 0.0 && tempC < 120.0) return tempC;
-    return -1.0;
+    return val * 0.25;
 }
 
 bool MemoryTempReader::IsAvailable() {
@@ -124,7 +126,7 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
     int dimmIdx = 0;
     for (uint8_t addr = SPD_ADDR_BEGIN; addr <= SPD_ADDR_END; addr++) {
         double t = ReadSpdTemp(s_pa, s_funcName.c_str(), addr, SPD_TEMP_REG);
-        if (t >= 0.0) {
+        if (tcmt::IsPlausibleTemperature(t)) {
             DimmTempInfo info;
             info.temperature = t;
             char nameBuf[32];
@@ -140,11 +142,12 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
         uint64_t probeOut[1] = {0};
         if (s_pa.Execute(s_funcName.c_str(), probeIn, 4, probeOut, 1, nullptr)) {
             uint16_t raw = (uint16_t)(probeOut[0] & 0xFFFF);
+            if (raw == 0x0000 || raw == 0xFFFF) continue;
             uint16_t be = ((raw & 0xFF) << 8) | (raw >> 8); // SMBus LE → BE
             int16_t tRaw = (int16_t)(be >> 5);
             if (tRaw & 0x0400) tRaw |= 0xF800;
             double tC = tRaw * 0.125;
-            if (tC > 0 && tC < 120) {
+            if (tcmt::IsPlausibleTemperature(tC)) {
                 char nameBuf[32];
                 snprintf(nameBuf, sizeof(nameBuf), "SMBus 0x%02X", addr);
                 result.push_back({nameBuf, tC});

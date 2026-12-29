@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "BoardTempReader.h"
+#include "TemperatureValidation.h"
 #include "../memory/PawnIOWrapper.h"
 #include "../Utils/IsaLock.h"
 #include "../Utils/Logger.h"
@@ -384,10 +385,11 @@ std::vector<BoardTemp> BoardTempReader::ReadAll(std::vector<BoardFan>* fansOut) 
             }
             double temp = value * 0.5;
             // Unconnected NCT6798D inputs float at 0x7F/0x80 (+127 C / -128 C)
-            // and drift across any bound placed near 125 C, so the sensor list
-            // gained and lost entries between passes. No board sensor is real
-            // outside this band.
-            if (temp <= -40.0 || temp >= 115.0) {
+            // and drift across any bound near them, so only the sentinel raw
+            // values are rejected as "no reading".
+            const uint8_t rawTemp = static_cast<uint8_t>(raw);
+            if ((rawTemp >= 0x7C && rawTemp <= 0x83) ||
+                !tcmt::IsPlausibleTemperature(temp)) {
                 if (!dropped.empty()) dropped += ",";
                 dropped += TEMP_SOURCES[i].name;
                 continue;

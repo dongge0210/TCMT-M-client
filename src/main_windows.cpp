@@ -200,6 +200,7 @@ std::string GetSEHExceptionName(DWORD exceptionCode);
 
 void SafeConsoleOutput(const std::string& message);
 void SafeConsoleOutput(const std::string& message, int color);
+static void StopExitWatchdogCleanly();
 BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
     switch (dwCtrlType) {
     case CTRL_C_EVENT:
@@ -219,6 +220,11 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
                                                               : 5;
         int expected = 0;
         g_exitCause.compare_exchange_strong(expected, cause);
+        // Ctrl+C / console close are orderly exits requested by the user or
+        // the console host. Silence the crash watchdog immediately: cleanup
+        // below may take longer than the 5s hard-exit timer, and that forced
+        // termination must not be reported as an abnormal exit.
+        StopExitWatchdogCleanly();
         // Start the hard-exit timer first: logging and console output can block
         // (console host gone, log mutex held), and the timer must still fire.
         try {
@@ -244,7 +250,7 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD dwCtrlType) {
 // is set on every orderly exit; if the parent disappears without it, the child
 // shows a message box and appends a line to system_monitor.log, because the
 // parent's own log window is gone by then.
-static HANDLE g_watchdogEvent = nullptr;
+static std::atomic<HANDLE> g_watchdogEvent{nullptr};
 
 static std::wstring Utf8ToWideText(const std::string& s) {
     if (s.empty()) return {};
@@ -317,6 +323,7 @@ static std::wstring DescribeExitCode(DWORD code) {
         case 0xC0000005UL: return L"access violation (0xC0000005)";
         case 0xC0000409UL: return L"stack buffer overrun / fast fail (0xC0000409)";
         case 0xC0000374UL: return L"heap corruption (0xC0000374)";
+        case 0xFFFFFFFFUL: return L"terminated with exit code -1 (0xFFFFFFFF) by another process or the debugger";
         default:
             swprintf_s(buf, L"exit code 0x%08lX", static_cast<unsigned long>(code));
             return buf;
@@ -381,9 +388,17 @@ static int RunExitWatchdog(DWORD ppid, const std::wstring& logPath) {
 }
 
 static void StartExitWatchdog(const std::wstring& logPath) {
+    // The debugger owns the process lifetime: stopping a debugging session
+    // terminates the process (usually with 0xFFFFFFFF) and any child process,
+    // so a watchdog here would fire on every normal Stop Debugging.
+    if (IsDebuggerPresent()) {
+        Logger::Info("Exit watchdog disabled while a debugger is attached");
+        return;
+    }
     const DWORD pid = GetCurrentProcessId();
-    g_watchdogEvent = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
-    if (!g_watchdogEvent) return;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, WatchdogEventName(pid).c_str());
+    if (!ev) return;
+    g_watchdogEvent = ev;
     std::wstring exe(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, exe.data(),
                                       static_cast<DWORD>(exe.size()));
@@ -403,10 +418,10 @@ static void StartExitWatchdog(const std::wstring& logPath) {
 }
 
 static void StopExitWatchdogCleanly() {
-    if (!g_watchdogEvent) return;
-    SetEvent(g_watchdogEvent);
-    CloseHandle(g_watchdogEvent);
-    g_watchdogEvent = nullptr;
+    if (HANDLE ev = g_watchdogEvent.exchange(nullptr)) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
 }
 
 // Thread-safe console output function implementation
@@ -2789,7 +2804,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
     Logger::Info("Collection threads stopped");
 }
 
-// Windows Terminal, when installed, renders PDCurses far better than conhost:
+// Windows Terminal, when installed, renders the TUI far better than conhost:
 // it has a real font fallback chain, so the box-drawing and CJK glyphs the TUI
 // relies on stop turning into blanks, and resizing does not leave half cells
 // behind. A console app cannot switch its host from the inside, but it can
@@ -3045,7 +3060,9 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
     HANDLE inputRead = nullptr, inputWrite = nullptr;
     HANDLE outputRead = nullptr, outputWrite = nullptr;
     if (!CreatePipe(&inputRead, &inputWrite, nullptr, 0)) return false;
-    if (!CreatePipe(&outputRead, &outputWrite, nullptr, 0)) {
+    // A 64 KiB buffer lets a full notcurses frame arrive in one or two reads
+    // instead of many 4 KiB ones, which the relay below can coalesce.
+    if (!CreatePipe(&outputRead, &outputWrite, nullptr, 64 * 1024)) {
         CloseHandle(inputRead); CloseHandle(inputWrite);
         return false;
     }
@@ -3135,13 +3152,46 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
 
     std::atomic<bool> stop{false};
     std::thread outThread([&]() {
-        char buf[4096];
-        DWORD n = 0;
-        while (ReadFile(outputRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
-            DWORD written = 0;
-            if (!WriteConsoleA(hOut, buf, n, &written, nullptr)) {
-                if (!WriteAll(hOut, buf, n)) break;
+        std::vector<char> buf(64 * 1024);
+        std::string pending;
+        for (;;) {
+            DWORD n = 0;
+            if (!ReadFile(outputRead, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr) || n == 0) {
+                break;
             }
+            pending.append(buf.data(), n);
+            // ConPTY hands a repaint over in several pipe-sized pieces. Drain
+            // whatever is already queued and hand the outer console a single
+            // WriteConsoleA per burst: classic conhost paints each call as it
+            // arrives, which showed up as a top-to-bottom sweep when opening a
+            // detail page.
+            for (;;) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(outputRead, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) {
+                    break;
+                }
+                const DWORD want = (std::min)(avail, static_cast<DWORD>(buf.size()));
+                DWORD got = 0;
+                if (!ReadFile(outputRead, buf.data(), want, &got, nullptr) || got == 0) break;
+                pending.append(buf.data(), got);
+                if (pending.size() >= (1u << 20)) break;
+            }
+            size_t off = 0;
+            while (off < pending.size()) {
+                const DWORD want = static_cast<DWORD>(
+                    (std::min)(pending.size() - off, static_cast<size_t>(1u << 20)));
+                DWORD written = 0;
+                if (!WriteConsoleA(hOut, pending.data() + off, want, &written, nullptr) ||
+                    written == 0) {
+                    if (!WriteAll(hOut, pending.data() + off, want)) {
+                        pending.clear();
+                        return;
+                    }
+                    written = want;
+                }
+                off += written;
+            }
+            pending.clear();
         }
     });
 
@@ -3150,7 +3200,7 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
         INPUT_RECORD rec{};
         DWORD n = 0;
         while (!stop.load()) {
-            const DWORD w = WaitForSingleObject(hIn, 50);
+            const DWORD w = WaitForSingleObject(hIn, 20);
             if (w != WAIT_OBJECT_0) continue;
             while (PeekConsoleInputW(hIn, &rec, 1, &n) && n > 0) {
                 DWORD got = 0;
@@ -3172,7 +3222,7 @@ bool TrySelfHostConpty(int argc, char* argv[], int& exitCode) {
     bool exited = false;
     DWORD childExit = 0;
     while (!exited) {
-        if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+        if (WaitForSingleObject(pi.hProcess, 16) == WAIT_OBJECT_0) {
             exited = true;
             break;
         }
@@ -3231,9 +3281,8 @@ int main(int argc, char* argv[]) {
     SetConsoleOutputCP(65001);
     
     // UCRT's UTF-8 locale is ".UTF-8"; the glibc-style name fails on MSVC and
-    // silently leaves the "C" locale. PDCurses is built with PDC_WIDE, so a
-    // non-UTF-8 locale makes addstr() decode UTF-8 bytes as the ANSI code
-    // page — every Chinese string then renders as mojibake.
+    // silently leaves the "C" locale. Keep the CRT locale UTF-8 so narrow
+    // string conversions do not fall back to the ANSI code page.
     if (!setlocale(LC_ALL, ".UTF-8"))
         setlocale(LC_ALL, "en_US.UTF-8");
     
@@ -3260,10 +3309,22 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        // Apply logging.level from the config file (mirrors macOS/Linux).
+        try {
+            const std::string logLevel = GetServerCfg().GetString("logging.level", "info");
+            if (logLevel == "trace") Logger::SetLogLevel(LOG_TRACE);
+            else if (logLevel == "debug") Logger::SetLogLevel(LOG_DEBUG);
+            else if (logLevel == "warning") Logger::SetLogLevel(LOG_WARNING);
+            else if (logLevel == "error") Logger::SetLogLevel(LOG_ERROR);
+            else Logger::SetLogLevel(LOG_INFO);
+        } catch (...) {
+        }
+
         // --debug / --verbose: lower the log threshold below the WARNING default
         // (scan any argv position; --json/--mcp keep their argv[1] matching below).
         for (int i = 1; i < argc; ++i) {
-            if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
+            if (std::string(argv[i]) == "--trace") Logger::SetLogLevel(LOG_TRACE);
+            else if (std::string(argv[i]) == "--debug") Logger::SetLogLevel(LOG_DEBUG);
             else if (std::string(argv[i]) == "--verbose") Logger::SetLogLevel(LOG_INFO);
         }
 
@@ -3275,6 +3336,11 @@ int main(int argc, char* argv[]) {
         bool mcpMode = (argc > 1 && std::string(argv[1]) == "--mcp");
         if (mcpMode) return RunMcpMode();
 
+        // Start the watchdog before the remaining initialization so a failed
+        // startup (for example an unclean return from InitCom) is still
+        // reported instead of disappearing silently.
+        StartExitWatchdog(Utf8ToWideText(WinUtils::GetExecutableDirectory() +
+                                         "\\system_monitor.log"));
         if (!InitCom()) return -1;
 
         std::unique_ptr<tcmt::ipc::IPCServer> ipcServer;
@@ -3288,15 +3354,15 @@ int main(int argc, char* argv[]) {
         Logger::Info("Program startup complete");
 
         // The TUI owns the console from here. The Windows logger writes INFO
-        // in light green and then resets the console attribute, but PDCurses
-        // draws through that same console: the color change and the log text
-        // bleed into the screen and leave the UI tinted green. macOS/Linux
+        // in light green and then resets the console attribute, which would
+        // bleed into the full-screen TUI and leave it tinted green. macOS/Linux
         // already disable console output for their TUI; do the same here and
         // keep the in-app log page fed through g_tuiLogBuffer.
         Logger::EnableConsoleOutput(false);
 
         // Start TUI (Windows version)
         tcmt::TuiApp tuiApp;
+        tuiApp.SetLogBuffer(&Logger::GetTuiBuffer());
         // A build started in this tree asks the running instance to leave
         // before the link step replaces the binary.
         if (ipcServer) ipcServer->SetQuitHandler([&tuiApp] {
@@ -3404,6 +3470,7 @@ int main(int argc, char* argv[]) {
             uiOptions.hover = cfg.GetBool("ui.hover", true);
             uiOptions.charts = cfg.GetBool("ui.charts", true);
             uiOptions.tempNaWarn = cfg.GetBool("ui.temp_na_warn", true);
+            uiOptions.animations = cfg.GetBool("ui.animations", true);
             tuiApp.SetUiOptions(uiOptions);
         }
         tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
@@ -3411,6 +3478,7 @@ int main(int argc, char* argv[]) {
             cfg.SetBool("ui.hover", o.hover);
             cfg.SetBool("ui.charts", o.charts);
             cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
+            cfg.SetBool("ui.animations", o.animations);
             cfg.Save();
         });
         // Start only after every setter has run: the TUI thread reads these
@@ -3463,12 +3531,11 @@ int main(int argc, char* argv[]) {
         HistoryLogger historyLogger;
         InitHistoryLogger(historyLogger);
 
-        StartExitWatchdog(Utf8ToWideText(WinUtils::GetExecutableDirectory() +
-                                         "\\system_monitor.log"));
         RunMonitoringLoop(wmiManager, ipcServer, tuiApp, historyLogger);
-        // Ctrl+C is read as a key by PDCurses instead of raising CTRL_C_EVENT;
-        // record it as the exit cause so the shutdown line and the notice say
-        // so rather than "normal exit".
+        // Ctrl+C can be read as a key by the TUI instead of raising
+        // CTRL_C_EVENT; record it as the exit cause so the shutdown line says
+        // so rather than "normal exit". It is still a clean shutdown, so the
+        // watchdog stays quiet and no dialog is shown.
         if (tuiApp.QuitWasInterrupt()) {
             int expected = 0;
             g_exitCause.compare_exchange_strong(expected, 1);
@@ -3485,17 +3552,6 @@ int main(int argc, char* argv[]) {
             Logger::Info("TUI stopped");
             std::fprintf(stderr, "\nTCMT-M exiting: %s\n", ExitCauseText(g_exitCause.load()));
             std::fflush(stderr);
-            // Interrupts are deliberate, not crashes, but the log window is
-            // already gone by now; leave a notice behind.
-            const int cause = g_exitCause.load();
-            if (cause == 1 || cause == 2 || cause == 3) {
-                const wchar_t* text =
-                    cause == 1 ? L"TCMT-M exited: interrupted by Ctrl+C."
-                  : cause == 2 ? L"TCMT-M exited: interrupted by Ctrl+Break."
-                               : L"TCMT-M exited: the console window was closed.";
-                MessageBoxW(nullptr, text, L"TCMT-M",
-                            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-            }
         }
         catch (const std::exception& e) {
             Logger::Error("Error stopping TUI: " + std::string(e.what()));

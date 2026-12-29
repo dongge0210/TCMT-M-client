@@ -84,6 +84,9 @@
     <ClInclude Include="src\core\temperature\TemperatureWrapper.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="src\core\temperature\TemperatureValidation.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="src\core\temperature\IntelOobmsmReader.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -240,6 +243,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\tui\TuiApp.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="src\tui\NotcursesCompat.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="src\tui\LogWindow.cpp">

@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "AcpiThermalZoneReader.h"
+#include "TemperatureValidation.h"
 #include "../Utils/Logger.h"
 
 // winsock2.h 必须排在 windows.h 前面。这个文件自己管住包含顺序，不依赖调用方的。
@@ -100,7 +101,9 @@ std::vector<AcpiThermalZone> AcpiThermalZoneReader::ReadAll() {
                     deci = static_cast<long>(vTemp.ulVal);
                     have = true;
                 }
-                if (have) celsius = deci / 10.0 - 273.15;
+                // ACPI returns 0 when the thermal zone is not implemented.
+                if (have && deci > 0) celsius = deci / 10.0 - 273.15;
+                else have = false;
             }
             VariantClear(&vTemp);
 
@@ -115,8 +118,9 @@ std::vector<AcpiThermalZone> AcpiThermalZoneReader::ReadAll() {
             VariantClear(&vName);
             obj->Release();
 
-            // ACPI 里 0 是「没实现」；越界的读数直接丢，宁可少一行也不摆个假数
-            if (have && celsius > -20.0 && celsius < 150.0) {
+            // Only a zone that actually returned a reading is shown; 0 can be
+            // a real value, so do not clamp the range.
+            if (have && tcmt::IsPlausibleTemperature(celsius)) {
                 cache.push_back({label, celsius});
             }
         }

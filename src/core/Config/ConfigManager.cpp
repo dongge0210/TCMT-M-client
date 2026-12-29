@@ -249,9 +249,9 @@ std::vector<std::string> ConfigManager::Validate() const {
     // Define expected schema: {key, type, validator}
     struct Rule { const char* key; enum { STR, INT, DOUBLE, BOOL } type;
                   double minV = 0, maxV = 0; const char* const* enumVals = nullptr; int enumN = 0; };
-    static const char* logLevels[] = {"debug", "info", "warning", "error"};
+    static const char* logLevels[] = {"trace", "debug", "info", "warning", "error"};
     Rule rules[] = {
-        {"logging.level",         Rule::STR,    0, 0, logLevels, 4},
+        {"logging.level",         Rule::STR,    0, 0, logLevels, 5},
         {"display.refreshRate",   Rule::INT,   100, 5000},
         {"sampling.intervalMs",   Rule::INT,   200, 5000},
     };

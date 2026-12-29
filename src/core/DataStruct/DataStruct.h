@@ -11,7 +11,7 @@
 // 兜底值，正常构建时由 CMake 用根 CMakeLists 的 TCMT_VERSION_DISPLAY 覆盖。
 // 改版本时六处一起改，清单见 AvaloniaUI/Core/Constants.cs 上面。
 #ifndef TCMT_VERSION_STR
-#define TCMT_VERSION_STR "ALPHA_0.0.80"
+#define TCMT_VERSION_STR "ALPHA_0.0.90"
 #endif
 
 // Platform abstraction
@@ -148,47 +148,47 @@ inline std::string GpusToJson(const std::vector<Gpu>& gpus) {
 
 // SMART attribute info
 struct SmartAttributeData {
-    uint8_t id;                    // Attribute ID
-    uint8_t flags;                 // Status flags
-    uint8_t current;               // Current value
-    uint8_t worst;                 // Worst value
-    uint8_t threshold;             // Threshold
-    uint64_t rawValue;             // Raw value
-    WCHAR name[64];                // Attribute name
-    WCHAR description[128];        // Attribute description
-    bool isCritical;               // Critical attribute flag
-    double physicalValue;          // Physical value (converted)
-    WCHAR units[16];               // Units
+    uint8_t id = 0;                    // Attribute ID
+    uint8_t flags = 0;                 // Status flags
+    uint8_t current = 0;               // Current value
+    uint8_t worst = 0;                 // Worst value
+    uint8_t threshold = 0;             // Threshold
+    uint64_t rawValue = 0;             // Raw value
+    WCHAR name[64] = {};                // Attribute name
+    WCHAR description[128] = {};        // Attribute description
+    bool isCritical = false;               // Critical attribute flag
+    double physicalValue = 0;          // Physical value (converted)
+    WCHAR units[16] = {};               // Units
 };
 
 // Physical disk SMART info
 struct PhysicalDiskSmartData {
     int physicalIndex = -1;        // Windows: Win32_DiskDrive.Index (used for SMART re-reads)
-    WCHAR model[128];              // Disk model
-    WCHAR serialNumber[64];        // Serial number
-    WCHAR firmwareVersion[32];     // Firmware version
-    WCHAR interfaceType[32];       // Interface type (SATA/NVMe/etc)
-    WCHAR diskType[16];            // Disk type (SSD/HDD)
-    uint64_t capacity;             // Total capacity (bytes)
-    double temperature;            // Temperature
-    uint8_t healthPercentage;      // Health percentage
-    bool isSystemDisk;             // Is system disk
-    bool smartEnabled;             // SMART enabled
-    bool smartSupported;           // SMART supported
+    WCHAR model[128] = {};              // Disk model
+    WCHAR serialNumber[64] = {};        // Serial number
+    WCHAR firmwareVersion[32] = {};     // Firmware version
+    WCHAR interfaceType[32] = {};       // Interface type (SATA/NVMe/etc)
+    WCHAR diskType[16] = {};            // Disk type (SSD/HDD)
+    uint64_t capacity = 0;             // Total capacity (bytes)
+    double temperature = 0;            // Temperature
+    uint8_t healthPercentage = 0;      // Health percentage
+    bool isSystemDisk = false;             // Is system disk
+    bool smartEnabled = false;             // SMART enabled
+    bool smartSupported = false;           // SMART supported
 
     // SMART attributes array (up to 32 common attributes)
-    SmartAttributeData attributes[32];
-    int attributeCount;            // Actual attribute count
+    SmartAttributeData attributes[32] = {};
+    int attributeCount = 0;            // Actual attribute count
 
     // Key health indicators
-    uint64_t powerOnHours;         // Power-on time (hours)
-    uint64_t powerCycleCount;      // Power cycle count
-    uint64_t reallocatedSectorCount; // Reallocated sector count
-    uint64_t currentPendingSector; // Current pending sector
-    uint64_t uncorrectableErrors;  // Uncorrectable errors
-    double wearLeveling;           // Wear leveling (SSD)
-    uint64_t totalBytesWritten;    // Total bytes written
-    uint64_t totalBytesRead;       // Total bytes read
+    uint64_t powerOnHours = 0;         // Power-on time (hours)
+    uint64_t powerCycleCount = 0;      // Power cycle count
+    uint64_t reallocatedSectorCount = 0; // Reallocated sector count
+    uint64_t currentPendingSector = 0; // Current pending sector
+    uint64_t uncorrectableErrors = 0;  // Uncorrectable errors
+    double wearLeveling = 0;           // Wear leveling (SSD)
+    uint64_t totalBytesWritten = 0;    // Total bytes written
+    uint64_t totalBytesRead = 0;       // Total bytes read
 
     // Linux: live IO deltas from /proc/diskstats. 0 when unavailable.
     // Sector counts there are 512-byte units regardless of the device's
@@ -199,33 +199,33 @@ struct PhysicalDiskSmartData {
     uint64_t writeIops = 0;
 
     // Associated logical drives
-    char logicalDriveLetters[8];   // Associated drive letters
-    int logicalDriveCount;         // Associated drive count
+    char logicalDriveLetters[8] = {};   // Associated drive letters
+    int logicalDriveCount = 0;         // Associated drive count
 
     // Partition volume labels
-    WCHAR partitionLabels[8][32]; // Volume label for each partition
+    WCHAR partitionLabels[8][32] = {}; // Volume label for each partition
     // SMART attributes serialized as JSON array (pipe-delimited for C# parse)
-    char attrsJson[4096];
+    char attrsJson[4096] = {};
 
     PlatformSystemTime lastScanTime;       // Last scan time
 };
 
 // TPM Info
 struct TpmInfo {
-    WCHAR manufacturer[32];           // TPM manufacturer name
-    uint16_t vendorId;                  // Vendor ID
-    WCHAR firmwareVersion[32];        // Firmware version
-    uint8_t firmwareVersionMajor;
-    uint8_t firmwareVersionMinor;
-    uint8_t firmwareVersionBuild;
-    uint32_t supportedAlgorithms;       // Supported algorithms
-    uint32_t activeAlgorithms;          // Active algorithms
-    uint8_t status;                     // TPM status (0=OK, 1=ERROR, 2=DISABLED)
-    uint8_t selfTestStatus;             // Self-test status
-    uint64_t totalVotes;                // Total votes
-    bool isPresent;                     // TPM present
-    bool isEnabled;                     // TPM enabled
-    bool isActive;                      // TPM active
+    WCHAR manufacturer[32] = {};           // TPM manufacturer name
+    uint16_t vendorId = 0;                  // Vendor ID
+    WCHAR firmwareVersion[32] = {};        // Firmware version
+    uint8_t firmwareVersionMajor = 0;
+    uint8_t firmwareVersionMinor = 0;
+    uint8_t firmwareVersionBuild = 0;
+    uint32_t supportedAlgorithms = 0;       // Supported algorithms
+    uint32_t activeAlgorithms = 0;          // Active algorithms
+    uint8_t status = 0;                     // TPM status (0=OK, 1=ERROR, 2=DISABLED)
+    uint8_t selfTestStatus = 0;             // Self-test status
+    uint64_t totalVotes = 0;                // Total votes
+    bool isPresent = false;                     // TPM present
+    bool isEnabled = false;                     // TPM enabled
+    bool isActive = false;                      // TPM active
 };
 
 // GPU information
@@ -263,17 +263,17 @@ struct GpuSpec {
 
 // Network adapter info
 struct NetworkAdapterData {
-    WCHAR name[128];    // Adapter name
+    WCHAR name[128] = {};    // Adapter name
     // Driver description (Windows WMI Description); lets the Wi-Fi radio be
     // matched to its adapter when the friendly name differs ("Wi-Fi").
-    WCHAR description[128];
-    WCHAR mac[32];      // 硬件 MAC
-    WCHAR macCurrent[32]; // 当前生效的链路地址（Windows 上同 mac）
-    WCHAR ipAddress[64]; // IP address
-    WCHAR adapterType[32]; // Adapter type (wireless/wired)
-    uint64_t speed;       // Link speed (bps)
-    uint64_t downloadSpeed; // Download throughput (bytes/sec)
-    uint64_t uploadSpeed;   // Upload throughput (bytes/sec)
+    WCHAR description[128] = {};
+    WCHAR mac[32] = {};      // 硬件 MAC
+    WCHAR macCurrent[32] = {}; // 当前生效的链路地址（Windows 上同 mac）
+    WCHAR ipAddress[64] = {}; // IP address
+    WCHAR adapterType[32] = {}; // Adapter type (wireless/wired)
+    uint64_t speed = 0;       // Link speed (bps)
+    uint64_t downloadSpeed = 0; // Download throughput (bytes/sec)
+    uint64_t uploadSpeed = 0;   // Upload throughput (bytes/sec)
 };
 
 // Disk information
@@ -292,27 +292,27 @@ struct DiskData {
 
 // Temperature sensor info
 struct TemperatureData {
-    WCHAR sensorName[64]; // Sensor name
-    double temperature;     // Temperature (celsius)
+    WCHAR sensorName[64] = {}; // Sensor name
+    double temperature = 0;     // Temperature (celsius)
 };
 
 // System info struct
 struct SystemInfo {
     std::string cpuName;
-    int physicalCores;
-    int logicalCores;
-    double cpuUsage;      // Ensure double type is used
-    int performanceCores;
-    int efficiencyCores;
-    double performanceCoreFreq;
-    double efficiencyCoreFreq;
+    int physicalCores = 0;
+    int logicalCores = 0;
+    double cpuUsage = 0.0;      // Ensure double type is used
+    int performanceCores = 0;
+    int efficiencyCores = 0;
+    double performanceCoreFreq = 0.0;
+    double efficiencyCoreFreq = 0.0;
     double cpuBaseFreq = 0;       // Nominal base frequency (MHz) from WMI
-    bool hyperThreading;
-    bool virtualization;
-    uint64_t totalMemory;
-    uint64_t usedMemory;
-    uint64_t availableMemory;
-    uint64_t compressedMemory;
+    bool hyperThreading = false;
+    bool virtualization = false;
+    uint64_t totalMemory = 0;
+    uint64_t usedMemory = 0;
+    uint64_t availableMemory = 0;
+    uint64_t compressedMemory = 0;
     uint64_t swapUsed = 0;
     uint64_t swapTotal = 0;
     uint32_t ramSpeed = 0;          // RAM frequency in MHz (e.g., 6400)
@@ -324,8 +324,6 @@ struct SystemInfo {
     // 0 normal, 1 warning, 2 critical; -1 when the platform has no equivalent
     // signal (Linux/Windows today). Not derived from the used percentage.
     int memoryPressure = -1;
-    // 识别到的全部 GPU（第 0 项为主卡）。整份进 IPC 的 gpu/json —— 单值的
-    // gpuName/gpuBrand/… 只装得下主卡，多卡机器上其余几块以前是直接消失的。
     std::vector<GpuSpec> gpus;
     std::vector<NetworkAdapterData> adapters;
     std::vector<DiskData> disks;
@@ -342,22 +340,22 @@ struct SystemInfo {
     bool powerAvailable = false;    // true when a live power source is present
     double gpuFreq = 0.0;           // GPU frequency in MHz
     std::string hardwareModel;      // Hardware model (e.g. "Mac14,2")
-    std::string gpuName;            // Added
-    std::string gpuBrand;           // Added
-    uint64_t gpuMemory;             // Added
-    double gpuCoreFreq;             // Added
-    double gpuUsage;                // GPU usage
+    std::string gpuName;             
+    std::string gpuBrand;            
+    uint64_t gpuMemory = 0;             
+    double gpuCoreFreq = 0.0;             
+    double gpuUsage = 0.0;                // GPU usage
     double gpuMemoryPercent = 0.0;  // VRAM usage % (NVML); 0 = unknown
-    bool gpuIsVirtual;              // Is virtual GPU
-    std::string networkAdapterName; // Added
-    std::string networkAdapterMac;  // Added
+    bool gpuIsVirtual = false;              // Is virtual GPU
+    std::string networkAdapterName;  
+    std::string networkAdapterMac;   
     std::string networkAdapterIp;   // Network adapter IP address
     std::string networkAdapterType; // Network adapter type (wireless/wired)
-    uint64_t networkAdapterSpeed;   // Added
-    double cpuTemperature; // CPU temperature
+    uint64_t networkAdapterSpeed = 0;    
+    double cpuTemperature = 0.0; // CPU temperature
     double cpuPcoreTemperature = 0.0; // P-core cluster temperature
     double cpuEcoreTemperature = 0.0; // E-core cluster temperature
-    double gpuTemperature; // GPU temperature
+    double gpuTemperature = 0.0; // GPU temperature
     double cpuUsageSampleIntervalMs = 0.0; // CPU usage sample interval (ms)
     // WiFi
     bool wifiPowerOn = false;

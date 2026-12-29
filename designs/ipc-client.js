@@ -8,6 +8,17 @@ const MOTION_BASE = 'http://127.0.0.1:9876';    // local TCMT-M motion HTTP serv
 let deviceId = null;
 let deviceToken = null;
 
+// fetch with a hard timeout so a dead/silent peer cannot stall polling forever
+async function fetchWithTimeout(url, options = {}, timeoutMs = 1500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Register this client as a device on tcmt-server.
  * Must be called before any polling client can fetch data.
@@ -28,17 +39,48 @@ export async function registerDevice(name) {
 
 /* ── Motion Client ─────────────────────────────── */
 export class MotionClient {
-  constructor() { this._cb = null; this._timer = null; }
-  onData(fn) { this._cb = fn; }
-  start(intervalMs = 200) {
-    this._timer = setInterval(async () => {
-      try {
-        const res = await fetch(MOTION_BASE + '/sensors/motion');
-        if (res.ok) { const d = await res.json(); if (this._cb) this._cb(d); }
-      } catch (_) { /* not connected */ }
-    }, intervalMs);
+  constructor() {
+    this._cb = null;
+    this._statusCb = null;
+    this._timer = null;
+    this._online = null;
+    this.lastOkAt = 0;
   }
-  stop() { clearInterval(this._timer); this._timer = null; }
+  onData(fn) { this._cb = fn; }
+  // Called only on transitions: true when a poll succeeds, false when it fails.
+  onStatus(fn) { this._statusCb = fn; }
+  _setOnline(online) {
+    if (this._online === online) return;
+    this._online = online;
+    if (this._statusCb) this._statusCb(online);
+  }
+  start(intervalMs = 200) {
+    this.stop();
+    const tick = async () => {
+      try {
+        const res = await fetchWithTimeout(MOTION_BASE + '/sensors/motion');
+        if (res.ok) {
+          const d = await res.json();
+          this.lastOkAt = performance.now();
+          if (this._cb) this._cb(d);
+          this._setOnline(true);
+        } else {
+          this._setOnline(false);
+        }
+      } catch (_) {
+        this._setOnline(false);
+      }
+      // Schedule the next poll only after this one settles, so a slow or
+      // hanging response cannot pile up overlapping requests.
+      if (this._timer) this._timer = setTimeout(tick, intervalMs);
+    };
+    this._timer = setTimeout(tick, 0);
+  }
+  stop() {
+    if (!this._timer) return;
+    clearTimeout(this._timer);
+    this._timer = null;
+  }
 }
 
 /* ── System Client ─────────────────────────────── */
@@ -70,8 +112,11 @@ export class TemperatureClient {
 /* ── Connection monitor ────────────────────────── */
 export async function connectionState() {
   try {
-    const res = await fetch(MOTION_BASE + '/system/ping');
-    if (res.ok) { const d = await res.json(); return 'connected · ' + (d.status ? 'ok' : '?'); }
+    const res = await fetchWithTimeout(MOTION_BASE + '/system/ping', {}, 1000);
+    if (res.ok) {
+      const d = await res.json();
+      return 'connected · ' + (d.status === 'ok' || d.status === true ? 'ok' : '?');
+    }
     return 'disconnected';
   } catch (_) { return 'disconnected'; }
 }

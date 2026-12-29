@@ -1,6 +1,7 @@
 // SmartReader.cpp — DeviceIoControl SMART reader for Windows physical disks
 
 #include "SmartReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "NVMe_HealthLog.h"
 #include "../DataStruct/DataStruct.h"
 #include "../I18n.h"   // attribute names are prose, so they live in the table
@@ -14,6 +15,7 @@
 #include <ntdddisk.h>
 #include <ntddstor.h>
 #include <stdio.h>
+#include <cmath>
 
 // SMART_RCV_DRIVE_DATA structure
 #ifndef SMART_RCV_DRIVE_DATA
@@ -200,7 +202,7 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
                 // Parse SMART attributes — standard 12-byte grid starting at
                 // offset 2 (after 2-byte version header). The ATA SMART READ
                 // DATA command (0xB0) returns properly formatted data.
-                double tempRead = -1;
+                double tempRead = std::nan("");
                 bool isSSD = false;
                 bool hasRotationAttr = false;
                 int health = 100;
@@ -229,14 +231,13 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
 
                     // Temperature: 190(=BE)=Airflow, 194(=C2)=Temperature
                     if (id == 0xBE || id == 0xC2) {
-                        for (int bo = 5; bo <= 10; bo++) {
-                            int t = raw[attrOff + bo];
-                            if (t >= 15 && t <= 120) { tempRead = (double)t; break; }
-                        }
-                        if (tempRead < 0) {
-                            int nv = cur;
-                            if (nv >= 15 && nv <= 120) tempRead = (double)nv;
-                        }
+                        // raw[0] is the current temperature; the remaining raw
+                        // bytes are min/max/history, not fallbacks. 0 and 0xFF
+                        // mean the field was never populated.
+                        const int t = raw[attrOff + 5];
+                        if (t != 0 && t != 0xFF &&
+                            tcmt::IsPlausibleDiskTemperature(static_cast<double>(t)))
+                            tempRead = (double)t;
                     }
 
                     // Health-critical: 5, 196, 197, 198
@@ -271,7 +272,7 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
                 }
 
                 smartData.attributeCount = attrIdx;
-                if (tempRead > 0) smartData.temperature = tempRead;
+                if (!std::isnan(tempRead)) smartData.temperature = tempRead;
                 smartData.healthPercentage = static_cast<uint8_t>(health);
                 if (!isSSD && !hasRotationAttr) isSSD = true;
                 wcsncpy_s(smartData.diskType, isSSD ? L"SSD" : L"HDD", _TRUNCATE);
@@ -341,9 +342,10 @@ bool SmartReader::Read(int diskIndex, PhysicalDiskSmartData& smartData) {
 
                 // Temperature: composite temp (2 bytes LE, Kelvin) → Celsius
                 USHORT tempKelvin = raw[1] | (raw[2] << 8);
-                if (tempKelvin > 273) {
-                    int tempC = static_cast<int>(tempKelvin) - 273;
-                    if (tempC <= 120) smartData.temperature = static_cast<double>(tempC);
+                const double tempCelsius = static_cast<double>(tempKelvin) - 273.0;
+                if (tempKelvin > 273 && tempKelvin != 0xFFFF &&
+                    tcmt::IsPlausibleDiskTemperature(tempCelsius)) {
+                    smartData.temperature = tempCelsius;
                 }
 
                 // Health percentage (100 - PercentageUsed)
@@ -561,14 +563,18 @@ bool ReadNvmeHealth(const std::string& device, PhysicalDiskSmartData& disk) {
 
     // A zeroed/invalid log page would otherwise look like a perfect drive.
     // Available Spare has no meaningful zero value, so all four zero is a
-    // reliable "no data" signature.
+    // reliable "no data" signature. Kelvin values at/below 273 (0 C) are also
+    // not credible for an operating drive.
     if (kelvin <= 273 && criticalWarning == 0 && percentageUsed == 0 && buffer[3] == 0) {
         return false;
     }
 
+    const double nvmeCelsius = static_cast<double>(kelvin) - 273.0;
+    const bool nvmeTempValid = kelvin > 273 && kelvin != 0xFFFF &&
+        tcmt::IsPlausibleDiskTemperature(nvmeCelsius);
     disk.smartSupported = true;
     disk.smartEnabled = true;
-    disk.temperature = kelvin > 273 ? static_cast<double>(kelvin - 273) : -1.0;
+    disk.temperature = nvmeTempValid ? nvmeCelsius : -1.0;
     disk.wearLeveling = percentageUsed;
     disk.totalBytesRead = Le128Low64(buffer + 32) * 512000ULL;
     disk.totalBytesWritten = Le128Low64(buffer + 48) * 512000ULL;
@@ -580,7 +586,8 @@ bool ReadNvmeHealth(const std::string& device, PhysicalDiskSmartData& disk) {
 
     AddAttribute(disk, 0x01, criticalWarning, 0, criticalWarning,
                  "Critical Warning", criticalWarning != 0);
-    AddAttribute(disk, 0x02, kelvin > 273 ? static_cast<uint8_t>(kelvin - 273) : 0, 0,
+    AddAttribute(disk, 0x02,
+                 nvmeTempValid ? static_cast<uint8_t>(nvmeCelsius) : 0, 0,
                  static_cast<uint64_t>(std::max(kelvin, 0)),
                  "Temperature", false);
     AddAttribute(disk, 0x03, buffer[3], 0, buffer[3], "Available Spare", false);
@@ -670,8 +677,13 @@ bool ReadAtaSmart(const std::string& device, PhysicalDiskSmartData& disk) {
                 AddAttribute(disk, id, current, worst, raw, "Reported Uncorrectable", true);
                 break;
             case 194: {  // Temperature: raw[0] is Celsius on most drives
-                const int celsius = entry[5] != 0 ? entry[5] : entry[6];
-                if (celsius > 0 && celsius <= 150) temperature = celsius;
+                // entry[6] is the normalized health value, not a second
+                // temperature; a missing raw byte must stay unavailable.
+                const int celsius = entry[5];
+                if (celsius != 0 && celsius != 0xFF &&
+                    tcmt::IsPlausibleDiskTemperature(static_cast<double>(celsius))) {
+                    temperature = celsius;
+                }
                 AddAttribute(disk, id, current, worst, raw, "Temperature", false);
                 break;
             }

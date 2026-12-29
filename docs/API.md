@@ -1,7 +1,7 @@
 # TCMT-M System and Hardware API Reference
 
 > **Source review date:** 2026-12-10  
-> **Project version:** 0.0.80 (ALPHA)
+> **Project version:** 0.0.90 (ALPHA)
 
 ## Scope and Conventions
 

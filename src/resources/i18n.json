@@ -223,6 +223,50 @@
     "en": "Settings persist to system_monitor.json (server.* and ui.*)",
     "zh-Hans": "设置保存到 system_monitor.json (server.* 与 ui.*)"
   },
+  "nav.dashboard": {
+    "en": "Dashboard",
+    "zh-Hans": "仪表盘"
+  },
+  "nav.cpu": {
+    "en": "CPU",
+    "zh-Hans": "处理器"
+  },
+  "nav.gpu": {
+    "en": "GPU",
+    "zh-Hans": "显卡"
+  },
+  "nav.memory": {
+    "en": "RAM",
+    "zh-Hans": "内存"
+  },
+  "nav.disk": {
+    "en": "Disks",
+    "zh-Hans": "磁盘"
+  },
+  "nav.network": {
+    "en": "Network",
+    "zh-Hans": "网络"
+  },
+  "nav.process": {
+    "en": "Processes",
+    "zh-Hans": "进程"
+  },
+  "nav.power": {
+    "en": "Power",
+    "zh-Hans": "电源"
+  },
+  "nav.logs": {
+    "en": "Logs",
+    "zh-Hans": "日志"
+  },
+  "nav.settings": {
+    "en": "Settings",
+    "zh-Hans": "设置"
+  },
+  "nav.help": {
+    "en": "Help",
+    "zh-Hans": "帮助"
+  },
   "settings.language": {
     "en": "Language",
     "zh-Hans": "语言"
@@ -238,6 +282,10 @@
   "settings.temp_na_warn": {
     "en": "N/A warning",
     "zh-Hans": "N/A 计为警告"
+  },
+  "settings.animations": {
+    "en": "Animations",
+    "zh-Hans": "界面动画"
   },
   "settings.enroll": {
     "en": "Enroll code",

@@ -1,6 +1,6 @@
 # TCMT Repository Directory
 
-341 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
+360 tracked files. 由 `git ls-files` 生成 —— 加完目录跑一次
 `node tools/gen-repo-directory.mjs`，别手改这一份。
 
 ```
@@ -94,15 +94,35 @@
 |   |-- app.manifest    -- Windows DPIAware manifest
 |   |-- design-notes.md
 |   |-- global.json    -- .NET SDK pinning
+|-- LICENSES/
+|   |-- Apache-2.0.txt
+|   |-- BSD-2-Clause.txt
+|   |-- BSD-3-Clause.txt
+|   |-- BSD-4-Clause-UC.txt
+|   |-- ISC.txt
+|   |-- SQLite.txt
+|   |-- USBMonitor-cpp.txt
+|   |-- curl.txt
+|   |-- libpsl.txt
+|   |-- ncurses.txt
+|   |-- nlohmann-json.txt
+|   |-- notcurses.txt
 |-- cmake/
 |   |-- libpsl/
 |   |   |-- CMakeLists.txt    -- Core library + executable build
+|   |-- notcurses_generated/
+|   |   |-- builddef.h
+|   |   |-- version.h
 |   |-- Dependencies.cmake    -- find_package resolution
+|   |-- Notcurses.vcxproj
+|   |-- NotcursesLinkSmoke.vcxproj
 |   |-- Options.cmake    -- Compile options and flags
-|   |-- PDCurses.vcxproj    -- PDCurses VS project
 |   |-- Platform.cmake    -- Win32 vs macOS detection
 |   |-- QuitRunningInstance.cmake
+|   |-- notcurses_link_smoke.c
 |-- designs/
+|   |-- assets/
+|   |   |-- screen-wallpaper.jpg
 |   |-- vendor/
 |   |   |-- three/
 |   |   |   |-- build/
@@ -142,6 +162,7 @@
 |   |-- linux-gap-analysis.md
 |   |-- linux-support-scope.md
 |   |-- macos27-power-and-tcmt-powerd.md
+|   |-- notcurses-msvc-compat.md
 |   |-- repo-directory.md    -- This file
 |   |-- session.md
 |   |-- tech-debt.md
@@ -296,6 +317,7 @@
 |   |   |   |-- IntelMchbarReader.h
 |   |   |   |-- IntelOobmsmReader.cpp
 |   |   |   |-- IntelOobmsmReader.h
+|   |   |   |-- TemperatureValidation.h
 |   |   |   |-- TemperatureWrapper.cpp    -- PawnIO+NVML (Win) / SMC+IOKit (macOS)
 |   |   |   |-- TemperatureWrapper.h    -- Cross-platform temperature facade
 |   |   |-- usb/
@@ -361,7 +383,6 @@
 |   |   |   |-- sqlite3.c
 |   |   |   |-- sqlite3.h
 |   |   |   |-- sqlite3ext.h
-|   |   |-- PDCurses
 |   |   |-- USBMonitor-cpp
 |   |   |-- curl
 |   |   |-- json
@@ -384,6 +405,7 @@
 |   |   |-- NotcursesCompat.h
 |   |   |-- TuiApp.cpp    -- CPU/Mem/GPU/Disk/Net/Bluetooth/WiFi/TPM/Temp panels
 |   |   |-- TuiApp.h    -- ncurses dashboard header
+|   |   |-- WindowsConsolePalette.h
 |   |-- CMakeLists.txt    -- Core library + executable build
 |   |-- TCMT-M-Debug.entitlements
 |   |-- TCMT-M-Info.plist

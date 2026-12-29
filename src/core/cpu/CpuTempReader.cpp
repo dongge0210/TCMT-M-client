@@ -1,5 +1,6 @@
 #ifdef TCMT_WINDOWS
 #include "CpuTempReader.h"
+#include "../temperature/TemperatureValidation.h"
 #include "../memory/PawnIOWrapper.h"
 #include "../Utils/Logger.h"
 
@@ -67,11 +68,15 @@ TempReaderState& TempState() {
         if (!st.pa.LoadModuleFromMemory(data.data(), data.size(), "ioctl_read_msr"))
             return st;
 
-        // Read TjMax once (same for all cores)
+        // Read TjMax once (same for all cores). A malformed/zero field would
+        // turn every reading into a large negative temperature, so only accept
+        // the physical Intel range and otherwise keep the 100 C fallback.
         uint64_t tjOut[1] = {0};
         uint64_t tjIn[1] = { MSR_IA32_TEMPERATURE_TARGET };
-        if (st.pa.Execute("ioctl_read_msr", tjIn, 1, tjOut, 1, nullptr))
-            st.tjMax = ((uint32_t)tjOut[0] >> 16) & 0xFF;
+        if (st.pa.Execute("ioctl_read_msr", tjIn, 1, tjOut, 1, nullptr)) {
+            const uint32_t rawTjMax = ((uint32_t)tjOut[0] >> 16) & 0xFF;
+            if (rawTjMax >= 50 && rawTjMax <= 125) st.tjMax = rawTjMax;
+        }
 
         st.logicalCount = GetProcessorCount();
         st.ready = true;
@@ -135,7 +140,7 @@ std::vector<CpuCoreTemp> CpuTempReader::ReadAll() {
         if ((eax & 0x80000000) == 0) continue;
         uint32_t dig = (eax >> 16) & 0x7F;
         int tempC = (int)st.tjMax - (int)dig;
-        if (tempC < 0 || tempC > 125) continue;
+        if (tempC < 0 || !tcmt::IsPlausibleTemperature(static_cast<double>(tempC))) continue;
 
         if (i == 0) packageTemp = tempC;
         if (tempC > coreMax) coreMax = tempC;

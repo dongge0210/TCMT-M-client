@@ -1,4 +1,5 @@
 #include "TemperatureWrapper.h"
+#include "TemperatureValidation.h"
 #include "../Utils/Logger.h"
 #include "../Utils/ThreadName.h"
 
@@ -60,7 +61,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
     // GPU temperature via NVML (NVIDIA only, returns -1 on non-NVIDIA)
     try {
         double gpuTemp = GpuInfo::GetGpuTemperature();
-        if (gpuTemp > 0)
+        if (gpuTemp >= 0 && tcmt::IsPlausibleTemperature(gpuTemp))
             temps.push_back({"GPU Core", gpuTemp});
     } catch (...) {
         Logger::Debug("GpuInfo::GetGpuTemperature: exception");
@@ -70,7 +71,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
     try {
         auto dimms = MemoryTempReader::ReadAll();
         for (const auto& d : dimms) {
-            if (d.temperature > 0)
+            if (tcmt::IsPlausibleTemperature(d.temperature))
                 temps.push_back({d.name, d.temperature});
         }
     } catch (...) {
@@ -286,45 +287,64 @@ static kern_return_t smc_read_key_value(io_connect_t conn, uint32_t key,
 // Common types: 'sp78' (signed 7.8 fixed-point), 'flt' (IEEE754 float),
 //              'fpe2' (IEEE11073 float), 'fp79'/'fp88' (half/float variants)
 static double smc_decode_temp(const char* bytes, size_t size, const char* type) {
-    if (size == 0 || !bytes) return 0.0;
+    if (size == 0 || !bytes) return std::numeric_limits<double>::quiet_NaN();
 
+    // A zeroed SMC payload means "key not populated", not a real 0 C die
+    // reading. Check the raw bytes before decoding so sp78/fpe2 sign or
+    // fixed-point handling cannot turn the sentinel into a plausible value.
+    bool allZero = true;
+    for (size_t i = 0; i < size; ++i) {
+        if (bytes[i] != 0) { allZero = false; break; }
+    }
+    if (allZero) return std::numeric_limits<double>::quiet_NaN();
+
+    double value = std::numeric_limits<double>::quiet_NaN();
     // SP78: signed 7-bit integer + 8-bit fractional
     if (type[0] == 's' && type[1] == 'p') {
         if (size >= 2) {
             int8_t  intPart  = static_cast<int8_t>(bytes[0]);
             uint8_t fracPart = static_cast<uint8_t>(bytes[1]);
-            return intPart + fracPart / 256.0;
+            value = intPart + fracPart / 256.0;
         }
     }
     // IEEE754 float
-    if (type[0] == 'f' && type[1] == 'l' && type[2] == 't') {
+    else if (type[0] == 'f' && type[1] == 'l' && type[2] == 't') {
         if (size >= 4) {
-            float f; std::memcpy(&f, bytes, 4); return f;
+            float f; std::memcpy(&f, bytes, 4); value = f;
         }
     }
     // FPE2: unsigned 14.2 fixed-point
-    if (type[0] == 'f' && type[1] == 'p' && type[2] == 'e') {
+    else if (type[0] == 'f' && type[1] == 'p' && type[2] == 'e') {
         if (size >= 2) {
             uint16_t val = static_cast<uint8_t>(bytes[0]) | (static_cast<uint8_t>(bytes[1]) << 8);
-            return val / 4.0;
+            value = val / 4.0;
         }
     }
     // fp79: 16-bit half-precision (signed)
-    if (type[0] == 'f' && type[1] == 'p' && type[2] == '7') {
+    else if (type[0] == 'f' && type[1] == 'p' && type[2] == '7') {
         if (size >= 2) {
             uint16_t bits = static_cast<uint8_t>(bytes[0]) | (static_cast<uint8_t>(bytes[1]) << 8);
             int sign = (bits >> 15) & 1;
             int exp  = (bits >> 10) & 0x1F;
             int mant = bits & 0x3FF;
-            if (exp == 0) return sign ? -0.0f : 0.0f;
-            if (exp == 31) return sign ? -1e9f : 1e9f;
-            float f = (1.0f + mant / 1024.0f) * std::powf(2.0f, static_cast<float>(exp - 15));
-            return sign ? -f : f;
+            if (exp == 0) value = sign ? -0.0 : 0.0;
+            else if (exp == 31) value = sign ? -1e9 : 1e9;
+            else {
+                float f = (1.0f + mant / 1024.0f) * std::powf(2.0f, static_cast<float>(exp - 15));
+                value = sign ? -f : f;
+            }
         }
     }
     // Fallback: single signed byte
-    if (size >= 1) return static_cast<double>(static_cast<int8_t>(bytes[0]));
-    return 0.0;
+    else if (size >= 1) {
+        value = static_cast<double>(static_cast<int8_t>(bytes[0]));
+    }
+
+    // Die temperature keys must be positive and inside the sanity band;
+    // rejects zeroed fixed-point data and negative/garbage decodes.
+    if (!std::isfinite(value) || value <= 0.0 || !tcmt::IsPlausibleTemperature(value))
+        return std::numeric_limits<double>::quiet_NaN();
+    return value;
 }
 
 // Probe SMC connection and test read
@@ -343,19 +363,21 @@ static bool probe_smc(void) {
     std::memcpy(&key, "TC0P", 4);
     // Apple Silicon byte order: already big-endian from memcpy
     double testTemp = 0;
+    bool probed = false;
     char val[32] = {0};
     SmcKeyInfoVal_t info{};
     if (smc_read_key_info(g_smc_conn, key, &info) == kIOReturnSuccess && info.dataSize > 0) {
         if (smc_read_key_value(g_smc_conn, key, info.dataSize, val, sizeof(val)) == kIOReturnSuccess) {
             testTemp = smc_decode_temp(val, info.dataSize, "sp78");
+            probed = true;
         }
     }
 
-    if (testTemp > 10 && testTemp < 150) {
+    if (probed && std::isfinite(testTemp)) {
         Logger::Info("TemperatureWrapper: AppleSMC open, TC0P="
                      + std::to_string(testTemp) + "C");
     } else {
-        Logger::Debug("TemperatureWrapper: AppleSMC TC0P probe returned 0 (expected on Apple Silicon)");
+        Logger::Debug("TemperatureWrapper: AppleSMC TC0P probe returned no finite value");
     }
     return true;
 }
@@ -378,7 +400,8 @@ static bool smc_read_temp(const char* keyStr, const char* type, double* tempOut)
         return false;
 
     *tempOut = smc_decode_temp(val, info.dataSize, type ? type : "sp78");
-    return (*tempOut > 0 && *tempOut < 150);
+    return std::isfinite(*tempOut) && *tempOut > 0.0 &&
+           tcmt::IsPlausibleTemperature(*tempOut);
 }
 
 // Enumerate all SMC keys, filter temperature-type sensors.
@@ -729,7 +752,8 @@ static bool as_smc_key_by_index(uint32_t index, char keyOut[5]) {
 
 // Decode temperature from raw bytes (assumes float32 big-endian, or sp78 fixed-point)
 static double as_smc_decode_temp(const uint8_t* bytes, const AsKeyInfo* info) {
-    if (!bytes || !info || info->dataSize < 2) return 0.0;
+    if (!bytes || !info || info->dataSize < 2)
+        return std::numeric_limits<double>::quiet_NaN();
     // Try float32 big-endian first (macmon approach)
     uint32_t dt = info->dataType;
     char typeStr[5] = {};
@@ -741,21 +765,22 @@ static double as_smc_decode_temp(const uint8_t* bytes, const AsKeyInfo* info) {
     if (strcmp(typeStr, "flt ") == 0 && info->dataSize >= 4) {
         float f;
         memcpy(&f, bytes, sizeof(f));  // direct memcpy on little-endian (ARM64)
-        if (f > 10.0 && f < 150.0) return static_cast<double>(f);
+        if (std::isfinite(f) && f != 0.0f) return static_cast<double>(f);
+        return std::numeric_limits<double>::quiet_NaN();
     }
     // "sp78" = signed 16-bit 7.8 fixed-point big-endian (common for Intel SMC)
     if (strcmp(typeStr, "sp78") == 0 && info->dataSize >= 2) {
         int16_t raw = ((int16_t)bytes[0] << 8) | bytes[1];
-        double val = static_cast<double>(raw) / 256.0;
-        if (val > 0 && val < 150.0) return val;
+        if (raw == 0) return std::numeric_limits<double>::quiet_NaN();
+        return static_cast<double>(raw) / 256.0;
     }
     // Generic fallback: try as float32 little-endian
     if (info->dataSize >= 4) {
         float f;
         memcpy(&f, bytes, sizeof(f));
-        if (f > 10 && f < 150.0) return static_cast<double>(f);
+        if (std::isfinite(f) && f != 0.0f) return static_cast<double>(f);
     }
-    return 0.0;
+    return std::numeric_limits<double>::quiet_NaN();
 }
 
 // Enumerate all SMC temperature keys (called once at init)
@@ -859,11 +884,13 @@ static std::vector<std::pair<std::string, double>> as_smc_read_temps(void) {
         uint32_t kw = ((uint32_t)(uint8_t)k[0] << 24) | ((uint32_t)(uint8_t)k[1] << 16)
                     | ((uint32_t)(uint8_t)k[2] <<  8) | (uint32_t)(uint8_t)k[3];
         auto it = g_as_smc_key_info_cache.find(k);
-        if (it == g_as_smc_key_info_cache.end()) return 0.0;
+        if (it == g_as_smc_key_info_cache.end())
+            return std::numeric_limits<double>::quiet_NaN();
         AsKeyData in = {}, out = {};
         in.key = kw; in.data8 = 5;
         memcpy(&in.keyInfo, &it->second, sizeof(AsKeyInfo));
-        if (as_smc_call(&in, &out) != KERN_SUCCESS || out.result != 0) return 0.0;
+        if (as_smc_call(&in, &out) != KERN_SUCCESS || out.result != 0)
+            return std::numeric_limits<double>::quiet_NaN();
         return as_smc_decode_temp(out.bytes, &it->second);
     };
 
@@ -874,7 +901,7 @@ static std::vector<std::pair<std::string, double>> as_smc_read_temps(void) {
     int validReadings = 0;
     for (const auto& entry : g_as_smc_temp_keys) {
         double v = readKey(entry.key);
-        if (v <= 10.0 || v >= 150.0) continue;
+        if (!tcmt::IsPlausibleTemperature(v)) continue;
         validReadings++;
         std::string label = entry.groupLabel.empty() ? entry.displayName : entry.groupLabel;
         groups[label].push_back(v);
@@ -1120,7 +1147,7 @@ static std::vector<std::pair<std::string, double>> iokit_hid_temps(void) {
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && tC > 10 && tC < 150) {
+                    && tcmt::IsPlausibleTemperature(tC)) {
                     temps.push_back({"HID Temperature", tC});
                 }
             }
@@ -1165,7 +1192,7 @@ static std::vector<std::pair<std::string, double>> iokit_arm_temp_sensors(void) 
             if (CFGetTypeID(ref) == CFNumberGetTypeID()) {
                 double tC = 0;
                 if (CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, &tC)
-                    && tC > 10 && tC < 150) {
+                    && tcmt::IsPlausibleTemperature(tC)) {
                     std::string label = (idx == 0) ? "CPU Die" : "CPU Die #" + std::to_string(idx);
                     temps.push_back({label, tC});
                 }
@@ -1228,14 +1255,14 @@ static double iokit_battery_temp(void) {
 
     io_service_t svc = IOServiceGetMatchingService(
         masterPort, IOServiceMatching("AppleSmartBattery"));
-    if (!svc) return 0.0;
+    if (!svc) return std::numeric_limits<double>::quiet_NaN();
 
-    double result = 0.0;
+    double result = std::numeric_limits<double>::quiet_NaN();
     CFTypeRef ref = IORegistryEntryCreateCFProperty(
         svc, CFSTR("Temperature"), kCFAllocatorDefault, 0);
     if (ref && CFGetTypeID(ref) == CFNumberGetTypeID()) {
         SInt64 raw = 0;
-        if (CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, &raw)) {
+        if (CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, &raw) && raw > 0) {
             // decikelvin → Celsius: raw/10 - 273.15
             result = (raw / 10.0) - 273.15;
         }
@@ -1351,7 +1378,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
 
     // Battery temperature (always available on laptops)
     double batTemp = iokit_battery_temp();
-    if (batTemp > 10 && batTemp < 80) {
+    if (tcmt::IsPlausibleTemperature(batTemp)) {
         temps.push_back({"Battery", batTemp});
     }
 
@@ -1391,10 +1418,10 @@ void TemperatureWrapper::Cleanup() {
 
 static double ReadTempMillideg(const std::string& path) {
     std::ifstream ifs(path);
-    if (!ifs.is_open()) return 0.0;
+    if (!ifs.is_open()) return std::numeric_limits<double>::quiet_NaN();
     int64_t milli = 0;
     ifs >> milli;
-    if (ifs.fail()) return 0.0;
+    if (ifs.fail()) return std::numeric_limits<double>::quiet_NaN();
     return static_cast<double>(milli) / 1000.0;
 }
 
@@ -1424,7 +1451,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             if (type.empty()) continue;
 
             double temp = ReadTempMillideg(base + "/temp");
-            if (temp <= 0.0 || temp > 150.0) continue;
+            if (!tcmt::IsPlausibleTemperature(temp)) continue;
 
             temps.push_back({type, temp});
         }
@@ -1478,8 +1505,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperaturesI
             for (const auto& input : inputs) {
                 int idx = input.first;
                 double val = input.second;
-                // Reject sensor glitches and unconnected channels.
-                if (val <= 0.0 || val > 150.0) continue;
+                if (!tcmt::IsPlausibleTemperature(val)) continue;
 
                 std::string label;
                 auto lit = labels.find(idx);
@@ -1540,7 +1566,7 @@ std::vector<std::pair<std::string, double>> TemperatureWrapper::GetTemperatures(
         // quiet it is reported as N/A instead of silently disappearing.
         std::map<std::string, double> fresh;
         for (const auto& s : GetTemperaturesImpl()) {
-            if (!std::isfinite(s.second) || s.second <= 0.0 || s.second >= 125.0)
+            if (!tcmt::IsPlausibleTemperature(s.second))
                 continue;
             if (std::find(known.begin(), known.end(), s.first) == known.end())
                 known.push_back(s.first);
