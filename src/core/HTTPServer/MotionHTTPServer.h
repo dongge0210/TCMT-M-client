@@ -34,7 +34,7 @@ private:
     void AcceptLoop();
     static std::string BuildResponse(int status, const std::string& body, const std::string& contentType);
 
-    int _fd = -1;
+    std::atomic<int> _fd{-1};
     Handler _handler;
     std::atomic<bool> _running{false};
     std::thread _thread;

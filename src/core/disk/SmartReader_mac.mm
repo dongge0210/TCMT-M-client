@@ -186,7 +186,9 @@ static bool ReadNVMeSmart(int diskIndex, PhysicalDiskSmartData &out) {
                 out.smartEnabled = true;
 
                 const double tempCelsius = static_cast<double>(raw.TEMPERATURE) - 273.0;
-                const bool tempValid = tcmt::IsPlausibleTemperature(tempCelsius);
+                const bool tempValid = raw.TEMPERATURE > 273 &&
+                    raw.TEMPERATURE != 0xFFFF &&
+                    tcmt::IsPlausibleDiskTemperature(tempCelsius);
                 const int tempC = tempValid ? static_cast<int>(tempCelsius) : 0;
                 if (tempValid)
                     out.temperature = tempCelsius;
@@ -301,10 +303,9 @@ static bool ReadATASmart(int diskIndex, PhysicalDiskSmartData &out) {
                         // raw[0] is the current temperature; the remaining raw
                         // bytes are min/max/history, not fallbacks. 0 and 0xFF
                         // mean the field was never populated.
-                        int t = bytes[attrOff + 5];
-                        if (t == 0 || t == 0xFF) t = cur;
+                        const int t = bytes[attrOff + 5];
                         if (t != 0 && t != 0xFF &&
-                            tcmt::IsPlausibleTemperature(static_cast<double>(t)))
+                            tcmt::IsPlausibleDiskTemperature(static_cast<double>(t)))
                             tempRead = (double)t;
                     }
 

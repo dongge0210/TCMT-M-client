@@ -439,14 +439,18 @@ int TranslateInput(const ncinput& ni) {
     }
     if (ni.id < 0x80) return static_cast<int>(ni.id);
     // Multi-byte input: ncurses' narrow getch yields the UTF-8 bytes one at a
-    // time; queue the rest and hand back the first byte.
+    // time. Queue every byte in order and let getch() pop the first one; the
+    // caller drains this FIFO and must not append the first byte behind its
+    // own tail (that rotated the sequence by one byte per event). getch()
+    // treats 0 as "nothing to append" and serves g_input on the next call or
+    // at the end of the current drain, so the queue order is preserved.
     std::string bytes;
     if (ni.utf8[0] != '\0') bytes = ni.utf8;
     else bytes = Utf8Of(ni.id);
-    for (size_t i = 1; i < bytes.size(); ++i) {
-        g_input.push_back(static_cast<unsigned char>(bytes[i]));
+    for (unsigned char b : bytes) {
+        g_input.push_back(static_cast<int>(b));
     }
-    return bytes.empty() ? 0 : static_cast<unsigned char>(bytes[0]);
+    return 0;
 }
 
 }  // namespace

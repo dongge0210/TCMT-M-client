@@ -289,43 +289,62 @@ static kern_return_t smc_read_key_value(io_connect_t conn, uint32_t key,
 static double smc_decode_temp(const char* bytes, size_t size, const char* type) {
     if (size == 0 || !bytes) return std::numeric_limits<double>::quiet_NaN();
 
+    // A zeroed SMC payload means "key not populated", not a real 0 C die
+    // reading. Check the raw bytes before decoding so sp78/fpe2 sign or
+    // fixed-point handling cannot turn the sentinel into a plausible value.
+    bool allZero = true;
+    for (size_t i = 0; i < size; ++i) {
+        if (bytes[i] != 0) { allZero = false; break; }
+    }
+    if (allZero) return std::numeric_limits<double>::quiet_NaN();
+
+    double value = std::numeric_limits<double>::quiet_NaN();
     // SP78: signed 7-bit integer + 8-bit fractional
     if (type[0] == 's' && type[1] == 'p') {
         if (size >= 2) {
             int8_t  intPart  = static_cast<int8_t>(bytes[0]);
             uint8_t fracPart = static_cast<uint8_t>(bytes[1]);
-            return intPart + fracPart / 256.0;
+            value = intPart + fracPart / 256.0;
         }
     }
     // IEEE754 float
-    if (type[0] == 'f' && type[1] == 'l' && type[2] == 't') {
+    else if (type[0] == 'f' && type[1] == 'l' && type[2] == 't') {
         if (size >= 4) {
-            float f; std::memcpy(&f, bytes, 4); return f;
+            float f; std::memcpy(&f, bytes, 4); value = f;
         }
     }
     // FPE2: unsigned 14.2 fixed-point
-    if (type[0] == 'f' && type[1] == 'p' && type[2] == 'e') {
+    else if (type[0] == 'f' && type[1] == 'p' && type[2] == 'e') {
         if (size >= 2) {
             uint16_t val = static_cast<uint8_t>(bytes[0]) | (static_cast<uint8_t>(bytes[1]) << 8);
-            return val / 4.0;
+            value = val / 4.0;
         }
     }
     // fp79: 16-bit half-precision (signed)
-    if (type[0] == 'f' && type[1] == 'p' && type[2] == '7') {
+    else if (type[0] == 'f' && type[1] == 'p' && type[2] == '7') {
         if (size >= 2) {
             uint16_t bits = static_cast<uint8_t>(bytes[0]) | (static_cast<uint8_t>(bytes[1]) << 8);
             int sign = (bits >> 15) & 1;
             int exp  = (bits >> 10) & 0x1F;
             int mant = bits & 0x3FF;
-            if (exp == 0) return sign ? -0.0f : 0.0f;
-            if (exp == 31) return sign ? -1e9f : 1e9f;
-            float f = (1.0f + mant / 1024.0f) * std::powf(2.0f, static_cast<float>(exp - 15));
-            return sign ? -f : f;
+            if (exp == 0) value = sign ? -0.0 : 0.0;
+            else if (exp == 31) value = sign ? -1e9 : 1e9;
+            else {
+                float f = (1.0f + mant / 1024.0f) * std::powf(2.0f, static_cast<float>(exp - 15));
+                value = sign ? -f : f;
+            }
         }
     }
     // Fallback: single signed byte
-    if (size >= 1) return static_cast<double>(static_cast<int8_t>(bytes[0]));
-    return std::numeric_limits<double>::quiet_NaN();
+    else if (size >= 1) {
+        value = static_cast<double>(static_cast<int8_t>(bytes[0]));
+    }
+
+    // Die temperature keys must be positive and inside the sanity band;
+    // rejects zeroed fixed-point data and negative/garbage decodes.
+    if (!std::isfinite(value) || value <= 0.0 || !tcmt::IsPlausibleTemperature(value))
+        return std::numeric_limits<double>::quiet_NaN();
+    return value;
 }
 
 // Probe SMC connection and test read
@@ -381,7 +400,8 @@ static bool smc_read_temp(const char* keyStr, const char* type, double* tempOut)
         return false;
 
     *tempOut = smc_decode_temp(val, info.dataSize, type ? type : "sp78");
-    return std::isfinite(*tempOut);
+    return std::isfinite(*tempOut) && *tempOut > 0.0 &&
+           tcmt::IsPlausibleTemperature(*tempOut);
 }
 
 // Enumerate all SMC keys, filter temperature-type sensors.

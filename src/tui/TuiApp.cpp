@@ -756,6 +756,18 @@ struct TuiVerdict {
     int pair = 5;   // 5 = unknown (dim), 2 = ok, 3 = warn, 4 = crit
 };
 
+// The scalar CPU/GPU temperature fields default to 0.0 when no sensor
+// answered. 0 C is physically implausible for a running die, so treat it as
+// "no reading" rather than a healthy value. Disk readings have their own
+// missing sentinels: 0 on Linux/macOS and -1 on Windows.
+static bool HasScalarTemperature(double celsius) {
+    return tcmt::IsPlausibleTemperature(celsius) && celsius != 0.0;
+}
+
+static bool HasDiskTemperature(double celsius) {
+    return tcmt::IsPlausibleDiskTemperature(celsius);
+}
+
 static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     int worst = 0;         // 0 = ok, 1 = warning, 2 = critical
     int issues = 0;
@@ -786,9 +798,9 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     // temperatures are the fallback (and the only source on non-Apple hosts).
     if (data.thermalState > 0)
         noteSev(data.thermalState >= 2 ? 2 : 1, "verdict.issue_thermal");
-    if (tcmt::IsPlausibleTemperature(data.cpuTemp))
+    if (HasScalarTemperature(data.cpuTemp))
         noteSev(hi(data.cpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
-    if (tcmt::IsPlausibleTemperature(data.gpuTemp))
+    if (HasScalarTemperature(data.gpuTemp))
         noteSev(hi(data.gpuTemp, kTempWarn, kTempCrit), "verdict.issue_temp");
     for (const auto& reading : data.temperatures) {
         // A sensor that stops answering keeps its slot as N/A; count it as a
@@ -797,7 +809,7 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
             if (tempNaWarn) noteSev(1, "verdict.issue_temp");
             continue;
         }
-        if (!tcmt::IsPlausibleTemperature(reading.second)) continue;
+        if (!HasScalarTemperature(reading.second)) continue;
         noteSev(hi(reading.second, kTempWarn, kTempCrit), "verdict.issue_temp");
     }
 
@@ -1471,7 +1483,7 @@ int TuiApp::DrawPhysicalDiskPanel(WINDOW* win, const TuiData& data, int y, int x
         {
             char buf[128];
             int off = 0;
-            if (tcmt::IsPlausibleTemperature(pd.temperature))
+            if (HasDiskTemperature(pd.temperature))
                 off += snprintf(buf + off, sizeof(buf) - off, " %.0fC", pd.temperature);
             if (pd.smartSupported && pd.powerOnHours > 0)
                 off += snprintf(buf + off, sizeof(buf) - off, " %lluh",
@@ -2981,15 +2993,15 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     // platform instead of printing a number that invites the wrong reading.
     {
         std::string t = "Temp:";
-        if (data.cpuTemp > 0) {
+        if (HasScalarTemperature(data.cpuTemp)) {
             snprintf(buf, sizeof(buf), " CPU %.1f C", data.cpuTemp);
             t += buf;
         }
-        if (data.cpuPcoreTemp > 0) {
+        if (HasScalarTemperature(data.cpuPcoreTemp)) {
             snprintf(buf, sizeof(buf), "   P %.1f C", data.cpuPcoreTemp);
             t += buf;
         }
-        if (data.cpuEcoreTemp > 0) {
+        if (HasScalarTemperature(data.cpuEcoreTemp)) {
             snprintf(buf, sizeof(buf), "   E %.1f C", data.cpuEcoreTemp);
             t += buf;
         }
@@ -3198,10 +3210,12 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     // Per-card readings first; the aggregate scalars are the fallback so a
     // single-GPU machine still shows temperature/power even when the backend
     // only has the system-level value.
-    const bool perCardValid = g && tcmt::IsPlausibleTemperature(g->temperature);
+    const bool perCardValid = g && HasScalarTemperature(g->temperature);
+    const double aggregateTemp = HasScalarTemperature(data.gpuTemp)
+        ? data.gpuTemp : std::numeric_limits<double>::quiet_NaN();
     const double tempC = perCardValid ? g->temperature
-                        : (multi ? std::numeric_limits<double>::quiet_NaN() : data.gpuTemp);
-    if (tcmt::IsPlausibleTemperature(tempC)) {
+                        : (multi ? std::numeric_limits<double>::quiet_NaN() : aggregateTemp);
+    if (HasScalarTemperature(tempC)) {
         snprintf(buf, sizeof(buf), "Temp: %.0f C", tempC);
         emit(buf);
     }
@@ -3645,7 +3659,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
             } else {
                 stats += "Health N/A";
             }
-            if (tcmt::IsPlausibleTemperature(pd.temperature)) {
+            if (HasDiskTemperature(pd.temperature)) {
                 snprintf(buf, sizeof(buf), "   Temp %.0f C", pd.temperature);
                 stats += buf;
             }
@@ -4740,7 +4754,10 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
     }
 #endif
 
-    const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ && !connListPage_;
+    const bool detailPage = cpuPage_ || gpuPage_ || memoryPage_ || diskPage_ ||
+                            batteryPage_ || networkPage_ || procPage_;
+    const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ &&
+                                 !connListPage_ && !detailPage;
 
     // Sidebar clicks are live on every page, not just the dashboard: the
     // sidebar is persistent chrome drawn beside the open page. Close the
@@ -6041,61 +6058,95 @@ void TuiApp::Run() {
         hint += " "; hint += Tr("hint.help");
         hint += " "; hint += Tr("hint.quit");
         const int hintW = utf8_display_width(hint);
-        int hintStart = cols;
-        {
-            const int fullX = cols - hintW - 1;
-            if (fullX > headerEnd + 1) {
-                hintStart = fullX;
-                wattron(stdscr, COLOR_PAIR(5));
-                mvwprintw(stdscr, rows - 6, fullX, "%s", hint.c_str());
-                wattroff(stdscr, COLOR_PAIR(5));
-            } else {
-                const int avail = cols - 2 - (headerEnd + 2);
-                if (avail > 0) {
-                    hintStart = headerEnd + 2;
-                    wattron(stdscr, COLOR_PAIR(5));
-                    mvwprintw(stdscr, rows - 6, hintStart, "%s",
-                              utf8_truncate(hint, avail).c_str());
-                    wattroff(stdscr, COLOR_PAIR(5));
-                }
-            }
-        }
-
-        // Stale chip anchors the free span after the header; the update banner
-        // centers in whatever space remains before the key hints.
-        int rowLeft = headerEnd + 1;
+        const int rowLeft = headerEnd + 1;
+        const int usableRight = cols - 2;
         const int64_t lastUs = lastUpdateUs_.load();
         const int64_t staleUs = (lastUs == 0) ? 0
             : std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count() - lastUs;
+        std::string staleChip;
         if (staleUs > kStaleAfterUs) {
-            const std::string chip = " stale " + std::to_string(staleUs / 1000000) + "s ";
-            const int chipW = utf8_display_width(chip);
-            if (rowLeft + chipW < hintStart - 1) {
-                wattron(stdscr, COLOR_PAIR(3));
-                mvwprintw(stdscr, rows - 6, rowLeft, "%s", chip.c_str());
-                wattroff(stdscr, COLOR_PAIR(3));
-                rowLeft += chipW;
-            }
+            staleChip = " stale " + std::to_string(staleUs / 1000000) + "s ";
         }
-        if (!data.updateStatus.empty()) {
-            const int color = data.updateState == 6 ? 4
-                : (data.updateState == 5 ? 2 : 3);
-            const chtype bannerAttr = color == 4 ? SeverityAttr(color)
-                                                 : (COLOR_PAIR(color) | A_BOLD);
-            wattron(stdscr, bannerAttr);
-            const std::string banner = " " + data.updateStatus + " ";
-            const int zoneL = rowLeft + 1;
-            const int zoneR = cols - 2 - (cols - hintStart);
-            if (zoneR >= zoneL) {
-                const int zoneW = zoneR - zoneL + 1;
-                const int bannerW = utf8_display_width(banner);
-                int bx = zoneL + (zoneW - bannerW) / 2;
-                bx = (std::max)(zoneL, bx);
-                mvwprintw(stdscr, rows - 6, bx, "%s",
-                          utf8_truncate(banner, zoneR - bx + 1).c_str());
+        const int staleChipW = utf8_display_width(staleChip);
+        const std::string banner = data.updateStatus.empty()
+            ? std::string() : (" " + data.updateStatus + " ");
+        const int bannerW = utf8_display_width(banner);
+        const int color = data.updateState == 6 ? 4
+            : (data.updateState == 5 ? 2 : 3);
+        const chtype bannerAttr = color == 4 ? SeverityAttr(color)
+                                             : (COLOR_PAIR(color) | A_BOLD);
+
+        int hintStart = cols;
+        const int fullX = cols - hintW - 1;
+        if (fullX > rowLeft) {
+            // Wide layout: hint stays flush right and notices center in the
+            // gap between the header and the hint.
+            hintStart = fullX;
+            wattron(stdscr, COLOR_PAIR(5));
+            mvwprintw(stdscr, rows - 6, fullX, "%s", hint.c_str());
+            wattroff(stdscr, COLOR_PAIR(5));
+            int nextCol = rowLeft;
+            if (!staleChip.empty() && nextCol + staleChipW < hintStart - 1) {
+                wattron(stdscr, COLOR_PAIR(3));
+                mvwprintw(stdscr, rows - 6, nextCol, "%s", staleChip.c_str());
+                wattroff(stdscr, COLOR_PAIR(3));
+                nextCol += staleChipW;
             }
-            wattroff(stdscr, bannerAttr);
+            if (!banner.empty()) {
+                const int zoneL = nextCol + 1;
+                const int zoneR = hintStart - 2;
+                if (zoneR >= zoneL) {
+                    const int zoneW = zoneR - zoneL + 1;
+                    int bx = zoneL + (zoneW - bannerW) / 2;
+                    bx = (std::max)(zoneL, bx);
+                    wattron(stdscr, bannerAttr);
+                    mvwprintw(stdscr, rows - 6, bx, "%s",
+                              utf8_truncate(banner, zoneR - bx + 1).c_str());
+                    wattroff(stdscr, bannerAttr);
+                }
+            }
+        } else {
+            // Narrow layout: reserve the notice span first, then give the key
+            // hint only the columns that remain. Truncating the hint to the
+            // full free span used to leave no room at all for stale/update
+            // notices at 80-100 columns.
+            int nextCol = rowLeft;
+            if (!staleChip.empty() && nextCol + staleChipW - 1 <= usableRight) {
+                wattron(stdscr, COLOR_PAIR(3));
+                mvwprintw(stdscr, rows - 6, nextCol, "%s", staleChip.c_str());
+                wattroff(stdscr, COLOR_PAIR(3));
+                nextCol += staleChipW;
+            }
+            if (!banner.empty()) {
+                const int bstart = nextCol + (nextCol > rowLeft ? 1 : 0);
+                const int availW = usableRight - bstart + 1;
+                if (availW > 0) {
+                    const int hintReserve = hint.empty() ? 0 : (std::min)(hintW, 10) + 1;
+                    int showW = (std::min)(bannerW, availW);
+                    if (availW - showW < hintReserve) {
+                        const int capped = availW - hintReserve;
+                        if (capped >= 4)
+                            showW = (std::min)(showW, capped);
+                    }
+                    if (showW > 0) {
+                        wattron(stdscr, bannerAttr);
+                        mvwprintw(stdscr, rows - 6, bstart, "%s",
+                                  utf8_truncate(banner, showW).c_str());
+                        wattroff(stdscr, bannerAttr);
+                        nextCol = bstart + showW;
+                    }
+                }
+            }
+            const int hstart = nextCol + 1;
+            const int havail = usableRight - hstart + 1;
+            if (havail > 0) {
+                hintStart = hstart;
+                wattron(stdscr, COLOR_PAIR(5));
+                mvwprintw(stdscr, rows - 6, hstart, "%s",
+                          utf8_truncate(hint, havail).c_str());
+                wattroff(stdscr, COLOR_PAIR(5));
+            }
         }
 
         // Row rows-5: uptime | load | processes | login user (was System line 2).

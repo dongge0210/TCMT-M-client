@@ -13,23 +13,24 @@
 
 bool MotionHTTPServer::Start(int port, Handler handler) {
     _handler = std::move(handler);
-    _fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (_fd < 0) { Logger::Error("MotionHTTPServer: socket failed"); return false; }
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { Logger::Error("MotionHTTPServer: socket failed"); return false; }
 
     int opt = 1;
-    setsockopt(_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(port);
 
-    if (bind(_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
-        Logger::Error("MotionHTTPServer: bind failed"); close(_fd); _fd = -1; return false;
+    if (bind(fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
+        Logger::Error("MotionHTTPServer: bind failed"); close(fd); return false;
     }
-    if (listen(_fd, 64) < 0) {
-        Logger::Error("MotionHTTPServer: listen failed"); close(_fd); _fd = -1; return false;
+    if (listen(fd, 64) < 0) {
+        Logger::Error("MotionHTTPServer: listen failed"); close(fd); return false;
     }
+    _fd = fd;
     _running = true;
     _thread = std::thread(&MotionHTTPServer::AcceptLoop, this);
     Logger::Info(std::string("MotionHTTPServer: listening on 127.0.0.1:") + std::to_string(port));
@@ -38,8 +39,11 @@ bool MotionHTTPServer::Start(int port, Handler handler) {
 
 void MotionHTTPServer::Stop() {
     _running = false;
-    if (_fd >= 0) { shutdown(_fd, SHUT_RDWR); close(_fd); _fd = -1; }
+    const int fd = _fd.load();
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
     if (_thread.joinable()) _thread.join();
+    const int stale = _fd.exchange(-1);
+    if (stale >= 0) close(stale);
 }
 
 // Current connected HTTP clients (incremented on accept, decremented on close).
@@ -65,9 +69,14 @@ int MotionHTTPServer::ActiveClients() const {
 }
 
 static bool SendAll(int fd, const char* data, size_t len) {
+#ifdef MSG_NOSIGNAL
+    constexpr int flags = MSG_NOSIGNAL;
+#else
+    constexpr int flags = 0;
+#endif
     size_t sent = 0;
     while (sent < len) {
-        const ssize_t n = send(fd, data + sent, len - sent, 0);
+        const ssize_t n = send(fd, data + sent, len - sent, flags);
         if (n > 0) { sent += static_cast<size_t>(n); continue; }
         if (n < 0 && errno == EINTR) continue;
         return false;
@@ -80,12 +89,14 @@ void MotionHTTPServer::AcceptLoop() {
     while (_running) {
         // Poll the listening socket with a timeout so Stop() is prompt and a
         // connection flood cannot spin this loop.
-        pollfd listenFd{_fd, POLLIN, 0};
-        if (poll(&listenFd, 1, 500) <= 0) continue;
+        const int listenFd = _fd.load();
+        if (listenFd < 0) break;
+        pollfd listenPoll{listenFd, POLLIN, 0};
+        if (poll(&listenPoll, 1, 500) <= 0) continue;
 
         sockaddr_in client{};
         socklen_t len = sizeof(client);
-        int clientFd = accept(_fd, (sockaddr*)&client, &len);
+        int clientFd = accept(listenFd, (sockaddr*)&client, &len);
         if (clientFd < 0) continue;
         s_connCount++;
 

@@ -16,4 +16,14 @@ inline bool IsPlausibleTemperature(double celsius) {
            celsius <= kTemperatureMaxC;
 }
 
+// Disk SMART readings have well-known sentinel encodings (0x00/0xFF bytes,
+// 0x0000/0xFFFF words, zeroed NVMe pages). Valid drives stay inside this
+// physical band; outliers like 0xFF or 253 from a normalized health byte are
+// not temperatures at all.
+inline bool IsPlausibleDiskTemperature(double celsius) {
+    return IsPlausibleTemperature(celsius) &&
+           celsius >= -40.0 &&
+           celsius <= 125.0;
+}
+
 } // namespace tcmt

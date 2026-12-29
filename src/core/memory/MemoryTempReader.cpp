@@ -54,7 +54,7 @@ static double ReadSpdTemp(PawnIOWrapper& pa, const char* funcName,
 
     // Decode: raw16 >> 2, sign-extend 10-bit, * 0.25°C
     uint16_t raw = (uint16_t)(outBuf[0] & 0xFFFF);
-    if (raw == 0) return std::numeric_limits<double>::quiet_NaN();
+    if (raw == 0 || raw == 0xFFFF) return std::numeric_limits<double>::quiet_NaN();
     int16_t val = (int16_t)(raw >> 2);
     if (val & 0x0200) val |= 0xFC00;  // sign-extend from bit 9 (was bit 11 pre-shift)
     return val * 0.25;
@@ -142,6 +142,7 @@ std::vector<DimmTempInfo> MemoryTempReader::ReadAll() {
         uint64_t probeOut[1] = {0};
         if (s_pa.Execute(s_funcName.c_str(), probeIn, 4, probeOut, 1, nullptr)) {
             uint16_t raw = (uint16_t)(probeOut[0] & 0xFFFF);
+            if (raw == 0x0000 || raw == 0xFFFF) continue;
             uint16_t be = ((raw & 0xFF) << 8) | (raw >> 8); // SMBus LE → BE
             int16_t tRaw = (int16_t)(be >> 5);
             if (tRaw & 0x0400) tRaw |= 0xF800;

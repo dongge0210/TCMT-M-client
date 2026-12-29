@@ -165,7 +165,7 @@ static std::string MacConfigPath() {
 // clean shutdown writes 'Q' before the parent exits. EOF without that byte
 // means the process vanished, so the child leaves one line on the terminal it
 // inherited and appends the same line to the log file.
-static int g_watchdogFd = -1;
+static std::atomic<int> g_watchdogFd{-1};
 
 static const char* WatchdogSignalName(int sig) {
     switch (sig) {
@@ -405,16 +405,19 @@ static void StartExitWatchdog(const char* exePath) {
         _exit(0);
     }
     close(fds[0]);
-    g_watchdogFd = fds[1];
-    fcntl(g_watchdogFd, F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    g_watchdogFd.store(fds[1]);
 }
 
 static void StopExitWatchdogCleanly() {
-    if (g_watchdogFd < 0) return;
+    // Signal handlers can re-enter this routine. Exchange the descriptor out
+    // first so exactly one caller writes/closes it and no stale fd is closed
+    // twice if another thread already reused the number.
+    const int fd = g_watchdogFd.exchange(-1);
+    if (fd < 0) return;
     const char q = 'Q';
-    (void)!write(g_watchdogFd, &q, 1);
-    close(g_watchdogFd);
-    g_watchdogFd = -1;
+    (void)!write(fd, &q, 1);
+    close(fd);
     unlink("/tmp/TCMT-M-watchdog");
 }
 

@@ -82,8 +82,12 @@ sun.shadow.camera.top = 8;     sun.shadow.camera.bottom = -2;
 sun.shadow.bias = -0.0002;
 if ('radius' in sun.shadow) sun.shadow.radius = 4;
 scene.add(sun);
-scene.add(new THREE.DirectionalLight(0x4a5f8a, 1.3)).position.set(-3, 2, -2);
-scene.add(new THREE.DirectionalLight(0x8899cc, 0.7)).position.set(0, 1, -5);
+const fillFront = new THREE.DirectionalLight(0x4a5f8a, 1.3);
+fillFront.position.set(-3, 2, -2);
+scene.add(fillFront);
+const fillBack = new THREE.DirectionalLight(0x8899cc, 0.7);
+fillBack.position.set(0, 1, -5);
+scene.add(fillBack);
 
 /* ── Materials (MacBook Air M2 — Midnight) ─────────────────── */
 const ALU = new THREE.MeshStandardMaterial({ color: 0x39414f, roughness: 0.34, metalness: 0.88 });
@@ -629,7 +633,10 @@ const _gWorld = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _tiltQ = new THREE.Quaternion();
 const _yawQ = new THREE.Quaternion();
-const _prevQuat = new THREE.Quaternion();
+// Pose last handed to the renderer; compare incoming sensor packets against
+// this instead of the previous packet so slow convergence still commits.
+const _renderedQuat = new THREE.Quaternion().copy(device.quaternion);
+let _renderedLid = hingePivot.rotation.x;
 
 export function update(data) {
   const { ax = 0, ay = 0, az = -1, gx = 0, gy = 0, gz = 0, lidAngle, hb, imut } = data;
@@ -653,17 +660,17 @@ export function update(data) {
   const rawYawRate = Math.abs(gz) > GYRO_DEADZONE ? gz : 0;
   _sYawRate += YAW_ALPHA * (rawYawRate - _sYawRate);
   _yaw += _sYawRate * dt;
-  const prevQuat = _prevQuat.copy(device.quaternion);
-  const prevLid = hingePivot.rotation.x;
   const yawQ = _yawQ.setFromAxisAngle(_upAxis, _yaw * (Math.PI / 180));
   device.quaternion.copy(yawQ.multiply(tiltQ));
   // Lid: smoothed angle for 30Hz sync
   if (lidAngle != null && lidAngle > 0) _slid += ALPHA * (lidAngle - _slid);
   hingePivot.rotation.x = _slid * (Math.PI / 180);
-  // Only queue a frame when the pose actually moved beyond sensor noise.
-  const qDot = Math.min(1, Math.abs(prevQuat.dot(device.quaternion)));
+  // Only queue a frame when the pose actually moved beyond sensor noise,
+  // measured against what is on screen rather than the previous packet so
+  // sub-threshold changes accumulate instead of freezing before convergence.
+  const qDot = Math.min(1, Math.abs(_renderedQuat.dot(device.quaternion)));
   const angleDelta = 2 * Math.acos(qDot);
-  if (angleDelta > 0.0008 || Math.abs(hingePivot.rotation.x - prevLid) > 0.001) {
+  if (angleDelta > 0.0008 || Math.abs(hingePivot.rotation.x - _renderedLid) > 0.001) {
     motionDirty = true;
   }
 
@@ -711,6 +718,8 @@ let lastFrameAt = 0;
   const motionDue = motionDirty && now - lastFrameAt >= 33;
   if (dirty || motionDue) {
     renderer.render(scene, camera);
+    _renderedQuat.copy(device.quaternion);
+    _renderedLid = hingePivot.rotation.x;
     dirty = false;
     motionDirty = false;
     lastFrameAt = now;
