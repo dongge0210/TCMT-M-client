@@ -43,13 +43,15 @@
 
 ## 父仓集成
 
-- Windows 默认启用 notcurses：CMake 与 MSBuild 均默认 `TCMT_TUI_NOTCURSES`，
-  `TCMT.vcxproj` 默认编译 `NotcursesCompat.cpp` 并链接 `notcurses-core.lib`（`/p:TCMT_TUI_NOTCURSES=0` 回退 PDCurses）。
+- notcurses 是各平台唯一的 TUI 后端：CMake 与 MSBuild 都无条件编译
+  `NotcursesCompat.cpp` 并链接 `notcurses-core`；macOS 上由 bundled ncurses 子模块
+  提供 terminfo，Linux 使用系统 ncursesw。
+- `TCMT.vcxproj` 直接链接 `notcurses-core.lib`。
 - `cmake/Notcurses.vcxproj`：跟随 `$(DefaultPlatformToolset)`、兜底 v143（原来钉死 v145，本机无该工具集时 MSBuild 跳过构建、
   不产出库 → `LNK1181`）；补 `Debug|Win32` / `Release|Win32`；`TCMT.sln` 接入并把 x86 组合映射到 Win32。
 - TUI 适配层（`src/tui/`）：
-  - `is_termresized()` 原恒返回 0，且 notcurses 构建下 `__PDCURSES__` 未定义、resize 块落到 `ioctl(TIOCGWINSZ)`（Windows 没有）
-    → 改为消费 `NCKEY_RESIZE`，`TuiApp.cpp` 增加 notcurses 分支。
+  - `is_termresized()` 初始恒返回 0，且其他平台走 `ioctl(TIOCGWINSZ)`（Windows 没有）
+    → 改为消费 `NCKEY_RESIZE`，所有平台统一走 notcurses 的 resize 事件。
   - `clear()` / `clearok(TRUE)` 触发全量 `notcurses_refresh()`（curses `clear()` 的语义），避免终端丢输出时残留旧 cell。
   - 调色板索引转 xterm RGB 后输出（legacy conhost 用自己的深色调色板解释 16 色索引）。
   - **Windows 控制台语义色隔离**在 `src/tui/WindowsConsolePalette.h`（仅 `_WIN32` 编译，其他平台是返回 `false` 的内联桩）：

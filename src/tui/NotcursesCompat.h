@@ -1,9 +1,8 @@
 // NotcursesCompat.h — a small curses-compatible API on top of notcurses.
 //
-// TuiApp.cpp is written against the subset of ncurses it actually uses
+// TuiApp.cpp is written against the subset of curses it actually uses
 // (mvwprintw, wattron/wattroff, COLOR_PAIR, mvhline, getch/getmouse, ...).
-// Building it with TCMT_TUI_NOTCURSES replaces <curses.h> with this header so
-// the same rendering code can run on notcurses without a rewrite.
+// This header provides that subset on top of notcurses, the only TUI backend.
 #pragma once
 
 #include <cstdarg>

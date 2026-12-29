@@ -168,7 +168,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        brew install ncurses ccache
+        brew install pkg-config ccache libunistring
 
     - name: Restore ccache
       uses: actions/cache/restore@v6
@@ -183,6 +183,7 @@ jobs:
       run: |
         cmake -B build -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_PREFIX_PATH="$(brew --prefix libunistring)" \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -237,10 +238,9 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        # libncursesw5-dev is the wide-character dev package on 22.04; on 24.04
-        # the same files ship in libncurses-dev (which provides libncursesw).
+        # notcurses needs ncursesw (terminfo) via pkg-config and libunistring.
         sudo apt-get install -y \
-          cmake g++ pkg-config libncurses-dev libdbus-1-dev
+          cmake g++ pkg-config libncurses-dev libunistring-dev libdbus-1-dev
 
     # -DTCMT_ALLOW_UNSUPPORTED_LINUX=ON is kept in the command line on purpose:
     # it is a deprecated no-op now, and keeping it proves older call sites still

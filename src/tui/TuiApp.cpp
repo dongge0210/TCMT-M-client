@@ -3,15 +3,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
-#ifdef TCMT_TUI_NOTCURSES
 #include "NotcursesCompat.h"
-#else
-#include <curses.h>
-#endif
-#ifdef __PDCURSES__
-// PDCurses internals: the ANSI-path switch, see the note in TuiApp::Run().
-extern "C" bool pdc_ansi;
-#endif
 #include "TuiApp.h"
 #include "core/DataStruct/DataStruct.h"
 #include "core/I18n.h"
@@ -35,7 +27,6 @@ extern "C" bool pdc_ansi;
 #include <cmath>
 #ifndef _WIN32
 #include <unistd.h>
-#include <sys/ioctl.h>
 #else
 #include <io.h>
 #include <process.h>
@@ -53,18 +44,12 @@ extern "C" bool pdc_ansi;
 #include <clocale>
 #include <cstdlib>
 
-// Extended colour names: the curses headers stop at COLOR_BLUE. ncurses uses
-// palette slots 0-7 for normal colours and 8-15 for their bright variants,
-// while PDCurses packs blue and the intensity bit into one bit mask.
-#ifdef __PDCURSES__
-constexpr short COLOR_BLUE_DARK  = COLOR_BLUE;       // 1
-constexpr short COLOR_BLUE_LIGHT = COLOR_BLUE | 8;   // 9
-#else
+// Extended colour names: the compat header stops at COLOR_BLUE. Palette slots
+// 0-7 are normal colours and 8-15 their bright variants.
 constexpr short COLOR_BLUE_DARK  = COLOR_BLUE;       // 4
 constexpr short COLOR_BLUE_LIGHT = 12;               // 8 + COLOR_BLUE
-#endif
 
-// ── Portable wcwidth/wcswidth (missing on Windows/PDCurses) ────────
+// ── Portable wcwidth/wcswidth (for platforms/locales lacking a wide one) ──
 #ifndef wcswidth
 static int portable_wcwidth(wchar_t wc) {
     // Zero-width characters
@@ -104,12 +89,6 @@ static int portable_wcswidth(const wchar_t* wcs, size_t n) {
 #endif
 #endif
 // ─────────────────────────────────────────────────────────────────────
-
-#ifdef _WIN32
-extern "C" {
-extern bool pdc_ansi, pdc_wt, pdc_conemu;
-}
-#endif
 
 namespace tcmt {
 
@@ -204,9 +183,7 @@ static PlatformCaps DetectPlatformCaps() {
 #ifdef TCMT_WINDOWS
     c.nativeLogWindow = true;
 #endif
-#ifdef __PDCURSES__
-    c.resizableTerminal = true;   // is_termresized() reports live resizes
-#endif
+    c.resizableTerminal = true;   // notcurses reports live resizes on every platform
 #ifdef TCMT_MACOS
     c.nativeLogWindow = true;     // AppKit MacLogWindow
     c.wifiLocationServices = true; // macOS 15+ Location Services SSID flow
@@ -344,12 +321,8 @@ void TuiApp::InitColors() {
     // Pair roles (semantic; severity helpers above map to 3/4):
     //   1 header cyan · 2 ok green (upload sparkline, update done) ·
     //   3 warning yellow · 4 critical red · 5 labels white · 6 bright blue (bars)
-#ifdef __PDCURSES__
-    const short brightBlue = COLOR_BLUE_LIGHT;
-#else
     // The 8-colour palette has no bright slot; fall back to plain blue.
     const short brightBlue = (COLORS >= 16) ? COLOR_BLUE_LIGHT : COLOR_BLUE_DARK;
-#endif
     init_pair(1, COLOR_CYAN, -1);      // Header
     init_pair(2, COLOR_GREEN, -1);     // OK / normal-as-good (sparkline U:, update done)
     init_pair(3, COLOR_YELLOW, -1);    // Warning
@@ -446,13 +419,8 @@ EntranceFrame NextEntranceFrame(int& frame, int rows, int cols, bool enabled = t
 // chart axes) assume a minimum width; without this clip their cells land
 // outside the frame.
 struct ScopedClip {
-#ifdef TCMT_TUI_NOTCURSES
     ScopedClip(int y, int x, int h, int w) { tcmt_SetClipRect(y, x, h, w); }
     ~ScopedClip() { tcmt_ClearClipRect(); }
-#else
-    // PDCurses has no output clip; the overlays' own width guards apply.
-    ScopedClip(int, int, int, int) {}
-#endif
     ScopedClip(const ScopedClip&) = delete;
     ScopedClip& operator=(const ScopedClip&) = delete;
 };
@@ -1208,11 +1176,7 @@ static std::vector<std::string> WrapFields(const std::vector<std::string>& field
 
 std::string TuiApp::BlockGlyph(int level) const {
     if (level <= 0) return " ";
-#ifdef __PDCURSES__
-    if (level >= 8) return "#";   // the console font may not have U+2588
-#else
     if (level >= 8) return asciiMode_ ? "#" : "\xe2\x96\x88";   // █
-#endif
     return SparkGlyph(level);
 }
 
@@ -2284,13 +2248,6 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
 // focus instead (activeIndex < 0).
 void TuiApp::DrawSidebarChrome(int rows, int cols, int activeIndex) {
     if (!SidebarVisible(cols)) return;
-#ifndef TCMT_TUI_NOTCURSES
-    // Keep the page's cursor position (the settings page places it on the
-    // active text field). The notcurses backend does not move a hardware
-    // cursor, so nothing to preserve there.
-    int savedY = 0, savedX = 0;
-    getyx(stdscr, savedY, savedX);
-#endif
     const int sepCol = kSidebarReserve;
     mvhline(0, 0, ACS_HLINE, sepCol);
     mvhline(rows - 1, 0, ACS_HLINE, sepCol);
@@ -2324,9 +2281,6 @@ void TuiApp::DrawSidebarChrome(int rows, int cols, int activeIndex) {
         mvwprintw(stdscr, kSidebarTop + i, kSidebarX, "%s", line.c_str());
         if (lit) attroff(lit);
     }
-#ifndef TCMT_TUI_NOTCURSES
-    move(savedY, savedX);
-#endif
 }
 
 void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
@@ -2573,7 +2527,7 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
     }
 
     // Place the cursor inside the URL box when it is focused. Never move the
-    // cursor to the screen corners — ncurses treats the bottom-right cell as
+    // cursor to the screen corners — curses treats the bottom-right cell as
     // a wrap trigger and can loop forever trying to reposition (classic
     // freeze: wrefresh -> TransformLine -> _nc_mvcur_sp).
     if (animating) {
@@ -2710,7 +2664,7 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == '?' || ch == ' ') {
         helpPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -2803,7 +2757,7 @@ void TuiApp::RenderConnectionsList(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || isEnter) {
         connListPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -2900,7 +2854,7 @@ void TuiApp::RenderCpuDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         cpuPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -3136,7 +3090,7 @@ void TuiApp::RenderGpuDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         gpuPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -3323,7 +3277,7 @@ void TuiApp::RenderMemoryDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         memoryPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -3420,7 +3374,7 @@ void TuiApp::RenderDiskDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         diskPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -3803,7 +3757,7 @@ void TuiApp::RenderBatteryDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         batteryPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -4001,7 +3955,7 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         procPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -4291,7 +4245,7 @@ void TuiApp::RenderNetworkDetails(int rows, int cols, int ch) {
     if (ch == 27 || ch == 'q' || ch == 'Q' || ch == ' ' || isEnter) {
         networkPage_ = false;
         clear();
-        touchwin(stdscr);   // wide-glyph halves survive clear() alone on PDCurses
+        touchwin(stdscr);
         return;
     }
 
@@ -4672,7 +4626,7 @@ void TuiApp::RenderLoadingScreen(int rows, int cols, int done, int total) {
     }
 
     // Never park the cursor on the bottom-right corner (see the dashboard
-    // note about the ncurses wrap loop).
+    // note about the curses wrap loop).
     move(0, 0);
 }
 
@@ -4712,17 +4666,13 @@ void TuiApp::CyclePanelFocus(int dir) {
 int TuiApp::MapMouseEvent(int rows, int cols) {
 #ifdef KEY_MOUSE
     auto readMouse = [](MEVENT* ev) {
-#ifdef __PDCURSES__
-        return nc_getmouse(ev);
-#else
         return getmouse(ev);
-#endif
     };
     MEVENT mev;
     if (readMouse(&mev) != OK) return ERR;
     (void)cols;
 
-#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+#ifdef REPORT_MOUSE_POSITION
     // Pointer-motion report: remember where the pointer is and fold any
     // further queued motion reports into it. A fast
     // sweep sends hundreds, and the main loop reads one event per frame, so
@@ -4974,11 +4924,9 @@ bool RunningUnderDebugger() {
 void TuiApp::Run() {
     tcmt::SetCurrentThreadName("tui");
 #ifdef _WIN32
-    // PDC_WIDE decodes narrow addstr() input through the C locale. On Windows
-    // setlocale("") resolves to the "C" locale, which would decode our UTF-8
-    // strings as the ANSI code page; ".UTF-8" is the UCRT name that makes the
-    // conversion correct. Keep the environment-based fallback for systems
-    // without UCRT UTF-8 support (older Windows 10).
+    // UCRT's UTF-8 locale is ".UTF-8"; the glibc-style name fails on MSVC.
+    // notcurses handles UTF-8 output itself, but keeping the CRT locale UTF-8
+    // avoids narrow-string conversions falling back to the ANSI code page.
     if (!std::setlocale(LC_ALL, ".UTF-8")) std::setlocale(LC_ALL, "en_US.UTF-8");
 #else
     setlocale(LC_ALL, "");
@@ -5007,18 +4955,11 @@ void TuiApp::Run() {
 #else
     const bool utf8Console = false;
 #endif
-#if defined(TCMT_TUI_NOTCURSES)
     // notcurses forces the console to UTF-8 (SetConsoleOutputCP/SetConsoleCP)
     // and verifies it before the first frame, so the locale/code-page probe
     // must not gate glyphs here: render UTF-8 unconditionally.
     (void)utf8Console;
     const bool utf8Locale = true;
-#else
-    const bool utf8Locale = utf8Console || (curLocale &&
-        (std::strstr(curLocale, "UTF-8") != nullptr ||
-         std::strstr(curLocale, "utf-8") != nullptr ||
-         std::strstr(curLocale, "65001") != nullptr));
-#endif
     // i18n: TCMT_LANG > ui.language from config > en; non-UTF-8 forces en.
     // The locale is not a fallback, so an install with no saved choice is
     // English even on a Chinese system.
@@ -5037,26 +4978,7 @@ void TuiApp::Run() {
         barFill_ = "=";
         barTrack_ = "-";
     }
-#ifdef __PDCURSES__
-    // Legacy conhost with a raster font has no shade, block, arrow or degree
-    // glyphs, so every such cell becomes a hollow box. Windows Terminal ships
-    // with fonts that carry them, so only fall back to ASCII outside it. A
-    // self-hosted ConPTY still renders onto the outer conhost, so the same
-    // WT_SESSION test applies there.
-    const char* wtSession = std::getenv("WT_SESSION");
-    if (!wtSession || !*wtSession) {
-        asciiMode_ = true;
-        sparkChars_ = " .:-=+*#";
-        degSuffixTemp_ = "C";
-        degSuffixAngle_ = "deg";
-        upArrow_ = "^";
-        downArrow_ = "v";
-        segShade_ = "-";
-        barFill_ = "=";
-        barTrack_ = "-";
-    }
-#endif
-#if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
+#if defined(_WIN32)
     // The legacy console host draws the shade glyph (U+2591) as a dotted
     // matrix, and ClearType turns a whole bar of them into coloured moire.
     // Windows Terminal gets the glyphs; anything else (conhost, including the
@@ -5077,8 +4999,8 @@ void TuiApp::Run() {
 
 #ifndef _WIN32
     // A debugger launched from an IDE often has no usable TERM (VS Code's
-    // integrated console reports "unknown"), and ncurses then aborts before
-    // the first frame. Treat it like a plain xterm instead of exiting.
+    // integrated console reports "unknown"), and the backend then aborts
+    // before the first frame. Treat it like a plain xterm instead of exiting.
     const char* termEnv = std::getenv("TERM");
     if (!termEnv || !*termEnv || std::strcmp(termEnv, "unknown") == 0 ||
         std::strcmp(termEnv, "dumb") == 0) {
@@ -5104,19 +5026,7 @@ void TuiApp::Run() {
         return;
     }
     cursesActive_ = true;
-#ifdef __PDCURSES__
-    // conhost picks the CHAR_INFO path (pdc_ansi == false) and converts every
-    // byte of a multibyte UTF-8 sequence as its own cell, so Chinese process
-    // names and SSIDs turn into mojibake. The ANSI path writes the whole line
-    // with WriteConsoleA, where the console's UTF-8 code page decodes it.
-    // PDCurses enables VT processing before emitting its escapes.
-    Logger::Debug(std::string("TUI: terminal=") + (pdc_wt ? "windows-terminal"
-                                                   : pdc_conemu ? "conemu" : "conhost"));
-    pdc_ansi = true;
-#endif
-#ifndef __PDCURSES__
     ESCDELAY = 25;   // 25ms Esc timeout (default 1000ms) — fix "half-exit" feel
-#endif
 
     consoleMode_ = asciiMode_ ? "ASCII" : "UTF-8";
 #ifdef _WIN32
@@ -5125,15 +5035,10 @@ void TuiApp::Run() {
     if (asciiMode_ && curLocale)
         consoleMode_ += std::string(" (locale=") + curLocale + ")";
 #endif
-#ifdef __PDCURSES__
-    consoleMode_ += std::string(" / ") + (pdc_wt ? "Windows Terminal"
-                                          : pdc_conemu ? "ConEmu" : "conhost");
-#endif
-#if defined(TCMT_TUI_NOTCURSES) && defined(_WIN32)
-    // notcurses draws into the console directly, so PDCurses' pdc_wt flag is
-    // not available. Detect the host from the environment, process ancestry
-    // and console window class; a self-hosted ConPTY (TCMT_CONPTY) always
-    // renders on the outer classic console.
+#ifdef _WIN32
+    // notcurses draws into the console directly, so detect the host from the
+    // environment, process ancestry and console window class; a self-hosted
+    // ConPTY (TCMT_CONPTY) always renders on the outer classic console.
     consoleMode_ += std::string(" / ") +
         (tcmt_IsWindowsTerminalHost() ? "Windows Terminal" : "console");
 #endif
@@ -5145,12 +5050,12 @@ void TuiApp::Run() {
     nodelay(stdscr, TRUE);
 
     // Minimal mouse: terminals that report (iTerm2, Kitty, Alacritty, tmux,
-    // PDCurses console) get clicks and wheel; Apple Terminal sends nothing
-    // and simply stays keyboard-only. Enable always — no downside where the
-    // terminal does not report.
+    // Windows Terminal) get clicks and wheel; terminals that do not simply
+    // stay keyboard-only. Enable always — no downside where the terminal does
+    // not report.
     // Pointer-position reports drive the hover cue on panel titles, process
     // rows and the Connections row. Terminals that do not send them simply
-    // never show the cue; PDCurses has no such mode, so Windows is excluded.
+    // never show the cue.
     // Xcode's debug console and other captured stdout are not a terminal: the
     // mouse-tracking escapes would be printed as text and pile up there, so
     // only turn mouse reporting on for a real tty.
@@ -5161,9 +5066,7 @@ void TuiApp::Run() {
 #endif
     mouseIsTty_ = stdoutIsTty;
     mmask_t mouseMask = stdoutIsTty ? ALL_MOUSE_EVENTS : 0;
-#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
     if (stdoutIsTty) mouseMask |= REPORT_MOUSE_POSITION;
-#endif
     mouseMask_ = mouseMask;
     if (stdoutIsTty) mousemask(mouseMask, nullptr);
     // Keep mouse reporting on the log page as well: the persistent sidebar
@@ -5182,19 +5085,9 @@ void TuiApp::Run() {
         if (!g_hoverEnabled) ClearHover();
         int rows = termRows_, cols = termCols_;
 
-        // Detect terminal resize via PDCurses
-#ifdef __PDCURSES__
-        if (is_termresized()) {
-            resize_term(0, 0);
-            getmaxyx(stdscr, rows, cols);
-            termRows_ = rows;
-            termCols_ = cols;
-            clear();
-        }
-#elif defined(TCMT_TUI_NOTCURSES)
-        // notcurses delivers the resize as an NCKEY_RESIZE input event, which
-        // NotcursesCompat records for is_termresized(); the ioctl path below
-        // has no Windows equivalent.
+        // Detect terminal resize: notcurses delivers the resize as an
+        // NCKEY_RESIZE input event, which NotcursesCompat records for
+        // is_termresized().
         if (is_termresized()) {
             resizeterm(0, 0);
             getmaxyx(stdscr, rows, cols);
@@ -5203,26 +5096,6 @@ void TuiApp::Run() {
             clearok(stdscr, TRUE);
         }
         getmaxyx(stdscr, rows, cols);
-#else
-        // Ask the pty directly instead of waiting for SIGWINCH: under a
-        // debugger the TUI is not always the foreground process group, so the
-        // kernel may never deliver the signal when the terminal is resized.
-        {
-            struct winsize ws {};
-            if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 &&
-                ws.ws_col > 0 &&
-                (static_cast<int>(ws.ws_row) != rows ||
-                 static_cast<int>(ws.ws_col) != cols)) {
-                resizeterm(ws.ws_row, ws.ws_col);
-                rows = ws.ws_row;
-                cols = ws.ws_col;
-                termRows_ = rows;
-                termCols_ = cols;
-                clearok(stdscr, TRUE);
-            }
-        }
-        getmaxyx(stdscr, rows, cols);
-#endif
 
         // Back from a debugger stop: drop keys typed at its prompt and force a
         // full repaint, since the terminal contents are no longer ours.
@@ -5240,7 +5113,7 @@ void TuiApp::Run() {
         if (ch == KEY_MOUSE) ch = MapMouseEvent(rows, cols);
 #endif
 
-#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+#ifdef REPORT_MOUSE_POSITION
         // Any key means the keyboard has the floor: drop the hover cue rather
         // than leave a row bold at a position the pointer may have left.
         if (ch != ERR) ClearHover();
@@ -5295,7 +5168,7 @@ void TuiApp::Run() {
             gpuPage_ || memoryPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
             procListY_ = -1;
             procBarX_ = -1;
-#if defined(REPORT_MOUSE_POSITION) && !defined(__PDCURSES__)
+#ifdef REPORT_MOUSE_POSITION
             ClearHover();   // no dashboard under a page, so no cue to keep
 #endif
         }
@@ -5431,8 +5304,8 @@ void TuiApp::Run() {
 
         // Esc is "back": from the log page it returns to the dashboard; on
         // the dashboard it is inert. q is the only quit key.
-        // Ctrl+C may arrive as a key (0x03, or KEY_BREAK on PDCurses) instead
-        // of firing CTRL_C_EVENT — treat it as quit so the TUI exits cleanly.
+        // Ctrl+C may arrive as a key (0x03) instead of firing CTRL_C_EVENT —
+        // treat it as quit so the TUI exits cleanly.
         if (ch == 'q' || ch == 'Q' || ch == 3
 #ifdef KEY_BREAK
             || ch == KEY_BREAK
@@ -5742,11 +5615,8 @@ void TuiApp::Run() {
                     break;
                 }
             }
-            // PDCurses counts one cell per UTF-8 byte, so the second column
-            // of a wide glyph lands in a cell it believes is blank and never
-            // repaints — the leftover half-glyph stays on screen. Touching
-            // the window makes the first frame of the page rewrite every
-            // cell, which is exactly what clear() alone fails to do.
+            // Mark the window dirty so the first frame of a newly opened page
+            // repaints every cell.
             if (pageOpened) touchwin(stdscr);
         }
 
@@ -6307,7 +6177,7 @@ void TuiApp::Run() {
 
         // Never park the cursor on the bottom-right corner: the bottom
         // border writes there every frame, terminals treat that cell as a
-        // wrap trigger, and ncurses can loop forever re-positioning the
+        // wrap trigger, and curses can loop forever re-positioning the
         // cursor (_nc_mvcur_sp) — a probabilistic UI freeze. Move away
         // from the corner before refresh.
         move(rows - 2, 0);

@@ -8,9 +8,8 @@ TCMT-M itself is licensed under **GNU General Public License v3.0 only (GPL-3.0-
 
 | Component | Source | Version / Revision | License | Usage |
 |---|---|---|---|---|
-| PDCurses | [PDCurses](https://github.com/dongge0210/PDCurses) | `2ecdeaad328df98380170cfd0f15366aba00e966` | [Public Domain](LICENSES/PDCurses.txt) (core; some demo/X11 files have separate terms) | Terminal UI on Windows |
-| ncurses | [ncurses](https://github.com/ThomasDickey/ncurses-snapshots) | `4963a38f4099aa29f2c0d199e4b21c869aa6eecf` | [ncurses license](LICENSES/ncurses.txt) (MIT-style) | Wide-character TUI library on macOS and Linux |
-| notcurses | [notcurses](https://github.com/dongge0210/notcurses) | `96416359253d88b6cf0d51fa255bf706594cb136` | [Apache-2.0](LICENSES/Apache-2.0.txt); notice in [notcurses.txt](LICENSES/notcurses.txt) | Experimental TUI backend (`TCMT_TUI_NOTCURSES=ON`) |
+| ncurses | [ncurses](https://github.com/ThomasDickey/ncurses-snapshots) | `4963a38f4099aa29f2c0d199e4b21c869aa6eecf` | [ncurses license](LICENSES/ncurses.txt) (MIT-style) | Terminfo dependency of notcurses (bundled static library on macOS) |
+| notcurses | [notcurses](https://github.com/dongge0210/notcurses) | `4a2cd4dd7c2cc65263bb76c230a59b9ca310cd37` | [Apache-2.0](LICENSES/Apache-2.0.txt); notice in [notcurses.txt](LICENSES/notcurses.txt) | TUI backend on all platforms |
 | curl | [curl](https://github.com/dongge0210/curl) | `21ee7c381befe202d98c14dd2496f466f923edb4` | [curl License](LICENSES/curl.txt); bundled `ISC.txt` / `BSD-4-Clause-UC.txt` | HTTP client |
 | OpenSSL | [OpenSSL](https://github.com/dongge0210/openssl) | `7c9f789fc1d6a95e0f2f6571260fea2c31e9013d` | [Apache-2.0](LICENSES/Apache-2.0.txt) | TLS backend |
 | SQLite | [SQLite](https://github.com/dongge0210/sqlite) | `b7defd99b3b4438b250ee9489036f1048e698ef9` | [Public Domain](LICENSES/SQLite.txt) | Database |
@@ -53,7 +52,6 @@ Full license texts are kept in `LICENSES/` and installed alongside the binary by
 - `LICENSES/BSD-2-Clause.txt` — tpm2-tss
 - `LICENSES/BSD-3-Clause.txt` — zstd
 - `LICENSES/curl.txt` — curl; `LICENSES/ISC.txt` and `LICENSES/BSD-4-Clause-UC.txt` are the additional texts bundled in curl's `LICENSES/`
-- `LICENSES/PDCurses.txt` — PDCurses public-domain statement
 - `LICENSES/SQLite.txt` — SQLite public-domain notice
 - `LICENSES/ncurses.txt` — ncurses
 - `LICENSES/notcurses.txt` — notcurses `COPYRIGHT` notice (Apache-2.0; also records the MIT notice for `src/fetch/ncart.c`)

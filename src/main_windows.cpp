@@ -2804,7 +2804,7 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
     Logger::Info("Collection threads stopped");
 }
 
-// Windows Terminal, when installed, renders PDCurses far better than conhost:
+// Windows Terminal, when installed, renders the TUI far better than conhost:
 // it has a real font fallback chain, so the box-drawing and CJK glyphs the TUI
 // relies on stop turning into blanks, and resizing does not leave half cells
 // behind. A console app cannot switch its host from the inside, but it can
@@ -3281,9 +3281,8 @@ int main(int argc, char* argv[]) {
     SetConsoleOutputCP(65001);
     
     // UCRT's UTF-8 locale is ".UTF-8"; the glibc-style name fails on MSVC and
-    // silently leaves the "C" locale. PDCurses is built with PDC_WIDE, so a
-    // non-UTF-8 locale makes addstr() decode UTF-8 bytes as the ANSI code
-    // page — every Chinese string then renders as mojibake.
+    // silently leaves the "C" locale. Keep the CRT locale UTF-8 so narrow
+    // string conversions do not fall back to the ANSI code page.
     if (!setlocale(LC_ALL, ".UTF-8"))
         setlocale(LC_ALL, "en_US.UTF-8");
     
@@ -3355,9 +3354,8 @@ int main(int argc, char* argv[]) {
         Logger::Info("Program startup complete");
 
         // The TUI owns the console from here. The Windows logger writes INFO
-        // in light green and then resets the console attribute, but PDCurses
-        // draws through that same console: the color change and the log text
-        // bleed into the screen and leave the UI tinted green. macOS/Linux
+        // in light green and then resets the console attribute, which would
+        // bleed into the full-screen TUI and leave it tinted green. macOS/Linux
         // already disable console output for their TUI; do the same here and
         // keep the in-app log page fed through g_tuiLogBuffer.
         Logger::EnableConsoleOutput(false);
@@ -3534,10 +3532,10 @@ int main(int argc, char* argv[]) {
         InitHistoryLogger(historyLogger);
 
         RunMonitoringLoop(wmiManager, ipcServer, tuiApp, historyLogger);
-        // Ctrl+C is read as a key by PDCurses instead of raising CTRL_C_EVENT;
-        // record it as the exit cause so the shutdown line says so rather than
-        // "normal exit". It is still a clean shutdown, so the watchdog stays
-        // quiet and no dialog is shown.
+        // Ctrl+C can be read as a key by the TUI instead of raising
+        // CTRL_C_EVENT; record it as the exit cause so the shutdown line says
+        // so rather than "normal exit". It is still a clean shutdown, so the
+        // watchdog stays quiet and no dialog is shown.
         if (tuiApp.QuitWasInterrupt()) {
             int expected = 0;
             g_exitCause.compare_exchange_strong(expected, 1);

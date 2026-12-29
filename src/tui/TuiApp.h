@@ -1,4 +1,4 @@
-// TuiApp.h — ncurses/PDCurses Text User Interface for TCMT
+// TuiApp.h — notcurses Text User Interface for TCMT
 //
 // The TUI is the PRIMARY user interface and runs as part of the C++ core process.
 // It reads hardware data directly via the same data structures the main loop
@@ -31,11 +31,9 @@ typedef int pid_t;
 #include <atomic>
 #include <thread>
 
-// Forward declarations for ncurses (skip if PDCurses already included)
-#ifndef __PDCURSES__
+// Forward declarations for WINDOW, also defined by NotcursesCompat.h.
 struct _win_st;
 typedef struct _win_st WINDOW;
-#endif
 
 namespace tcmt {
 
@@ -479,7 +477,7 @@ struct TuiData {
 struct PlatformCaps {
     bool inlineLogPage = false;        // in-TUI log page (L/Tab), available on every platform.
     bool nativeLogWindow = false;      // optional OS-native log window (Win32 LogWindow / AppKit MacLogWindow).
-    bool resizableTerminal = false;    // terminal reports live resize events (PDCurses is_termresized).
+    bool resizableTerminal = false;    // terminal reports live resize events (notcurses is_termresized).
     bool wifiLocationServices = false; // macOS Location Services SSID flow (R key + guidance text).
 };
 
@@ -615,8 +613,8 @@ private:
     // critical becomes bold reverse when colour is off, so the two levels stay
     // distinguishable in NO_COLOR terminals.
     // unsigned long, not chtype: this header is included by translation units
-    // that never see curses.h (ModuleCoordinator.cpp), and chtype is a curses
-    // typedef. Callers pass the result straight to wattron/wattroff.
+    // that never see the curses compat header (ModuleCoordinator.cpp), and
+    // chtype is a compat typedef. Callers pass the result to wattron/wattroff.
     unsigned long SeverityAttr(int pair) const;
     int DrawHeader(WINDOW* win, const TuiData& data, int row);
     // Whole-machine verdict on the status row; returns the display columns it
@@ -710,8 +708,8 @@ private:
     std::string segShade_ = "\xe2\x96\x91";   // ░ title-strip remainder (B · powerline; ASCII '-')
     std::string barFill_ = "\xe2\x96\x88";    // █ full block (ASCII '=')
     std::string barTrack_ = "\xe2\x96\x91";   // ░ light shade (ASCII '-')
-    // Bottom status row: the glyph set in use and, on Windows, which console
-    // backend PDCurses picked ("UTF-8 / Windows Terminal", "ASCII / conhost").
+    // Bottom status row: the glyph set in use and, on Windows, the console
+    // host ("UTF-8 / Windows Terminal", "ASCII / console").
     std::string consoleMode_;
 
     TuiData data_;

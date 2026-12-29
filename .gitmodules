@@ -1,6 +1,3 @@
-[submodule "src/third_party/PDCurses"]
-	path = src/third_party/PDCurses
-	url = https://github.com/dongge0210/PDCurses
 [submodule "src/third_party/curl"]
 	path = src/third_party/curl
 	url = https://github.com/dongge0210/curl.git
