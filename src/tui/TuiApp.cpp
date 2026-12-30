@@ -4051,7 +4051,10 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
     auto emit = [&](const std::string& s) {
         if (y >= bottom) return;
+        const bool hovered = HoverIn(y, x0 + 3, W - 6);
+        if (hovered) wattron(stdscr, A_BOLD);
         mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(s, W - 6).c_str());
+        if (hovered) wattroff(stdscr, A_BOLD);
     };
     auto valueOrNA = [](const std::string& s) {
         return s.empty() ? std::string("N/A") : s;
