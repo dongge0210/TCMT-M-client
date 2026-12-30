@@ -2,8 +2,11 @@
 #include "ProcessTop.h"
 #include "../Utils/Logger.h"
 #include <chrono>
+#include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <pwd.h>
+#include <sys/wait.h>
 #include <unordered_map>
 
 #import <CoreFoundation/CoreFoundation.h>
@@ -43,6 +46,60 @@ static const char* ProcStateWord(uint32_t status) {
         case 5:  return "zombie";  // SZOMB
         default: return "";
     }
+}
+
+// Per-process network byte counters from nettop. The kernel does not expose
+// them through libproc, so we take one CSV sample (-x, -P summary, -L 1 -s 1)
+// and difference the cumulative bytes_in/bytes_out against the previous
+// sample. Columns are time,name.pid,,,bytes_in,bytes_out,...; names are
+// quoted when they contain commas.
+struct NetTotal {
+    uint64_t in = 0;
+    uint64_t out = 0;
+};
+
+static void ParseNettopCsv(const char* line, std::string fields[6]) {
+    int fi = 0;
+    bool quoted = false;
+    for (const char* p = line; *p && fi < 6; ++p) {
+        const char c = *p;
+        if (c == '"') { quoted = !quoted; continue; }
+        if (c == '\n' || c == '\r') break;
+        if (c == ',' && !quoted) { ++fi; continue; }
+        fields[fi].push_back(c);
+    }
+}
+
+static std::unordered_map<pid_t, NetTotal> LoadProcessNetTotals(bool& available) {
+    available = false;
+    std::unordered_map<pid_t, NetTotal> totals;
+    FILE* pipe = popen("/usr/bin/nettop -P -L 1 -s 1 -n -x 2>/dev/null", "r");
+    if (!pipe) return totals;
+    char line[4096];
+    bool header = true;
+    bool sawRow = false;
+    while (fgets(line, sizeof(line), pipe)) {
+        if (header) { header = false; continue; }
+        std::string f[6];
+        ParseNettopCsv(line, f);
+        if (f[1].empty()) continue;
+        const size_t dot = f[1].rfind('.');
+        if (dot == std::string::npos || dot + 1 >= f[1].size()) continue;
+        bool digits = true;
+        for (size_t i = dot + 1; i < f[1].size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(f[1][i]))) { digits = false; break; }
+        }
+        if (!digits) continue;
+        const long pid = std::strtol(f[1].c_str() + dot + 1, nullptr, 10);
+        if (pid <= 0) continue;
+        const uint64_t in = std::strtoull(f[4].c_str(), nullptr, 10);
+        const uint64_t out = std::strtoull(f[5].c_str(), nullptr, 10);
+        totals[static_cast<pid_t>(pid)] = NetTotal{in, out};
+        sawRow = true;
+    }
+    const int rc = pclose(pipe);
+    available = sawRow && rc != -1 && WIFEXITED(rc) && WEXITSTATUS(rc) == 0;
+    return totals;
 }
 
 // Per-process GPU time from the AGX user clients. Every Metal context owns an
@@ -303,6 +360,8 @@ void ProcessTop::Refresh() {
 
     // Build result
     const auto gpuPct = LoadProcessGpu();
+    bool netAvailable = false;
+    const auto netTotals = LoadProcessNetTotals(netAvailable);
     entries_.clear();
     for (int i : orderIdx) {
         pid_t pid = byMem[i].first;
@@ -340,6 +399,16 @@ void ProcessTop::Refresh() {
             const uint64_t wr = ri.ri_diskio_byteswritten;
             const uint64_t en = ri.ri_energy_nj;
             e.startAbstime = start;
+            uint64_t nin = 0;
+            uint64_t nout = 0;
+            e.netValid = netAvailable;
+            if (netAvailable) {
+                const auto nit = netTotals.find(pid);
+                if (nit != netTotals.end()) {
+                    nin = nit->second.in;
+                    nout = nit->second.out;
+                }
+            }
             auto prev = ioPrev_.find(pid);
             // A different start time means the pid was reused; the counters
             // belong to another process and must not be differenced.
@@ -352,9 +421,15 @@ void ProcessTop::Refresh() {
                         e.writeBps = static_cast<uint64_t>((wr - prev->second.write) / dt);
                     if (en >= prev->second.energy)
                         e.energyWatts = (en - prev->second.energy) / 1e9 / dt;
+                    if (netAvailable) {
+                        if (nin >= prev->second.netIn)
+                            e.netInBps = static_cast<uint64_t>((nin - prev->second.netIn) / dt);
+                        if (nout >= prev->second.netOut)
+                            e.netOutBps = static_cast<uint64_t>((nout - prev->second.netOut) / dt);
+                    }
                 }
             }
-            ioPrev_[pid] = IoPrev{start, rd, wr, en, now};
+            ioPrev_[pid] = IoPrev{start, rd, wr, en, nin, nout, now};
         }
         // Get process name
         char nameBuf[PROC_PIDPATHINFO_MAXSIZE] = {};

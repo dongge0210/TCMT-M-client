@@ -57,6 +57,14 @@ struct UiOptions {
     bool charts = true;        // draw the usage curves on the detail pages
     bool tempNaWarn = true;    // a sensor that went silent counts as a warning
     bool animations = true;    // page entrance and startup transition animations
+    // Process column / field switches. The dashboard panel is width-tight,
+    // so its columns still drop right-to-left when the terminal is narrow.
+    bool procDashGpu = true;      // GPU% column on the dashboard process panel
+    bool procDashContext = true;  // State / Threads / CPU Time columns there
+    bool procDashIo = true;       // Disk read/write columns there
+    bool procDashNet = true;      // Network download/upload columns there
+    bool procDetailIo = true;     // Disk I/O rows on the process detail pages
+    bool procDetailNet = true;    // Network rows on the process detail pages
 };
 
 // Data snapshot for TUI rendering (filled by main thread)
@@ -407,6 +415,9 @@ struct TuiData {
         // negative power means no energy counter and that row is hidden.
         uint64_t readBps = 0;
         uint64_t writeBps = 0;
+        uint64_t netInBps = 0;
+        uint64_t netOutBps = 0;
+        bool netValid = false;
         double energyWatts = -1.0;
     };
     std::vector<ProcessTopEntry> topProcesses;
@@ -565,6 +576,7 @@ private:
     void RenderDiskDetails(int rows, int cols, int ch);
     void RenderBatteryDetails(int rows, int cols, int ch);
     void RenderProcessDetails(int rows, int cols, int ch);
+    void RenderProcessList(int rows, int cols, int ch);
     void RenderNetworkDetails(int rows, int cols, int ch);
     // Shared rate chart (network adapter traffic, disk read/write): header,
     // value axis, block columns, time axis. Returns the row after the axis.
@@ -599,6 +611,7 @@ private:
         int h;
     };
     void RegisterPanel(PanelId id, int y, int x, int w, int h);
+    bool IsActionablePanel(PanelId id) const;
     void CyclePanelFocus(int dir);
     bool IsPanelFocused(PanelId id) const { return focusedPanel_ == id; }
 
@@ -780,6 +793,8 @@ private:
     bool batteryPage_ = false;             // battery/charger overlay (same gestures on the Power panel)
     bool networkPage_ = false;             // network/WiFi/BT overlay (same gestures on the Network panel)
     bool procPage_ = false;                // read-only process detail overlay (Enter on the process list)
+    bool procListPage_ = false;            // enlarged full-screen process table (Space on Processes)
+    int procListScroll_ = 0;               // first visible row on the enlarged process table
     // Snapshot of the row the overlay was opened on: the top list re-sorts
     // every refresh, so the overlay keeps the numbers it was opened with
     // instead of following a pid that may drop out of the list.
