@@ -4976,6 +4976,81 @@ bool TuiApp::IsActionablePanel(PanelId id) const {
     }
 }
 
+bool TuiApp::OpenSidebarTarget(int item) {
+    detailAnimFrame_ = 0;
+    switch (item) {
+    case 0:   // Dashboard: already the active view
+        return false;
+    case 1:
+        cpuPage_ = true;
+        break;
+    case 2:
+        gpuPage_ = true;
+        break;
+    case 3:
+        memoryPage_ = true;
+        break;
+    case 4:
+        diskDetailIndex_ = 0;
+        diskPage_ = true;
+        break;
+    case 5:
+        networkPage_ = true;
+        break;
+    case 6: {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        const std::vector<int> rows = FilteredProcessIndices(data_);
+        if (!rows.empty()) {
+            bool selected = false;
+            for (int r : rows) {
+                if (data_.topProcesses[r].pid == selPid_) { selected = true; break; }
+            }
+            if (!selected) selPid_ = data_.topProcesses[rows[0]].pid;
+        }
+        procListPage_ = true;
+        procListScroll_ = 0;
+        procFilterEdit_ = false;
+        break;
+    }
+    case 7:
+        batteryPage_ = true;
+        break;
+    case 8:
+        if (!caps_.inlineLogPage) return false;
+        logPage_ = true;
+        if (mouseIsTty_ && mouseMask_ != 0) {
+            mousemask(static_cast<mmask_t>(mouseMask_), nullptr);
+        }
+        lastLogRows_ = 0;
+        break;
+    case 9: {
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            draftSettings_ = serverSettings_;
+        }
+        settingsFocus_ = 0;
+        urlCursor_ = static_cast<int>(draftSettings_.url.size());
+        enrollCursor_ = static_cast<int>(draftSettings_.enroll.size());
+        langOnOpen_ = g_lang;
+        draftLang_ = g_lang;
+        draftUiOptions_ = uiOptions_;
+        settingsPage_ = true;
+        settingsAnimFrame_ = 0;
+        logPage_ = false;
+        curs_set(1);
+        break;
+    }
+    case 10:
+        helpPage_ = true;
+        break;
+    default:
+        return false;
+    }
+    clear();
+    touchwin(stdscr);
+    return true;
+}
+
 void TuiApp::CyclePanelFocus(int dir) {
     if (panelHits_.empty()) return;
     const int n = static_cast<int>(panelHits_.size());
@@ -5093,7 +5168,10 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             sidebarIndex_ = item;
             clear();
             touchwin(stdscr);
-            return ' ';
+            // Open the target directly in this frame so no dashboard frame
+            // flashes between the old page and the new one.
+            OpenSidebarTarget(item);
+            return ERR;
         }
         return ERR;
     }
@@ -5931,89 +6009,7 @@ void TuiApp::Run() {
                 clear();
                 pageOpened = true;
             } else if (focusedPanel_ == PanelId::Sidebar) {
-                switch (sidebarIndex_) {
-                case 0:   // Dashboard: already the active view
-                    break;
-                case 1:   // CPU
-                    cpuPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 2:   // GPU
-                    gpuPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 3:   // RAM
-                    memoryPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 4:   // Disks
-                    diskDetailIndex_ = 0;
-                    diskPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 5:   // Network
-                    networkPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 6: { // Processes: open the enlarged process table
-                    const std::vector<int> rows = FilteredProcessIndices(data);
-                    if (!rows.empty()) {
-                        bool selected = false;
-                        for (int r : rows) {
-                            if (data.topProcesses[r].pid == selPid_) { selected = true; break; }
-                        }
-                        if (!selected) selPid_ = data.topProcesses[rows[0]].pid;
-                    }
-                    procListPage_ = true;
-                    procListScroll_ = 0;
-                    procFilterEdit_ = false;
-                    clear();
-                    pageOpened = true;
-                    break;
-                }
-                case 7:   // Power / battery
-                    batteryPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 8:   // Logs
-                    if (caps_.inlineLogPage) {
-                        logPage_ = true;
-                        syncLogMouse(true);
-                        clear();
-                        lastLogRows_ = 0;
-                    }
-                    break;
-                case 9: { // Settings: open a fresh draft, same as the S key
-                    {
-                        std::lock_guard<std::mutex> lock(dataMutex_);
-                        draftSettings_ = serverSettings_;
-                    }
-                    settingsFocus_ = 0;
-                    urlCursor_ = (int)draftSettings_.url.size();
-                    enrollCursor_ = (int)draftSettings_.enroll.size();
-                    langOnOpen_ = g_lang;
-                    draftLang_ = g_lang;
-                    draftUiOptions_ = uiOptions_;
-                    settingsPage_ = true;
-                    settingsAnimFrame_ = 0;
-                    logPage_ = false;
-                    curs_set(1);
-                    clear();
-                    break;
-                }
-                case 10:  // Help
-                    helpPage_ = true;
-                    clear();
-                    break;
-                default:
-                    break;
-                }
+                pageOpened = OpenSidebarTarget(sidebarIndex_);
             }
             // Mark the window dirty so the first frame of a newly opened page
             // repaints every cell.

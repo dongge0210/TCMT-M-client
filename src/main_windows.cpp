@@ -3473,7 +3473,7 @@ int main(int argc, char* argv[]) {
             uiOptions.hover = cfg.GetBool("ui.hover", true);
             uiOptions.charts = cfg.GetBool("ui.charts", true);
             uiOptions.tempNaWarn = cfg.GetBool("ui.temp_na_warn", true);
-            uiOptions.animations = cfg.GetBool("ui.animations", true);
+            uiOptions.animations = cfg.GetBool("ui.animations", false);
             uiOptions.procDashGpu = cfg.GetBool("ui.proc_dash_gpu", true);
             uiOptions.procDashContext = cfg.GetBool("ui.proc_dash_context", true);
             uiOptions.procDashIo = cfg.GetBool("ui.proc_dash_io", true);

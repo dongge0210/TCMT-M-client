@@ -56,7 +56,7 @@ struct UiOptions {
     bool hover = true;         // highlight the panel or row under the pointer
     bool charts = true;        // draw the usage curves on the detail pages
     bool tempNaWarn = true;    // a sensor that went silent counts as a warning
-    bool animations = true;    // page entrance and startup transition animations
+    bool animations = false;   // page entrance and startup transition animations
     // Process column / field switches. The dashboard panel is width-tight,
     // so its columns still drop right-to-left when the terminal is narrow.
     bool procDashGpu = true;      // GPU% column on the dashboard process panel
@@ -612,6 +612,7 @@ private:
     };
     void RegisterPanel(PanelId id, int y, int x, int w, int h);
     bool IsActionablePanel(PanelId id) const;
+    bool OpenSidebarTarget(int item);
     void CyclePanelFocus(int dir);
     bool IsPanelFocused(PanelId id) const { return focusedPanel_ == id; }
 

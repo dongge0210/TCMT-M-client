@@ -1235,7 +1235,7 @@ int main(int argc, char* argv[]) {
     uiOptions.hover = g_cfg.GetBool("ui.hover", true);
     uiOptions.charts = g_cfg.GetBool("ui.charts", true);
     uiOptions.tempNaWarn = g_cfg.GetBool("ui.temp_na_warn", true);
-    uiOptions.animations = g_cfg.GetBool("ui.animations", true);
+    uiOptions.animations = g_cfg.GetBool("ui.animations", false);
     uiOptions.procDashGpu = g_cfg.GetBool("ui.proc_dash_gpu", true);
     uiOptions.procDashContext = g_cfg.GetBool("ui.proc_dash_context", true);
     uiOptions.procDashIo = g_cfg.GetBool("ui.proc_dash_io", true);

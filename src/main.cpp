@@ -121,7 +121,7 @@ std::string BuildConfigSnapshotJson(const ConfigManager& cfg, int sampleInterval
     j["ui.hover"] = cfg.GetBool("ui.hover", true);
     j["ui.charts"] = cfg.GetBool("ui.charts", true);
     j["ui.temp_na_warn"] = cfg.GetBool("ui.temp_na_warn", true);
-    j["ui.animations"] = cfg.GetBool("ui.animations", true);
+    j["ui.animations"] = cfg.GetBool("ui.animations", false);
     j["ui.proc_dash_gpu"] = cfg.GetBool("ui.proc_dash_gpu", true);
     j["ui.proc_dash_context"] = cfg.GetBool("ui.proc_dash_context", true);
     j["ui.proc_dash_io"] = cfg.GetBool("ui.proc_dash_io", true);
