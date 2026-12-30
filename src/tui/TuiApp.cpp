@@ -5643,15 +5643,14 @@ void TuiApp::Run() {
 
         // While a page owns the screen the dashboard is not drawn, so its
         // cached list geometry is stale: drop it, and no mouse event can
-        // address a rectangle that is not on screen.
+        // address a rectangle that is not on screen. The pointer hover
+        // position itself stays valid: pages and the persistent sidebar
+        // highlight the row under it.
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
             gpuPage_ || memoryPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_ ||
             procListPage_) {
             procListY_ = -1;
             procBarX_ = -1;
-#ifdef REPORT_MOUSE_POSITION
-            ClearHover();   // no dashboard under a page, so no cue to keep
-#endif
         }
 
         // Settings page is modal: Esc cancels, Enter saves — never quits.
