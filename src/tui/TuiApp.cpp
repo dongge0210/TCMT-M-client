@@ -4051,9 +4051,13 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
     auto emit = [&](const std::string& s) {
         if (y >= bottom) return;
-        const bool hovered = HoverIn(y, x0 + 3, W - 6);
+        const std::string line = utf8_truncate(s, W - 6);
+        // Match the temperature grid: hover bolds only the cell's own text
+        // width, not the empty space to the right of the line.
+        const int textW = (std::max)(1, utf8_display_width(line));
+        const bool hovered = HoverIn(y, x0 + 3, textW);
         if (hovered) wattron(stdscr, A_BOLD);
-        mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(s, W - 6).c_str());
+        mvwprintw(stdscr, y++, x0 + 3, "%s", line.c_str());
         if (hovered) wattroff(stdscr, A_BOLD);
     };
     auto valueOrNA = [](const std::string& s) {
