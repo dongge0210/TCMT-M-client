@@ -613,12 +613,12 @@ int erase() {
     return OK;
 }
 
-// ncurses clear() wipes the screen itself; notcurses_render() only emits the
-// diff, so a cleared plane can leave stale cells behind on a terminal that
-// dropped output. Remember the request and do a full refresh next time.
+// Page transitions redraw the full plane with erase() and let
+// notcurses_render() emit only the diff. Erasing the plane here made the
+// closing frame refresh an empty screen (a visible blank flash) before the
+// dashboard repainted, so clear() is intentionally a no-op. Full-terminal
+// recovery belongs to clearok() after resize or a debugger resume.
 int clear() {
-    if (g_plane) ncplane_erase(g_plane);
-    g_force_refresh = true;
     return OK;
 }
 

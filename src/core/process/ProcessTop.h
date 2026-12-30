@@ -61,6 +61,11 @@ struct ProcessTopEntry {
     // negative power means no energy counter, and that row is hidden.
     uint64_t readBps = 0;
     uint64_t writeBps = 0;
+    // Per-process network rates. macOS fills them from nettop's cumulative
+    // per-process counters; netValid stays false where no source exists.
+    uint64_t netInBps = 0;
+    uint64_t netOutBps = 0;
+    bool netValid = false;
     double energyWatts = -1.0;  // -1 = no energy counter on this platform
     // pid + start time is the stable identity; a reused pid gets a new value.
     uint64_t startAbstime = 0;
@@ -89,6 +94,8 @@ private:
         uint64_t read = 0;
         uint64_t write = 0;
         uint64_t energy = 0;
+        uint64_t netIn = 0;
+        uint64_t netOut = 0;
         std::chrono::steady_clock::time_point at{};
     };
     std::unordered_map<pid_t, IoPrev> ioPrev_;

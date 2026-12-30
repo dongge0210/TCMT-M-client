@@ -451,26 +451,14 @@ int SidebarItemsVisible(int rows) {
     return (std::max)(0, (std::min)(kSidebarItemCount, rows - 2));
 }
 
-// Page body reveal. The frame and sidebar are already at their final size
-// and never move; on open only the page body wipes in from the top over a
-// few frames. Masking the lower interior rows after the page has drawn its
-// full layout avoids any per-widget animation or geometry changes.
-constexpr int kPageRevealFrames = 8;
+// Page transitions are immediate. The frame, sidebar and body all repaint in
+// one notcurses diff; progressive masking looked like a flash on terminals
+// that repaint slowly, so nothing is masked here anymore.
 void ApplyPageRevealMask(int& frame, int rows, int cols, bool enabled) {
-    const int contentX = SidebarReserveFor(cols);
-    const int W = cols - contentX;
-    const int bodyTop = 2;
-    const int bodyBottom = rows - 1;   // bottom border stays visible
-    const int bodyH = (std::max)(0, bodyBottom - bodyTop);
-    if (bodyH == 0 || W < 4) return;
-    int visible = bodyH;
-    if (enabled) {
-        visible = bodyH * (std::min)(frame + 1, kPageRevealFrames) / kPageRevealFrames;
-        if (frame < kPageRevealFrames) ++frame;
-    }
-    for (int r = bodyTop + visible; r < bodyBottom; ++r) {
-        mvwhline(stdscr, r, contentX + 1, ' ', (std::max)(1, W - 2));
-    }
+    (void)frame;
+    (void)rows;
+    (void)cols;
+    (void)enabled;
 }
 
 long long SteadyNowMs() {
@@ -741,6 +729,7 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     int issues = 0;
     const char* worstId = "verdict.ok";
     bool haveReading = false;
+    std::vector<std::pair<std::string, int>> issueKinds;
 
     // HighIsWorsePair/LowIsWorsePair return a curses pair (4/3/-1); these
     // fold it to the local severity scale (2/1/0) noteSev() records.
@@ -756,6 +745,15 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
         haveReading = true;
         if (sev <= 0) return;
         ++issues;
+        bool found = false;
+        for (auto& kind : issueKinds) {
+            if (kind.first == id) {
+                ++kind.second;
+                found = true;
+                break;
+            }
+        }
+        if (!found) issueKinds.push_back({id, 1});
         if (sev > worst) {
             worst = sev;
             worstId = id;
@@ -809,8 +807,18 @@ static TuiVerdict ComputeVerdict(const TuiData& data, bool tempNaWarn) {
     if (issues == 0) return {Tr("verdict.ok"), 2};
     if (issues == 1) return {Tr(worstId), worst >= 2 ? 4 : 3};
 
-    char buf[64];
-    snprintf(buf, sizeof(buf), Tr("verdict.count"), issues);
+    char buf[512];
+    std::string detail;
+    for (size_t i = 0; i < issueKinds.size(); ++i) {
+        if (i > 0) detail += ", ";
+        detail += Tr(issueKinds[i].first.c_str());
+        if (issueKinds[i].second > 1) {
+            char suffix[24];
+            snprintf(suffix, sizeof(suffix), " x%d", issueKinds[i].second);
+            detail += suffix;
+        }
+    }
+    snprintf(buf, sizeof(buf), Tr("verdict.count_detail"), issues, detail.c_str());
     return {buf, worst >= 2 ? 4 : 3};
 }
 
@@ -1239,8 +1247,8 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
              data.wifiLocationStatus == 1 || data.wifiLocationDenied);
         if (locBlocked) {
             const bool denied = (data.wifiLocationStatus == 1 || data.wifiLocationDenied);
-            // Root never gets a Location grant, so "press R" would be a dead
-            // end: name the cause and the way out instead.
+            // Name the cause and the way out; Location Services is handled at
+            // startup, so there is no key to press here.
             const char* headKey = data.wifiLocationRoot ? "wifi.loc_root"
                                 : denied              ? "wifi.loc_denied"
                                                       : "wifi.loc_off";
@@ -1298,11 +1306,9 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         wattroff(win, COLOR_PAIR(2));
         lines += static_cast<int>(wl.size());
 
-        // Location Services guidance — the R affordance stays visible in
-        // every non-authorized state so the user can tell where they stand
-        // by pressing it: an authorization prompt appears while the decision
-        // is still open; nothing happens when it was denied (and the SSID
-        // stays hidden) — the settings path below is then the only way in.
+        // Location Services guidance: the prompt is raised at startup through
+        // the app bundle helper, so these lines report the state and the
+        // System Settings path when a previous denial blocks SSID access.
         // A platform capability: only macOS fills wifiLocationStatus, so
         // Windows (WLAN API) and Linux must never see this macOS flow.
         if (caps_.wifiLocationServices &&
@@ -1322,8 +1328,8 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
                                         maxW - 4).c_str());
                 lines++;
                 // Once denied, the system will not prompt again for this
-                // bundle; offering R there sent the user to a key that could
-                // only fail. The settings path is the only way back.
+                // bundle; the System Settings path is the only way back, so
+                // only show it in that state.
                 if (!denied) {
                     mvwprintw(win, y + lines, x0 + 2, "%s",
                               utf8_truncate(Tr("wifi.g2"), maxW - 4).c_str());
@@ -1908,6 +1914,30 @@ static std::string PadCell(const std::string& s, int w) {
     return (dw < w) ? s + std::string(w - dw, ' ') : s;
 }
 
+// Compact byte/s for the narrow process columns: 1.2M, 560K, 999.9G.
+// The full FormatRate text is kept for the detail pages.
+static std::string CompactRate(uint64_t bytesPerSec) {
+    char buf[24];
+    const double GB = 1000.0 * 1000.0 * 1000.0;
+    const double MB = 1000.0 * 1000.0;
+    const double KB = 1000.0;
+    if (bytesPerSec >= static_cast<uint64_t>(GB))
+        snprintf(buf, sizeof(buf), "%.1fG", bytesPerSec / GB);
+    else if (bytesPerSec >= static_cast<uint64_t>(MB))
+        snprintf(buf, sizeof(buf), "%.1fM", bytesPerSec / MB);
+    else if (bytesPerSec >= static_cast<uint64_t>(KB))
+        snprintf(buf, sizeof(buf), "%.0fK", bytesPerSec / KB);
+    else
+        snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(bytesPerSec));
+    return buf;
+}
+
+static std::string PadLeftCell(const std::string& s, int w) {
+    const int dw = utf8_display_width(s);
+    if (dw >= w) return utf8_truncate(s, w);
+    return std::string(w - dw, ' ') + s;
+}
+
 namespace {
 char AsciiLower(char c) {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
@@ -1998,39 +2028,93 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
     procListX0_ = x0;
     procListW_ = maxW;
 
-    // Optional context columns after the CPU% cell: GPU%, state, threads, CPU
-    // time. They are added while the name still keeps kNameMin columns, and
-    // dropped right-to-left so a narrow terminal loses the least useful column
-    // and the name stays readable. GPU% sits next to CPU% and outranks the
-    // context block; Linux has no per-process GPU source, so the column is not
-    // offered there. 23 = the fixed pid/mem cells + padding + the gutter.
+    // Optional columns after CPU%: GPU%, disk read/write, network down/up,
+    // then the older context block (state, threads, CPU time). Each one is
+    // only added while the name still keeps kNameMin columns, and the user
+    // can switch whole groups off in Settings. Linux/Windows omit GPU%/state
+    // where the platform has no reliable per-process source. 23 = fixed
+    // pid/mem cells + padding + the gutter.
     const int kNameMin = 10;
 #ifdef TCMT_LINUX
-    const bool showGpu = false;
+    const bool wantGpu = false;
 #else
-    const bool showGpu = (maxW - 23 - 7 >= kNameMin);
+    const bool wantGpu = uiOptions_.procDashGpu;
 #endif
 #ifdef TCMT_WINDOWS
-    // Windows has no reliable user-mode process state: deriving it from
-    // thread states classified most rows as Idle. Leave the column out and
-    // give its width to the process name; macOS keeps the real state column.
-    const bool showState = false;
+    const bool wantState = false;
 #else
-    const bool showState = (maxW - 23 - (showGpu ? 7 : 0) - 7 >= kNameMin);
+    const bool wantState = uiOptions_.procDashContext;
 #endif
-    // The thread column carries the full word "Threads": the abbreviation was
-    // ambiguous, and 3 more columns are cheaper than a legend.
-    const bool showThr   = (maxW - 23 - (showGpu ? 7 : 0) - (showState ? 7 : 0) - 8 >= kNameMin);
-    const bool showCpuT  = (maxW - 23 - (showGpu ? 7 : 0) - (showState ? 7 : 0) - (showThr ? 8 : 0) - 9 >= kNameMin);
-    const int optW = (showState ? 7 : 0) + (showThr ? 8 : 0) + (showCpuT ? 9 : 0);
+    const bool wantThr = uiOptions_.procDashContext;
+    const bool wantCpuT = uiOptions_.procDashContext;
+    const bool wantDisk = uiOptions_.procDashIo;
+    const bool wantNet = uiOptions_.procDashNet;
 
-    // GPU% is a fixed column between CPU% and the context tail, so the name
-    // pays for its cell and gap here; optW only counts the trailing columns.
+    int budget = maxW - 23 - kNameMin;
+    int used = 0;
+    bool showGpu = false;
+    if (wantGpu && budget >= 7) { showGpu = true; used = 7; }
+    int tailUsed = 0, tailCols = 0;
+    auto addOptional = [&](bool wanted, int w) {
+        if (!wanted) return false;
+        const int extra = w + (tailCols > 0 ? 1 : 0);
+        if (used + extra > budget) return false;
+        used += extra;
+        tailUsed += extra;
+        ++tailCols;
+        return true;
+    };
+    const bool showDiskR = addOptional(wantDisk, 6);
+    const bool showDiskW = addOptional(wantDisk, 6);
+    const bool showNetDn = addOptional(wantNet, 6);
+    const bool showNetUp = addOptional(wantNet, 6);
+    const bool showState = addOptional(wantState, 7);
+    const bool showThr   = addOptional(wantThr, 7);
+    const bool showCpuT  = addOptional(wantCpuT, 8);
+    const int optW = tailUsed;
+
+    // GPU% is a fixed column between CPU% and the tail, so the name pays for
+    // its cell and gap here; optW counts the trailing columns including the
+    // single-column gaps between them.
     int nameW = maxW - 23 - optW - (showGpu ? 7 : 0);
     if (nameW < 6) nameW = 6;
     const int cpuCol = contentX + nameW + 13;
     const int gpuCol = cpuCol + 7;
     const int tailCol = cpuCol + 7 + (showGpu ? 7 : 0);
+
+    // Build the optional tail for the header (entry == nullptr) or a row.
+    // Every column has its own width; columns after the first are separated
+    // by one column so the dim gaps stay inside the selected reverse run.
+    auto makeTail = [&](const TuiData::ProcessTopEntry* p) {
+        std::string out;
+        bool first = true;
+        auto add = [&](const std::string& hdr, const std::string& val, int w, bool right) {
+            const std::string cell = p
+                ? (right ? PadLeftCell(val, w) : PadCell(val, w))
+                : PadCell(hdr, w);
+            if (!first) out += " ";
+            out += cell;
+            first = false;
+        };
+        if (showDiskR)
+            add(Tr("proc.hdr_disk_r"), p ? CompactRate(p->readBps) : "", 6, true);
+        if (showDiskW)
+            add(Tr("proc.hdr_disk_w"), p ? CompactRate(p->writeBps) : "", 6, true);
+        if (showNetDn)
+            add(Tr("proc.hdr_net_dn"), p ? (p->netValid ? CompactRate(p->netInBps) : std::string("N/A")) : "", 6, true);
+        if (showNetUp)
+            add(Tr("proc.hdr_net_up"), p ? (p->netValid ? CompactRate(p->netOutBps) : std::string("N/A")) : "", 6, true);
+        if (showState)
+            add(Tr("proc.hdr_state"), p ? (p->state.empty() ? "N/A" : p->state) : "", 7, false);
+        if (showThr)
+            add(Tr("proc.hdr_threads"), p ? (p->threads >= 0 ? std::to_string(p->threads) : std::string("N/A")) : "", 7, true);
+        if (showCpuT) {
+            std::string ct = p && p->cpuTimeMs > 0 ? CpuTimeShort(p->cpuTimeMs) : std::string("N/A");
+            if (ct.size() > 8) ct = ct.substr(0, ct.size() - 3);
+            add(Tr("proc.hdr_cpu_time"), p ? ct : "", 8, true);
+        }
+        return out;
+    };
 
     // Column header. Without it the PID, memory, CPU% and context numbers are
     // unlabeled. Dim label styling, same widths as the data rows.
@@ -2041,10 +2125,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         char headBuf[512];
         snprintf(headBuf, sizeof(headBuf), "%s %s %s ",
                  nameHdr.c_str(), pidHdr.c_str(), memHdr.c_str());
-        std::string tail;
-        if (showState) tail += PadCell(Tr("proc.hdr_state"), 7);
-        if (showThr)   { tail += " "; tail += PadCell(Tr("proc.hdr_threads"), 7); }
-        if (showCpuT)  { tail += " "; tail += PadCell(Tr("proc.hdr_cpu_time"), 8); }
+        const std::string tail = makeTail(nullptr);
 
         wattron(win, A_DIM);
         mvwprintw(win, y + lines, contentX, "%s", headBuf);
@@ -2149,7 +2230,7 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         // Name / pid / memory stay in the default foreground; only the CPU
         // cell carries the severity color — coloring the whole row turns
         // every row into a colored field and the signal disappears.
-        const bool selected = (p.pid == selPid_);
+        const bool selected = (p.pid == selPid_) && focusedPanel_ == PanelId::Process;
         if (selected) wattron(win, A_REVERSE);
         // Hovered row (not the selected one, which already stands out): bold.
         const bool hovered = !selected && HoverIn(y + lines, x0, maxW);
@@ -2194,34 +2275,11 @@ int TuiApp::DrawProcessPanel(WINDOW* win, const TuiData& data, int y, int x0, in
         if (showGpu) mvwaddch(win, y + lines, gpuCol - 1, ' ');
         if (optW > 0) mvwaddch(win, y + lines, tailCol - 1, ' ');
 
-        // Context columns — dim, because they describe the process rather than
-        // signal anything. They are drawn inside the row's reverse highlight
-        // (A_DIM is skipped there) so a selected row stays one block.
+        // Optional tail columns — dim, because they describe the process
+        // rather than signal anything. They are drawn inside the row's reverse
+        // highlight (A_DIM is skipped there) so a selected row stays one block.
         if (optW > 0) {
-            std::string tail;
-            if (showState) tail += PadCell(p.state.empty() ? "N/A" : p.state, 7);
-            if (showThr) {
-                // Right-aligned under the word: "Threads" is a header, the
-                // column below it is numbers.
-                char thr[16];
-                snprintf(thr, sizeof(thr), "%7s",
-                         p.threads >= 0 ? std::to_string(p.threads).c_str() : "N/A");
-                tail += " ";
-                tail += thr;
-            }
-            if (showCpuT) {
-                // Right-aligned like Threads, so "0:58" and "1:02:01" line up
-                // on the last digit instead of ragging on the left.
-                std::string ct = p.cpuTimeMs > 0 ? CpuTimeShort(p.cpuTimeMs) : std::string("N/A");
-                // Past 100 hours "100:00:00" is one column wider than the
-                // cell; drop the seconds instead of cutting off their last
-                // digit, which would read as a wrong number.
-                if (ct.size() > 8) ct = ct.substr(0, ct.size() - 3);
-                char ctb[32];
-                snprintf(ctb, sizeof(ctb), "%8s", ct.c_str());
-                tail += " ";
-                tail += ctb;
-            }
+            const std::string tail = makeTail(&p);
             if (!selected) wattron(win, A_DIM);
             mvwprintw(win, y + lines, tailCol, "%s", tail.c_str());
             if (!selected) wattroff(win, A_DIM);
@@ -2284,7 +2342,7 @@ void TuiApp::DrawSidebarChrome(int rows, int cols, int activeIndex) {
 }
 
 void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
-    const int FIELD_COUNT = 11;
+    const int FIELD_COUNT = 17;
     auto insertUrlChar = [&](char c) {
         draftSettings_.url.insert(draftSettings_.url.begin() + urlCursor_, c);
         urlCursor_ += 1;
@@ -2338,6 +2396,12 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
             else if (settingsFocus_ == 8) draftUiOptions_.charts = !draftUiOptions_.charts;
             else if (settingsFocus_ == 9) draftUiOptions_.tempNaWarn = !draftUiOptions_.tempNaWarn;
             else if (settingsFocus_ == 10) draftUiOptions_.animations = !draftUiOptions_.animations;
+            else if (settingsFocus_ == 11) draftUiOptions_.procDashGpu = !draftUiOptions_.procDashGpu;
+            else if (settingsFocus_ == 12) draftUiOptions_.procDashContext = !draftUiOptions_.procDashContext;
+            else if (settingsFocus_ == 13) draftUiOptions_.procDashIo = !draftUiOptions_.procDashIo;
+            else if (settingsFocus_ == 14) draftUiOptions_.procDashNet = !draftUiOptions_.procDashNet;
+            else if (settingsFocus_ == 15) draftUiOptions_.procDetailIo = !draftUiOptions_.procDetailIo;
+            else if (settingsFocus_ == 16) draftUiOptions_.procDetailNet = !draftUiOptions_.procDetailNet;
             break;
         case '\n':
         case '\r':
@@ -2495,6 +2559,18 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
               draftUiOptions_.tempNaWarn ? " ON " : " OFF ");
     drawField(10, y0 + 12, Tr("settings.animations"),
               draftUiOptions_.animations ? " ON " : " OFF ");
+    drawField(11, y0 + 13, Tr("settings.proc_dash_gpu"),
+              draftUiOptions_.procDashGpu ? " ON " : " OFF ");
+    drawField(12, y0 + 14, Tr("settings.proc_dash_context"),
+              draftUiOptions_.procDashContext ? " ON " : " OFF ");
+    drawField(13, y0 + 15, Tr("settings.proc_dash_io"),
+              draftUiOptions_.procDashIo ? " ON " : " OFF ");
+    drawField(14, y0 + 16, Tr("settings.proc_dash_net"),
+              draftUiOptions_.procDashNet ? " ON " : " OFF ");
+    drawField(15, y0 + 17, Tr("settings.proc_detail_io"),
+              draftUiOptions_.procDetailIo ? " ON " : " OFF ");
+    drawField(16, y0 + 18, Tr("settings.proc_detail_net"),
+              draftUiOptions_.procDetailNet ? " ON " : " OFF ");
 
     // Status + hints
     std::string status;
@@ -2509,16 +2585,16 @@ void TuiApp::RenderSettingsPage(int rows, int cols, int ch) {
         statusLock.unlock();
     }
     const std::string statusLine = std::string(" ") + Tr("settings.status") + status;
-    if (rowVisible(y0 + 13)) {
-        mvwprintw(stdscr, y0 + 13, x0 + 2, "%s",
+    if (rowVisible(y0 + 19)) {
+        mvwprintw(stdscr, y0 + 19, x0 + 2, "%s",
                   utf8_truncate(statusLine, (std::max)(1, W - 4)).c_str());
     }
-    if (rowVisible(y0 + 14)) {
-        mvwprintw(stdscr, y0 + 14, x0 + 2, " %s",
+    if (rowVisible(y0 + 20)) {
+        mvwprintw(stdscr, y0 + 20, x0 + 2, " %s",
                   utf8_truncate(Tr("settings.hint1"), (std::max)(1, W - 4)).c_str());
     }
-    if (rowVisible(y0 + 15)) {
-        mvwprintw(stdscr, y0 + 15, x0 + 2, " %s",
+    if (rowVisible(y0 + 21)) {
+        mvwprintw(stdscr, y0 + 21, x0 + 2, " %s",
                   utf8_truncate(Tr("settings.hint2"), (std::max)(1, W - 4)).c_str());
     }
     if (rowVisible(y0 + H - 2)) {
@@ -2702,8 +2778,6 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
         common.push_back({"L", Tr("help.switch_log")});
     if (updateRequestHandler_)
         common.push_back({"U", Tr("help.check_update")});
-    if (locationRequestHandler_)
-        common.push_back({"R", Tr("help.request_loc")});
     common.push_back({"Esc / Space", Tr("help.back")});
     common.push_back({"?", Tr("help.close")});
     common.push_back({"q", Tr("help.quit")});
@@ -3977,7 +4051,14 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     const int bottom = y0 + H - 3;   // last usable content row (hint below it)
     auto emit = [&](const std::string& s) {
         if (y >= bottom) return;
-        mvwprintw(stdscr, y++, x0 + 3, "%s", utf8_truncate(s, W - 6).c_str());
+        const std::string line = utf8_truncate(s, W - 6);
+        // Match the temperature grid: hover bolds only the cell's own text
+        // width, not the empty space to the right of the line.
+        const int textW = (std::max)(1, utf8_display_width(line));
+        const bool hovered = HoverIn(y, x0 + 3, textW);
+        if (hovered) wattron(stdscr, A_BOLD);
+        mvwprintw(stdscr, y++, x0 + 3, "%s", line.c_str());
+        if (hovered) wattroff(stdscr, A_BOLD);
     };
     auto valueOrNA = [](const std::string& s) {
         return s.empty() ? std::string("N/A") : s;
@@ -4043,8 +4124,18 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
     // per second is a real value (an idle process), while a negative power
     // means the platform has no energy counter — that row is dropped rather
     // than printed as N/A, so it does not read as "measurement failed".
-    emit(std::string(Tr("process.io")) + ": " + FormatRate(p.readBps)
-         + " read, " + FormatRate(p.writeBps) + " write");
+    if (uiOptions_.procDetailIo) {
+        emit(std::string(Tr("process.io")) + ": " + FormatRate(p.readBps)
+             + " read, " + FormatRate(p.writeBps) + " write");
+    }
+    if (uiOptions_.procDetailNet) {
+        if (p.netValid) {
+            emit(std::string(Tr("process.network")) + ": " + FormatRate(p.netInBps)
+                 + " down, " + FormatRate(p.netOutBps) + " up");
+        } else {
+            emit(std::string(Tr("process.network")) + ": N/A");
+        }
+    }
     if (p.energyWatts >= 0.0) {
         snprintf(buf, sizeof(buf), "%s: %.2f W", Tr("process.power"), p.energyWatts);
         emit(buf);
@@ -4060,6 +4151,240 @@ void TuiApp::RenderProcessDetails(int rows, int cols, int ch) {
 
     mvwprintw(stdscr, y0 + H - 2, x0 + 3, "%s",
               utf8_truncate(Tr("details.close"), W - 6).c_str());
+}
+
+// Enlarged full-screen process table. The dashboard panel stays compact;
+// Space on it opens this page, where every configured column fits. Enter on
+// a row opens the single-process details page (procPage_), Esc returns.
+void TuiApp::RenderProcessList(int rows, int cols, int ch) {
+    TuiData data;
+    {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        data = data_;
+    }
+    const bool isEnter = (ch == '\n' || ch == '\r'
+#ifdef KEY_ENTER
+        || ch == KEY_ENTER
+#endif
+    );
+
+    const int contentX = SidebarReserveFor(cols);
+    const int W = cols - contentX;
+    const int x0 = contentX;
+    const int nameX = x0 + 3;
+    const int innerW = W - 6;
+    const int listTop = 4;
+    // Keep one blank row between the last process row and the footer hint.
+    const int listBottom = rows - 4;
+    const int visibleRows = (std::max)(1, listBottom - listTop + 1);
+
+    if (procFilterEdit_) {
+        if (ch == 27) {
+            procFilter_.clear();
+            procFilterEdit_ = false;
+        } else if (isEnter) {
+            procFilterEdit_ = false;
+        } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+            while (!procFilter_.empty() &&
+                   (static_cast<unsigned char>(procFilter_.back()) & 0xC0) == 0x80) {
+                procFilter_.pop_back();
+            }
+            if (!procFilter_.empty()) procFilter_.pop_back();
+        } else if (ch >= 32 && ch != 127 && ch < 256 && procFilter_.size() < 64) {
+            procFilter_.push_back(static_cast<char>(ch));
+        }
+        selPid_ = -1;
+        procListScroll_ = 0;
+        ch = ERR;
+    } else if (ch == '/') {
+        procFilterEdit_ = true;
+        selPid_ = -1;
+        procListScroll_ = 0;
+        ch = ERR;
+    } else if (ch == 27 || ch == 'q' || ch == 'Q') {
+        if (ch == 27 && !procFilter_.empty()) {
+            procFilter_.clear();
+            selPid_ = -1;
+            procListScroll_ = 0;
+            return;
+        }
+        procListPage_ = false;
+        return;
+    }
+
+    std::vector<int> view = FilteredProcessIndices(data);
+    auto currentIndex = [&]() {
+        for (size_t i = 0; i < view.size(); ++i) {
+            if (data.topProcesses[view[i]].pid == selPid_) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    int idx = currentIndex();
+    if (!procFilterEdit_) {
+        if (ch == KEY_UP || ch == KEY_DOWN || ch == KEY_PPAGE || ch == KEY_NPAGE) {
+            if (!view.empty()) {
+                if (idx < 0) idx = 0;
+                const int step = (ch == KEY_PPAGE || ch == KEY_NPAGE) ? visibleRows : 1;
+                if (ch == KEY_UP || ch == KEY_PPAGE) idx -= step;
+                else idx += step;
+                idx = (std::max)(0, (std::min)(static_cast<int>(view.size()) - 1, idx));
+                selPid_ = data.topProcesses[view[idx]].pid;
+            }
+        } else if (ch == ' ' || isEnter) {
+            if (idx < 0 && !view.empty()) idx = 0;
+            if (idx >= 0) {
+                selPid_ = data.topProcesses[view[idx]].pid;
+                procPageEntry_ = data.topProcesses[view[idx]];
+                procPage_ = true;
+                return;
+            }
+        }
+    }
+
+    erase();
+    DrawOverlayFrame(0, x0, W, rows);
+    wattron(stdscr, A_BOLD);
+    mvwprintw(stdscr, 1, nameX, " %s ", Tr("process.list_title"));
+    wattroff(stdscr, A_BOLD);
+
+    // Column layout. Optional groups follow the Settings switches so the
+    // enlarged view and the single-process detail agree on disk/net fields.
+    const int kNameMin = 12;
+#ifdef TCMT_LINUX
+    const bool wantGpu = false;
+#else
+    const bool wantGpu = true;
+#endif
+#ifdef TCMT_WINDOWS
+    const bool wantState = false;
+#else
+    const bool wantState = true;
+#endif
+    const int fixedOther = (1 + 6) + (1 + 5) + (1 + 6);
+    int budget = innerW - kNameMin - fixedOther;
+    int used = 0;
+    auto addOpt = [&](bool wanted, int w) {
+        if (!wanted) return false;
+        const int extra = 1 + w;
+        if (used + extra > budget) return false;
+        used += extra;
+        return true;
+    };
+    const bool showGpu = addOpt(wantGpu, 6);
+    const bool showDiskR = addOpt(uiOptions_.procDetailIo, 6);
+    const bool showDiskW = addOpt(uiOptions_.procDetailIo, 6);
+    const bool showNetDn = addOpt(uiOptions_.procDetailNet, 6);
+    const bool showNetUp = addOpt(uiOptions_.procDetailNet, 6);
+    const bool showThr = addOpt(true, 6);
+    const bool showCpuT = addOpt(true, 8);
+    const bool showState = addOpt(wantState, 7);
+    int nameW = innerW - fixedOther - used;
+    if (nameW < 6) nameW = 6;
+    const int cpuX = nameX + nameW + 1 + 6 + 1 + 5 + 1;
+
+    auto memText = [](uint64_t bytes) {
+        if (bytes >= static_cast<uint64_t>(1000) * 1024 * 1024) {
+            const double gib = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+            char b[16];
+            if (gib < 9.95) snprintf(b, sizeof(b), "%.1fG", gib);
+            else snprintf(b, sizeof(b), "%.0fG", gib);
+            return std::string(b);
+        }
+        return std::to_string(bytes / (1024 * 1024)) + "M";
+    };
+
+    // Column header (dim).
+    {
+        std::string line = PadCell(Tr("proc.hdr_name"), nameW);
+        line += " " + PadLeftCell(Tr("proc.hdr_pid"), 6);
+        line += " " + PadLeftCell(Tr("proc.hdr_mem"), 5);
+        line += " " + PadLeftCell(Tr("proc.hdr_cpu"), 6);
+        if (showGpu) line += " " + PadCell(Tr("proc.hdr_gpu"), 6);
+        if (showDiskR) line += " " + PadLeftCell(Tr("proc.hdr_disk_r"), 6);
+        if (showDiskW) line += " " + PadLeftCell(Tr("proc.hdr_disk_w"), 6);
+        if (showNetDn) line += " " + PadLeftCell(Tr("proc.hdr_net_dn"), 6);
+        if (showNetUp) line += " " + PadLeftCell(Tr("proc.hdr_net_up"), 6);
+        if (showThr) line += " " + PadCell(Tr("proc.hdr_threads"), 6);
+        if (showCpuT) line += " " + PadCell(Tr("proc.hdr_cpu_time"), 8);
+        if (showState) line += " " + PadCell(Tr("proc.hdr_state"), 7);
+        wattron(stdscr, A_DIM);
+        mvprintw(3, nameX, "%s", utf8_truncate(line, innerW).c_str());
+        wattroff(stdscr, A_DIM);
+    }
+
+    // Filter line.
+    {
+        std::string filter = std::string(Tr("proc.filter")) + ": " + procFilter_;
+        if (procFilterEdit_) filter += "_";
+        else if (procFilter_.empty()) filter += " " + std::string(Tr("proc.filter.hint"));
+        wattron(stdscr, A_DIM);
+        mvprintw(2, nameX, "%s", utf8_truncate(filter, innerW).c_str());
+        wattroff(stdscr, A_DIM);
+    }
+
+    if (view.empty()) {
+        const char* msg = data.topProcesses.empty() ? "process.none" : "proc.filter.none";
+        wattron(stdscr, A_DIM);
+        mvprintw(listTop, nameX, "%s", utf8_truncate(Tr(msg), innerW).c_str());
+        wattroff(stdscr, A_DIM);
+    } else {
+        if (idx >= 0) {
+            if (idx < procListScroll_) procListScroll_ = idx;
+            else if (idx >= procListScroll_ + visibleRows)
+                procListScroll_ = idx - visibleRows + 1;
+        }
+        const int maxScroll = (std::max)(0, static_cast<int>(view.size()) - visibleRows);
+        procListScroll_ = (std::max)(0, (std::min)(maxScroll, procListScroll_));
+        int y = listTop;
+        for (int i = procListScroll_; i < static_cast<int>(view.size()) && y <= listBottom; ++i, ++y) {
+            const auto& p = data.topProcesses[view[i]];
+            const bool selected = (p.pid == selPid_);
+            const bool hovered = !selected && HoverIn(y, nameX, innerW);
+            if (selected) wattron(stdscr, A_REVERSE);
+            if (hovered) wattron(stdscr, A_BOLD);
+
+            std::string line = PadCell(p.name.empty() ? "N/A" : p.name, nameW);
+            line += " " + PadLeftCell(std::to_string(p.pid), 6);
+            line += " " + PadLeftCell(memText(p.memoryBytes), 5);
+            char cpuBuf[24];
+            snprintf(cpuBuf, sizeof(cpuBuf), "%.1f%%", p.cpuPercent);
+            const std::string cpuText = PadLeftCell(cpuBuf, 6);
+            line += " " + cpuText;
+            if (showGpu) {
+                char g[24];
+                if (p.gpuPercent >= 0) snprintf(g, sizeof(g), "%.1f%%", p.gpuPercent);
+                else snprintf(g, sizeof(g), "N/A");
+                line += " " + PadLeftCell(g, 6);
+            }
+            if (showDiskR) line += " " + PadLeftCell(CompactRate(p.readBps), 6);
+            if (showDiskW) line += " " + PadLeftCell(CompactRate(p.writeBps), 6);
+            if (showNetDn) line += " " + PadLeftCell(p.netValid ? CompactRate(p.netInBps) : std::string("N/A"), 6);
+            if (showNetUp) line += " " + PadLeftCell(p.netValid ? CompactRate(p.netOutBps) : std::string("N/A"), 6);
+            if (showThr) line += " " + PadLeftCell(p.threads >= 0 ? std::to_string(p.threads) : std::string("N/A"), 6);
+            if (showCpuT) {
+                std::string ct = p.cpuTimeMs > 0 ? CpuTimeShort(p.cpuTimeMs) : std::string("N/A");
+                if (ct.size() > 8) ct = ct.substr(0, ct.size() - 3);
+                line += " " + PadCell(ct, 8);
+            }
+            if (showState) line += " " + PadCell(p.state.empty() ? "N/A" : p.state, 7);
+
+            mvprintw(y, nameX, "%s", utf8_truncate(line, innerW).c_str());
+            const int pair = HighIsWorsePair(p.cpuPercent, kProcCpuWarn, kProcCpuCrit);
+            if (pair >= 0 && !selected) {
+                wattron(stdscr, SeverityAttr(pair));
+                mvprintw(y, cpuX, "%s", cpuText.c_str());
+                wattroff(stdscr, SeverityAttr(pair));
+            }
+            if (hovered) wattroff(stdscr, A_BOLD);
+            if (selected) wattroff(stdscr, A_REVERSE);
+        }
+    }
+
+    wattron(stdscr, A_DIM);
+    mvprintw(rows - 2, nameX, "%s",
+             utf8_truncate("Up/Down select  PgUp/PgDn page  / filter  Enter details  Esc close",
+                           innerW).c_str());
+    wattroff(stdscr, A_DIM);
 }
 
 // One direction's rate chart: a coloured header carrying the current value, a
@@ -4638,6 +4963,97 @@ void TuiApp::RegisterPanel(PanelId id, int y, int x, int w, int h) {
     panelHits_.push_back({id, y, x, w, h});
 }
 
+bool TuiApp::IsActionablePanel(PanelId id) const {
+    switch (id) {
+    case PanelId::Sidebar:
+    case PanelId::Cpu:
+    case PanelId::Gpu:
+    case PanelId::Memory:
+    case PanelId::Process:
+    case PanelId::Power:
+    case PanelId::Disk:
+    case PanelId::Network:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool TuiApp::OpenSidebarTarget(int item) {
+    detailAnimFrame_ = 0;
+    switch (item) {
+    case 0:   // Dashboard: already the active view
+        return false;
+    case 1:
+        cpuPage_ = true;
+        break;
+    case 2:
+        gpuPage_ = true;
+        break;
+    case 3:
+        memoryPage_ = true;
+        break;
+    case 4:
+        diskDetailIndex_ = 0;
+        diskPage_ = true;
+        break;
+    case 5:
+        networkPage_ = true;
+        break;
+    case 6: {
+        std::lock_guard<std::mutex> lock(dataMutex_);
+        const std::vector<int> rows = FilteredProcessIndices(data_);
+        if (!rows.empty()) {
+            bool selected = false;
+            for (int r : rows) {
+                if (data_.topProcesses[r].pid == selPid_) { selected = true; break; }
+            }
+            if (!selected) selPid_ = data_.topProcesses[rows[0]].pid;
+        }
+        procListPage_ = true;
+        procListScroll_ = 0;
+        procFilterEdit_ = false;
+        break;
+    }
+    case 7:
+        batteryPage_ = true;
+        break;
+    case 8:
+        if (!caps_.inlineLogPage) return false;
+        logPage_ = true;
+        if (mouseIsTty_ && mouseMask_ != 0) {
+            mousemask(static_cast<mmask_t>(mouseMask_), nullptr);
+        }
+        lastLogRows_ = 0;
+        break;
+    case 9: {
+        {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            draftSettings_ = serverSettings_;
+        }
+        settingsFocus_ = 0;
+        urlCursor_ = static_cast<int>(draftSettings_.url.size());
+        enrollCursor_ = static_cast<int>(draftSettings_.enroll.size());
+        langOnOpen_ = g_lang;
+        draftLang_ = g_lang;
+        draftUiOptions_ = uiOptions_;
+        settingsPage_ = true;
+        settingsAnimFrame_ = 0;
+        logPage_ = false;
+        curs_set(1);
+        break;
+    }
+    case 10:
+        helpPage_ = true;
+        break;
+    default:
+        return false;
+    }
+    clear();
+    touchwin(stdscr);
+    return true;
+}
+
 void TuiApp::CyclePanelFocus(int dir) {
     if (panelHits_.empty()) return;
     const int n = static_cast<int>(panelHits_.size());
@@ -4646,11 +5062,24 @@ void TuiApp::CyclePanelFocus(int dir) {
         if (panelHits_[i].id == focusedPanel_) { cur = i; break; }
     }
     if (cur < 0) {
-        // Focus sits on a panel that is not on screen: enter at the near end.
-        focusedPanel_ = (dir >= 0) ? panelHits_.front().id : panelHits_.back().id;
+        // Focus sits on a panel that is not on screen: enter at the near end,
+        // skipping read-only panels that have no detail view.
+        for (int step = 0; step < n; ++step) {
+            const int idx = (dir >= 0) ? step : (n - 1 - step);
+            if (IsActionablePanel(panelHits_[idx].id)) {
+                focusedPanel_ = panelHits_[idx].id;
+                return;
+            }
+        }
         return;
     }
-    focusedPanel_ = panelHits_[(cur + dir + n) % n].id;
+    for (int step = 1; step <= n; ++step) {
+        const int idx = ((cur + dir * step) % n + n) % n;
+        if (IsActionablePanel(panelHits_[idx].id)) {
+            focusedPanel_ = panelHits_[idx].id;
+            return;
+        }
+    }
 }
 
 // Minimal mouse (B direction): translate one mouse event into the keyboard
@@ -4705,7 +5134,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
 #endif
 
     const bool detailPage = cpuPage_ || gpuPage_ || memoryPage_ || diskPage_ ||
-                            batteryPage_ || networkPage_ || procPage_;
+                            batteryPage_ || networkPage_ || procPage_ || procListPage_;
     const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ &&
                                  !connListPage_ && !detailPage;
 
@@ -4735,12 +5164,43 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             diskPage_ = false;
             batteryPage_ = false;
             procPage_ = false;
+            procListPage_ = false;
+            procFilterEdit_ = false;
             networkPage_ = false;
             focusedPanel_ = PanelId::Sidebar;
             sidebarIndex_ = item;
             clear();
             touchwin(stdscr);
-            return ' ';
+            // Open the target directly in this frame so no dashboard frame
+            // flashes between the old page and the new one.
+            OpenSidebarTarget(item);
+            return ERR;
+        }
+        return ERR;
+    }
+
+    // Enlarged process table: click selects a row, double-click opens that
+    // row's details (same as Enter on the keyboard).
+    if (procListPage_ &&
+        (mev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
+        const int contentX = SidebarReserveFor(cols);
+        const int nameX = contentX + 3;
+        const int innerW = cols - contentX - 6;
+        const int listTop = 4;
+        const int listBottom = rows - 4;
+        if (mev.y >= listTop && mev.y <= listBottom &&
+            mev.x >= nameX && mev.x < nameX + innerW) {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            const std::vector<int> rowsView = FilteredProcessIndices(data_);
+            const int idx = procListScroll_ + (mev.y - listTop);
+            if (idx >= 0 && idx < static_cast<int>(rowsView.size())) {
+                const auto& picked = data_.topProcesses[rowsView[idx]];
+                selPid_ = picked.pid;
+                if (mev.bstate & BUTTON1_DOUBLE_CLICKED) {
+                    procPageEntry_ = picked;
+                    procPage_ = true;
+                }
+            }
         }
         return ERR;
     }
@@ -4786,7 +5246,20 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
                 break;
             }
         }
-        if (dashboardActive && overProcessPanel && procListY_ >= 0) {
+        if (procListPage_) {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            const std::vector<int> rows = FilteredProcessIndices(data_);
+            const int n = static_cast<int>(rows.size());
+            if (n > 0) {
+                int idx = -1;
+                for (int i = 0; i < n; ++i) {
+                    if (data_.topProcesses[rows[i]].pid == selPid_) { idx = i; break; }
+                }
+                if (idx < 0) idx = (steps > 0) ? 0 : n - 1;
+                else idx = (std::max)(0, (std::min)(n - 1, idx + steps));
+                selPid_ = data_.topProcesses[rows[idx]].pid;
+            }
+        } else if (dashboardActive && overProcessPanel && procListY_ >= 0) {
             focusedPanel_ = PanelId::Process;
             std::lock_guard<std::mutex> lock(dataMutex_);
             const std::vector<int> rows = FilteredProcessIndices(data_);
@@ -4822,7 +5295,7 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
         for (const auto& p : panelHits_) {
             if (mev.y >= p.y && mev.y < p.y + p.h &&
                 mev.x >= p.x && mev.x < p.x + p.w) {
-                focusedPanel_ = p.id;
+                if (IsActionablePanel(p.id)) focusedPanel_ = p.id;
                 if (p.id == PanelId::Sidebar) {
                     const int item = mev.y - kSidebarTop;
                     if (item < 0 || item >= kSidebarItemCount) return ERR;
@@ -5126,13 +5599,20 @@ void TuiApp::Run() {
         // ch is then blanked so no handler downstream acts on the same key.
         const bool onDashboard = !logPage_ && !settingsPage_ && !helpPage_ &&
             !connListPage_ && !cpuPage_ && !gpuPage_ && !memoryPage_ && !diskPage_ &&
-            !batteryPage_ && !networkPage_ && !procPage_;
-        if (procFilterEdit_) {
-            if (ch == 27 || ch == '\n' || ch == '\r'
+            !batteryPage_ && !networkPage_ && !procPage_ && !procListPage_;
+        if (procFilterEdit_ && !procListPage_) {
+            const bool enterKey = (ch == '\n' || ch == '\r'
 #ifdef KEY_ENTER
                 || ch == KEY_ENTER
 #endif
-            ) {
+            );
+            if (ch == 27) {
+                // Esc closes the field and drops the filter in one press; the
+                // help page promises "Esc clears", so requiring a second Esc
+                // to see the full list again was a lie.
+                procFilter_.clear();
+                procFilterEdit_ = false;
+            } else if (enterKey) {
                 procFilterEdit_ = false;
             } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
                 // Drop one UTF-8 code point, continuation bytes first.
@@ -5163,14 +5643,14 @@ void TuiApp::Run() {
 
         // While a page owns the screen the dashboard is not drawn, so its
         // cached list geometry is stale: drop it, and no mouse event can
-        // address a rectangle that is not on screen.
+        // address a rectangle that is not on screen. The pointer hover
+        // position itself stays valid: pages and the persistent sidebar
+        // highlight the row under it.
         if (settingsPage_ || helpPage_ || connListPage_ || logPage_ || cpuPage_ ||
-            gpuPage_ || memoryPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_) {
+            gpuPage_ || memoryPage_ || diskPage_ || batteryPage_ || networkPage_ || procPage_ ||
+            procListPage_) {
             procListY_ = -1;
             procBarX_ = -1;
-#ifdef REPORT_MOUSE_POSITION
-            ClearHover();   // no dashboard under a page, so no cue to keep
-#endif
         }
 
         // Settings page is modal: Esc cancels, Enter saves — never quits.
@@ -5291,6 +5771,17 @@ void TuiApp::Run() {
             continue;
         }
 
+        if (procListPage_) {
+            RenderProcessList(rows, cols, ch);
+            if (procListPage_) {
+                ApplyPageRevealMask(detailAnimFrame_, rows, cols, uiOptions_.animations);
+                DrawSidebarChrome(rows, cols, 6);
+            }
+            refresh();
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            continue;
+        }
+
         if (networkPage_) {
             RenderNetworkDetails(rows, cols, ch);
             if (networkPage_) {
@@ -5338,9 +5829,6 @@ void TuiApp::Run() {
             curs_set(1);
             clear();
         }
-        if ((ch == 'r' || ch == 'R') && locationRequestHandler_) {
-            locationRequestHandler_();
-        }
         if ((ch == 'u' || ch == 'U') && updateRequestHandler_) {
             updateRequestHandler_();
         }
@@ -5370,7 +5858,7 @@ void TuiApp::Run() {
             clear();
         }
         if (rows < 24 || cols < 80) {
-            clear();
+            erase();
             mvprintw(0, 0, Tr("sys.toosmall"), cols, rows);
             refresh();
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -5479,28 +5967,21 @@ void TuiApp::Run() {
             bool pageOpened = false;
             detailAnimFrame_ = 0;
             if (focusedPanel_ == PanelId::Process) {
-                // Enter acts on the selection. With nothing selected it opens
-                // the top row — the row ↓ would land on next — so the key
-                // never fails silently on a list that is on screen.
+                // Open the enlarged process table; Enter on one of its rows
+                // opens the single-process details page.
                 const std::vector<int> rows = FilteredProcessIndices(data);
-                int idx = -1;
-                for (size_t i = 0; i < rows.size(); ++i) {
-                    if (data.topProcesses[rows[i]].pid == selPid_) {
-                        idx = static_cast<int>(i);
-                        break;
+                if (!rows.empty()) {
+                    bool selected = false;
+                    for (int r : rows) {
+                        if (data.topProcesses[r].pid == selPid_) { selected = true; break; }
                     }
+                    if (!selected) selPid_ = data.topProcesses[rows[0]].pid;
                 }
-                if (idx < 0 && !rows.empty()) idx = 0;
-                if (idx >= 0) {
-                    const int row = rows[idx];
-                    selPid_ = data.topProcesses[row].pid;
-                    // Copy the row: the list re-sorts every refresh, and the
-                    // overlay must keep the numbers it was opened with.
-                    procPageEntry_ = data.topProcesses[row];
-                    procPage_ = true;
-                    clear();
-                    pageOpened = true;
-                }
+                procListPage_ = true;
+                procListScroll_ = 0;
+                procFilterEdit_ = false;
+                clear();
+                pageOpened = true;
             } else if (focusedPanel_ == PanelId::Cpu) {
                 cpuPage_ = true;
                 clear();
@@ -5527,93 +6008,7 @@ void TuiApp::Run() {
                 clear();
                 pageOpened = true;
             } else if (focusedPanel_ == PanelId::Sidebar) {
-                switch (sidebarIndex_) {
-                case 0:   // Dashboard: already the active view
-                    break;
-                case 1:   // CPU
-                    cpuPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 2:   // GPU
-                    gpuPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 3:   // RAM
-                    memoryPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 4:   // Disks
-                    diskDetailIndex_ = 0;
-                    diskPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 5:   // Network
-                    networkPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 6: { // Processes: open the selected (or top) process
-                    const std::vector<int> rows = FilteredProcessIndices(data);
-                    int idx = -1;
-                    for (size_t i = 0; i < rows.size(); ++i) {
-                        if (data.topProcesses[rows[i]].pid == selPid_) {
-                            idx = static_cast<int>(i);
-                            break;
-                        }
-                    }
-                    if (idx < 0 && !rows.empty()) idx = 0;
-                    if (idx >= 0) {
-                        const int row = rows[idx];
-                        selPid_ = data.topProcesses[row].pid;
-                        procPageEntry_ = data.topProcesses[row];
-                        procPage_ = true;
-                        clear();
-                        pageOpened = true;
-                    }
-                    break;
-                }
-                case 7:   // Power / battery
-                    batteryPage_ = true;
-                    clear();
-                    pageOpened = true;
-                    break;
-                case 8:   // Logs
-                    if (caps_.inlineLogPage) {
-                        logPage_ = true;
-                        syncLogMouse(true);
-                        clear();
-                        lastLogRows_ = 0;
-                    }
-                    break;
-                case 9: { // Settings: open a fresh draft, same as the S key
-                    {
-                        std::lock_guard<std::mutex> lock(dataMutex_);
-                        draftSettings_ = serverSettings_;
-                    }
-                    settingsFocus_ = 0;
-                    urlCursor_ = (int)draftSettings_.url.size();
-                    enrollCursor_ = (int)draftSettings_.enroll.size();
-                    langOnOpen_ = g_lang;
-                    draftLang_ = g_lang;
-                    draftUiOptions_ = uiOptions_;
-                    settingsPage_ = true;
-                    settingsAnimFrame_ = 0;
-                    logPage_ = false;
-                    curs_set(1);
-                    clear();
-                    break;
-                }
-                case 10:  // Help
-                    helpPage_ = true;
-                    clear();
-                    break;
-                default:
-                    break;
-                }
+                pageOpened = OpenSidebarTarget(sidebarIndex_);
             }
             // Mark the window dirty so the first frame of a newly opened page
             // repaints every cell.
@@ -5924,7 +6319,6 @@ void TuiApp::Run() {
         hint += " "; hint += Tr("hint.panel");
         if (caps_.inlineLogPage) { hint += " "; hint += Tr("hint.log"); }
         if (updateRequestHandler_) { hint += " "; hint += Tr("hint.update"); }
-        if (locationRequestHandler_) { hint += " "; hint += Tr("hint.location"); }
         hint += " "; hint += Tr("hint.help");
         hint += " "; hint += Tr("hint.quit");
         const int hintW = utf8_display_width(hint);

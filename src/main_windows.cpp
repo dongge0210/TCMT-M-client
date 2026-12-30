@@ -2163,6 +2163,9 @@ static void RunMonitoringLoop(std::shared_ptr<WmiManager>& wmiManager,
                       pe.parentPath = e.parentPath;
                       pe.readBps = e.readBps;
                       pe.writeBps = e.writeBps;
+                      pe.netInBps = e.netInBps;
+                      pe.netOutBps = e.netOutBps;
+                      pe.netValid = e.netValid;
                       // energyWatts stays -1: Windows has no user-mode energy
                       // counter, and the details page hides the row for it.
                       tuiData.topProcesses.push_back(pe);
@@ -3470,7 +3473,13 @@ int main(int argc, char* argv[]) {
             uiOptions.hover = cfg.GetBool("ui.hover", true);
             uiOptions.charts = cfg.GetBool("ui.charts", true);
             uiOptions.tempNaWarn = cfg.GetBool("ui.temp_na_warn", true);
-            uiOptions.animations = cfg.GetBool("ui.animations", true);
+            uiOptions.animations = cfg.GetBool("ui.animations", false);
+            uiOptions.procDashGpu = cfg.GetBool("ui.proc_dash_gpu", true);
+            uiOptions.procDashContext = cfg.GetBool("ui.proc_dash_context", true);
+            uiOptions.procDashIo = cfg.GetBool("ui.proc_dash_io", true);
+            uiOptions.procDashNet = cfg.GetBool("ui.proc_dash_net", true);
+            uiOptions.procDetailIo = cfg.GetBool("ui.proc_detail_io", true);
+            uiOptions.procDetailNet = cfg.GetBool("ui.proc_detail_net", true);
             tuiApp.SetUiOptions(uiOptions);
         }
         tuiApp.SetUiOptionsHandler([](const tcmt::UiOptions& o) {
@@ -3479,6 +3488,12 @@ int main(int argc, char* argv[]) {
             cfg.SetBool("ui.charts", o.charts);
             cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
             cfg.SetBool("ui.animations", o.animations);
+            cfg.SetBool("ui.proc_dash_gpu", o.procDashGpu);
+            cfg.SetBool("ui.proc_dash_context", o.procDashContext);
+            cfg.SetBool("ui.proc_dash_io", o.procDashIo);
+            cfg.SetBool("ui.proc_dash_net", o.procDashNet);
+            cfg.SetBool("ui.proc_detail_io", o.procDetailIo);
+            cfg.SetBool("ui.proc_detail_net", o.procDetailNet);
             cfg.Save();
         });
         // Start only after every setter has run: the TUI thread reads these

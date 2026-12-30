@@ -15,10 +15,6 @@
     "en": "U:Update",
     "zh-Hans": "U:更新"
   },
-  "hint.location": {
-    "en": "R:Location",
-    "zh-Hans": "R:定位"
-  },
   "hint.help": {
     "en": "?:Help",
     "zh-Hans": "?:帮助"
@@ -118,10 +114,6 @@
   "help.check_update": {
     "en": "check for update",
     "zh-Hans": "检查更新"
-  },
-  "help.request_loc": {
-    "en": "request Location Services (WiFi SSID)",
-    "zh-Hans": "请求定位权限（WiFi SSID）"
   },
   "help.back": {
     "en": "go back one level",
@@ -287,6 +279,30 @@
     "en": "Animations",
     "zh-Hans": "界面动画"
   },
+  "settings.proc_dash_gpu": {
+    "en": "Proc GPU% (dash)",
+    "zh-Hans": "进程 GPU%（仪表盘）"
+  },
+  "settings.proc_dash_context": {
+    "en": "Proc ctx (dash)",
+    "zh-Hans": "进程状态列（仪表盘）"
+  },
+  "settings.proc_dash_io": {
+    "en": "Proc disk (dash)",
+    "zh-Hans": "进程磁盘列（仪表盘）"
+  },
+  "settings.proc_dash_net": {
+    "en": "Proc net (dash)",
+    "zh-Hans": "进程网络列（仪表盘）"
+  },
+  "settings.proc_detail_io": {
+    "en": "Proc disk detail",
+    "zh-Hans": "进程磁盘（详情）"
+  },
+  "settings.proc_detail_net": {
+    "en": "Proc net detail",
+    "zh-Hans": "进程网络（详情）"
+  },
   "settings.enroll": {
     "en": "Enroll code",
     "zh-Hans": "注册码"
@@ -352,8 +368,8 @@
     "zh-Hans": "未知（定位被拒）"
   },
   "wifi.press_r": {
-    "en": "press R to request Location Services",
-    "zh-Hans": "按 R 请求定位权限"
+    "en": "Location Services required for SSID",
+    "zh-Hans": "显示 SSID 需要定位权限"
   },
   "wifi.grant": {
     "en": "grant: System Settings > Privacy & Security",
@@ -368,8 +384,8 @@
     "zh-Hans": "定位未授权，SSID 隐藏"
   },
   "wifi.g2": {
-    "en": "Press R to request Location Services",
-    "zh-Hans": "按 R 请求定位权限"
+    "en": "Allow Location Services to show SSID",
+    "zh-Hans": "允许定位服务以显示 SSID"
   },
   "wifi.path1": {
     "en": "System Settings > Privacy & Security",
@@ -1096,8 +1112,16 @@
     "zh-Hans": "线程数"
   },
   "process.io": {
-    "en": "I/O",
-    "zh-Hans": "I/O"
+    "en": "Disk I/O",
+    "zh-Hans": "磁盘 I/O"
+  },
+  "process.network": {
+    "en": "Network",
+    "zh-Hans": "网络"
+  },
+  "process.list_title": {
+    "en": "Processes",
+    "zh-Hans": "进程"
   },
   "process.power": {
     "en": "Power",
@@ -1174,6 +1198,11 @@
   "proc.hdr_cpu_time": { "en": "CPU Time", "zh-Hans": "CPU 时间" },
   "proc.hdr_state": { "en": "State", "zh-Hans": "状态" },
   "proc.hdr_threads": { "en": "Threads", "zh-Hans": "线程" },
+  "proc.hdr_gpu": { "en": "GPU", "zh-Hans": "GPU" },
+  "proc.hdr_disk_r": { "en": "Disk R", "zh-Hans": "盘读" },
+  "proc.hdr_disk_w": { "en": "Disk W", "zh-Hans": "盘写" },
+  "proc.hdr_net_dn": { "en": "Net Dn", "zh-Hans": "网下" },
+  "proc.hdr_net_up": { "en": "Net Up", "zh-Hans": "网上" },
   "proc.filter": { "en": "Filter", "zh-Hans": "筛选" },
   "proc.filter.hint": { "en": "[/] filter", "zh-Hans": "[/] 筛选" },
   "proc.filter.none": { "en": "No matching process", "zh-Hans": "没有匹配的进程" },

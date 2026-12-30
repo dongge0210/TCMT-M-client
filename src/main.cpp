@@ -30,6 +30,12 @@ constexpr CfgKey kClientConfigKeys[] = {
     {"ui.charts", CfgType::Bool},
     {"ui.temp_na_warn", CfgType::Bool},
     {"ui.animations", CfgType::Bool},
+    {"ui.proc_dash_gpu", CfgType::Bool},
+    {"ui.proc_dash_context", CfgType::Bool},
+    {"ui.proc_dash_io", CfgType::Bool},
+    {"ui.proc_dash_net", CfgType::Bool},
+    {"ui.proc_detail_io", CfgType::Bool},
+    {"ui.proc_detail_net", CfgType::Bool},
 };
 
 const CfgKey* FindCfgKey(const std::string& key) {
@@ -115,7 +121,13 @@ std::string BuildConfigSnapshotJson(const ConfigManager& cfg, int sampleInterval
     j["ui.hover"] = cfg.GetBool("ui.hover", true);
     j["ui.charts"] = cfg.GetBool("ui.charts", true);
     j["ui.temp_na_warn"] = cfg.GetBool("ui.temp_na_warn", true);
-    j["ui.animations"] = cfg.GetBool("ui.animations", true);
+    j["ui.animations"] = cfg.GetBool("ui.animations", false);
+    j["ui.proc_dash_gpu"] = cfg.GetBool("ui.proc_dash_gpu", true);
+    j["ui.proc_dash_context"] = cfg.GetBool("ui.proc_dash_context", true);
+    j["ui.proc_dash_io"] = cfg.GetBool("ui.proc_dash_io", true);
+    j["ui.proc_dash_net"] = cfg.GetBool("ui.proc_dash_net", true);
+    j["ui.proc_detail_io"] = cfg.GetBool("ui.proc_detail_io", true);
+    j["ui.proc_detail_net"] = cfg.GetBool("ui.proc_detail_net", true);
     return j.dump();
 }
 

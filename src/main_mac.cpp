@@ -703,6 +703,8 @@ static std::string s_enrollCode;
 //
 // Each key has a type because true / 1 / "1" in JSON must be mapped to different Set* methods in ConfigManager.
 // Guessing the type wrong is worse than it not taking effect: the value is written, the UI shows it changed, but it will never take effect.
+extern char** environ;
+
 namespace {
 
 // Server-pushed collection switches and reporting interval (shared with the
@@ -712,6 +714,59 @@ static tcmt::app::PushedConfig g_pushed;
 // ── switches that issued by server ──
 // Collect table, reporting interval and snapshot filtering live in
 // tcmt::app::PushedConfig (main.cpp); g_pushed is the per-process state.
+
+// A Finder double-click or `open TCMT-M.app` starts the process with no
+// controlling terminal, and the TUI needs one. Hand that start off to
+// Terminal.app so the user sees the window they expected. Explicit CLI modes
+// and a debugger-attached start keep their no-terminal behaviour.
+static bool MacRunningUnderDebugger() {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info{};
+    size_t size = sizeof(info);
+    return sysctl(mib, 4, &info, &size, nullptr, 0) == 0 &&
+           (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+static bool RelaunchInTerminalFromFinder(int argc, char* argv[]) {
+    if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) return false;
+    if (MacRunningUnderDebugger()) return false;
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (std::strcmp(arg, "--mcp") == 0 || std::strcmp(arg, "--json") == 0 ||
+            std::strcmp(arg, "--request-location") == 0 ||
+            std::strcmp(arg, "--watchdog-child") == 0)
+            return false;
+    }
+    std::string exe = WinUtils::GetExecutableDirectory() + "/TCMT-M";
+    if (access(exe.c_str(), X_OK) != 0) return false;
+    std::string quoted = "'";
+    for (char c : exe) {
+        if (c == '\'') quoted += "'\\''";
+        else quoted += c;
+    }
+    quoted += "'";
+    const std::string command = "exec " + quoted;
+    std::string escaped;
+    for (char c : command) {
+        if (c == '\\' || c == '"') escaped += '\\';
+        escaped += c;
+    }
+    const std::string script =
+        "tell application \"Terminal\" to do script \"" + escaped + "\"";
+    char* childArgv[] = {
+        const_cast<char*>("/usr/bin/osascript"),
+        const_cast<char*>("-e"),
+        const_cast<char*>(script.c_str()),
+        nullptr
+    };
+    pid_t pid = 0;
+    if (posix_spawn(&pid, "/usr/bin/osascript", nullptr, nullptr,
+                    childArgv, environ) != 0)
+        return false;
+    int status = 0;
+    return waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+           WEXITSTATUS(status) == 0;
+}
 
 } // namespace
 
@@ -738,11 +793,13 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // --request-location: re-launched through LaunchServices by the TUI's R
-    // key. Such an instance has the GUI session a Location prompt needs; ask,
-    // wait for the decision, write the outcome and exit. Handled before any
-    // initialisation because LaunchServices starts it with cwd "/", where the
-    // log file cannot be opened.
+    if (RelaunchInTerminalFromFinder(argc, argv)) return 0;
+
+    // --request-location: re-launched through LaunchServices by the startup
+    // location helper. Such an instance has the GUI session a Location prompt
+    // needs; ask, wait for the decision, write the outcome and exit. Handled
+    // before any initialisation because LaunchServices starts it with cwd "/",
+    // where the log file cannot be opened.
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--request-location") == 0) {
             const int st = WiFiInfo::RunLocationRequestBlocking(60);
@@ -1096,10 +1153,11 @@ int main(int argc, char* argv[]) {
         g_exitCause.compare_exchange_strong(expected, 4);
         tuiApp.RequestQuit();
     });
-    // Location Services request is user-triggered (press R in the TUI):
-    // the judgment/guidance comes first, only then does the app ask.
-    // Under sudo there is no granted identity to prompt for, so the key is
-    // not advertised at all (the WiFi panel explains the root case).
+    // Location Services is requested at startup through the app bundle
+    // helper: unless the user previously denied it, the helper asks once and
+    // hands the granted SSID back through /tmp/tcmt-wifi-info. Under sudo
+    // there is no granted identity to prompt for, so the helper is skipped
+    // (the WiFi panel explains the root case).
     if (geteuid() != 0) {
         auto fetchSsid = [] {
             // A terminal-launched process has no session the Location prompt
@@ -1141,13 +1199,12 @@ int main(int argc, char* argv[]) {
             // Best effort for the sessions where the direct request works.
             WiFiInfo::RequestLocationAuthorization();
         };
-        tuiApp.SetLocationRequestHandler(fetchSsid);
-        // The authorization prompt is only ever raised by the user's R. Once
-        // granted, though, refreshing the SSID is not a permission request:
-        // the bundle instance sees the standing grant and returns at once, so
-        // a stale hand-off can be renewed silently at startup or the panel
-        // would go blank every five minutes until someone pressed R again.
-        if (WiFiInfo::KnownAuthorization() == 2 && WiFiInfo::NeedsSsidHandoff())
+        // The authorization prompt is raised at startup through the app
+        // bundle helper rather than a TUI key. A previous denial is left
+        // alone (System Settings is the way back); once granted, a stale
+        // hand-off is renewed silently because the bundle instance sees the
+        // standing grant and returns at once.
+        if (WiFiInfo::KnownAuthorization() != 1 && WiFiInfo::NeedsSsidHandoff())
             fetchSsid();
     }
     // Server push settings (TUI settings page, press S) -> persist + apply.
@@ -1178,7 +1235,13 @@ int main(int argc, char* argv[]) {
     uiOptions.hover = g_cfg.GetBool("ui.hover", true);
     uiOptions.charts = g_cfg.GetBool("ui.charts", true);
     uiOptions.tempNaWarn = g_cfg.GetBool("ui.temp_na_warn", true);
-    uiOptions.animations = g_cfg.GetBool("ui.animations", true);
+    uiOptions.animations = g_cfg.GetBool("ui.animations", false);
+    uiOptions.procDashGpu = g_cfg.GetBool("ui.proc_dash_gpu", true);
+    uiOptions.procDashContext = g_cfg.GetBool("ui.proc_dash_context", true);
+    uiOptions.procDashIo = g_cfg.GetBool("ui.proc_dash_io", true);
+    uiOptions.procDashNet = g_cfg.GetBool("ui.proc_dash_net", true);
+    uiOptions.procDetailIo = g_cfg.GetBool("ui.proc_detail_io", true);
+    uiOptions.procDetailNet = g_cfg.GetBool("ui.proc_detail_net", true);
     Logger::Info(std::string("UI options: hover=") + (uiOptions.hover ? "on" : "off")
                  + ", charts=" + (uiOptions.charts ? "on" : "off")
                  + ", animations=" + (uiOptions.animations ? "on" : "off"));
@@ -1188,6 +1251,12 @@ int main(int argc, char* argv[]) {
         g_cfg.SetBool("ui.charts", o.charts);
         g_cfg.SetBool("ui.temp_na_warn", o.tempNaWarn);
         g_cfg.SetBool("ui.animations", o.animations);
+        g_cfg.SetBool("ui.proc_dash_gpu", o.procDashGpu);
+        g_cfg.SetBool("ui.proc_dash_context", o.procDashContext);
+        g_cfg.SetBool("ui.proc_dash_io", o.procDashIo);
+        g_cfg.SetBool("ui.proc_dash_net", o.procDashNet);
+        g_cfg.SetBool("ui.proc_detail_io", o.procDetailIo);
+        g_cfg.SetBool("ui.proc_detail_net", o.procDetailNet);
         g_cfg.Save();
     });
 
@@ -1866,6 +1935,9 @@ int main(int argc, char* argv[]) {
                         pe.parentPath = e.parentPath;
                         pe.readBps = e.readBps;
                         pe.writeBps = e.writeBps;
+                        pe.netInBps = e.netInBps;
+                        pe.netOutBps = e.netOutBps;
+                        pe.netValid = e.netValid;
                         pe.energyWatts = e.energyWatts;
                         data.topProcesses.push_back(pe);
                     }
