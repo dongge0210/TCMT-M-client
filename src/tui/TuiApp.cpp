@@ -1247,8 +1247,8 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
              data.wifiLocationStatus == 1 || data.wifiLocationDenied);
         if (locBlocked) {
             const bool denied = (data.wifiLocationStatus == 1 || data.wifiLocationDenied);
-            // Root never gets a Location grant, so "press R" would be a dead
-            // end: name the cause and the way out instead.
+            // Name the cause and the way out; Location Services is handled at
+            // startup, so there is no key to press here.
             const char* headKey = data.wifiLocationRoot ? "wifi.loc_root"
                                 : denied              ? "wifi.loc_denied"
                                                       : "wifi.loc_off";
@@ -1306,11 +1306,9 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
         wattroff(win, COLOR_PAIR(2));
         lines += static_cast<int>(wl.size());
 
-        // Location Services guidance — the R affordance stays visible in
-        // every non-authorized state so the user can tell where they stand
-        // by pressing it: an authorization prompt appears while the decision
-        // is still open; nothing happens when it was denied (and the SSID
-        // stays hidden) — the settings path below is then the only way in.
+        // Location Services guidance: the prompt is raised at startup through
+        // the app bundle helper, so these lines report the state and the
+        // System Settings path when a previous denial blocks SSID access.
         // A platform capability: only macOS fills wifiLocationStatus, so
         // Windows (WLAN API) and Linux must never see this macOS flow.
         if (caps_.wifiLocationServices &&
@@ -1330,8 +1328,8 @@ int TuiApp::DrawWifiBluetoothPanel(WINDOW* win, const TuiData& data, int y, int 
                                         maxW - 4).c_str());
                 lines++;
                 // Once denied, the system will not prompt again for this
-                // bundle; offering R there sent the user to a key that could
-                // only fail. The settings path is the only way back.
+                // bundle; the System Settings path is the only way back, so
+                // only show it in that state.
                 if (!denied) {
                     mvwprintw(win, y + lines, x0 + 2, "%s",
                               utf8_truncate(Tr("wifi.g2"), maxW - 4).c_str());
@@ -2780,8 +2778,6 @@ void TuiApp::RenderHelpPage(int rows, int cols, int ch) {
         common.push_back({"L", Tr("help.switch_log")});
     if (updateRequestHandler_)
         common.push_back({"U", Tr("help.check_update")});
-    if (locationRequestHandler_)
-        common.push_back({"R", Tr("help.request_loc")});
     common.push_back({"Esc / Space", Tr("help.back")});
     common.push_back({"?", Tr("help.close")});
     common.push_back({"q", Tr("help.quit")});
@@ -5827,9 +5823,6 @@ void TuiApp::Run() {
             curs_set(1);
             clear();
         }
-        if ((ch == 'r' || ch == 'R') && locationRequestHandler_) {
-            locationRequestHandler_();
-        }
         if ((ch == 'u' || ch == 'U') && updateRequestHandler_) {
             updateRequestHandler_();
         }
@@ -6320,7 +6313,6 @@ void TuiApp::Run() {
         hint += " "; hint += Tr("hint.panel");
         if (caps_.inlineLogPage) { hint += " "; hint += Tr("hint.log"); }
         if (updateRequestHandler_) { hint += " "; hint += Tr("hint.update"); }
-        if (locationRequestHandler_) { hint += " "; hint += Tr("hint.location"); }
         hint += " "; hint += Tr("hint.help");
         hint += " "; hint += Tr("hint.quit");
         const int hintW = utf8_display_width(hint);

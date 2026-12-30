@@ -795,11 +795,11 @@ int main(int argc, char* argv[]) {
 
     if (RelaunchInTerminalFromFinder(argc, argv)) return 0;
 
-    // --request-location: re-launched through LaunchServices by the TUI's R
-    // key. Such an instance has the GUI session a Location prompt needs; ask,
-    // wait for the decision, write the outcome and exit. Handled before any
-    // initialisation because LaunchServices starts it with cwd "/", where the
-    // log file cannot be opened.
+    // --request-location: re-launched through LaunchServices by the startup
+    // location helper. Such an instance has the GUI session a Location prompt
+    // needs; ask, wait for the decision, write the outcome and exit. Handled
+    // before any initialisation because LaunchServices starts it with cwd "/",
+    // where the log file cannot be opened.
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--request-location") == 0) {
             const int st = WiFiInfo::RunLocationRequestBlocking(60);
@@ -1153,10 +1153,11 @@ int main(int argc, char* argv[]) {
         g_exitCause.compare_exchange_strong(expected, 4);
         tuiApp.RequestQuit();
     });
-    // Location Services request is user-triggered (press R in the TUI):
-    // the judgment/guidance comes first, only then does the app ask.
-    // Under sudo there is no granted identity to prompt for, so the key is
-    // not advertised at all (the WiFi panel explains the root case).
+    // Location Services is requested at startup through the app bundle
+    // helper: unless the user previously denied it, the helper asks once and
+    // hands the granted SSID back through /tmp/tcmt-wifi-info. Under sudo
+    // there is no granted identity to prompt for, so the helper is skipped
+    // (the WiFi panel explains the root case).
     if (geteuid() != 0) {
         auto fetchSsid = [] {
             // A terminal-launched process has no session the Location prompt
@@ -1198,13 +1199,12 @@ int main(int argc, char* argv[]) {
             // Best effort for the sessions where the direct request works.
             WiFiInfo::RequestLocationAuthorization();
         };
-        tuiApp.SetLocationRequestHandler(fetchSsid);
-        // The authorization prompt is only ever raised by the user's R. Once
-        // granted, though, refreshing the SSID is not a permission request:
-        // the bundle instance sees the standing grant and returns at once, so
-        // a stale hand-off can be renewed silently at startup or the panel
-        // would go blank every five minutes until someone pressed R again.
-        if (WiFiInfo::KnownAuthorization() == 2 && WiFiInfo::NeedsSsidHandoff())
+        // The authorization prompt is raised at startup through the app
+        // bundle helper rather than a TUI key. A previous denial is left
+        // alone (System Settings is the way back); once granted, a stale
+        // hand-off is renewed silently because the bundle instance sees the
+        // standing grant and returns at once.
+        if (WiFiInfo::KnownAuthorization() != 1 && WiFiInfo::NeedsSsidHandoff())
             fetchSsid();
     }
     // Server push settings (TUI settings page, press S) -> persist + apply.

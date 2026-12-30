@@ -511,12 +511,6 @@ public:
     // Update data from main thread (thread-safe)
     void UpdateData(const TuiData& data);
 
-    // Optional handler invoked when the user presses R on the dashboard
-    // (e.g. request macOS Location Services for WiFi SSID).
-    void SetLocationRequestHandler(std::function<void()> handler) {
-        locationRequestHandler_ = std::move(handler);
-    }
-
     // Optional handler invoked when the user presses U (start the update
     // download) — main wires this to the Updater.
     void SetUpdateRequestHandler(std::function<void()> h) {
@@ -729,7 +723,6 @@ private:
     TuiData data_;
     mutable std::mutex dataMutex_;
 
-    std::function<void()> locationRequestHandler_;
     std::function<void()> updateRequestHandler_;
 
     // Freshness watchdog: microseconds (steady clock) of the last UpdateData
