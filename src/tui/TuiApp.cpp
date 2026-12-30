@@ -4171,7 +4171,8 @@ void TuiApp::RenderProcessList(int rows, int cols, int ch) {
     const int nameX = x0 + 3;
     const int innerW = W - 6;
     const int listTop = 4;
-    const int listBottom = rows - 3;
+    // Keep one blank row between the last process row and the footer hint.
+    const int listBottom = rows - 4;
     const int visibleRows = (std::max)(1, listBottom - listTop + 1);
 
     if (procFilterEdit_) {
@@ -5093,6 +5094,32 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
             clear();
             touchwin(stdscr);
             return ' ';
+        }
+        return ERR;
+    }
+
+    // Enlarged process table: click selects a row, double-click opens that
+    // row's details (same as Enter on the keyboard).
+    if (procListPage_ &&
+        (mev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) {
+        const int contentX = SidebarReserveFor(cols);
+        const int nameX = contentX + 3;
+        const int innerW = cols - contentX - 6;
+        const int listTop = 4;
+        const int listBottom = rows - 4;
+        if (mev.y >= listTop && mev.y <= listBottom &&
+            mev.x >= nameX && mev.x < nameX + innerW) {
+            std::lock_guard<std::mutex> lock(dataMutex_);
+            const std::vector<int> rowsView = FilteredProcessIndices(data_);
+            const int idx = procListScroll_ + (mev.y - listTop);
+            if (idx >= 0 && idx < static_cast<int>(rowsView.size())) {
+                const auto& picked = data_.topProcesses[rowsView[idx]];
+                selPid_ = picked.pid;
+                if (mev.bstate & BUTTON1_DOUBLE_CLICKED) {
+                    procPageEntry_ = picked;
+                    procPage_ = true;
+                }
+            }
         }
         return ERR;
     }
