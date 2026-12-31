@@ -385,6 +385,10 @@ namespace {
 int g_hoverX = -1;
 int g_hoverY = -1;
 bool g_hoverEnabled = true;
+// Set when a mouse click/wheel changed something the dashboard draws (focus,
+// selection, scroll). Motion reports only move g_hoverX/Y and are handled by
+// comparing the hover cell with the last drawn one.
+bool g_frameDirty = false;
 bool HoverIn(int y, int x0, int w) {
     return g_hoverEnabled && g_hoverY == y && g_hoverX >= x0 && g_hoverX < x0 + w;
 }
@@ -5133,6 +5137,10 @@ int TuiApp::MapMouseEvent(int rows, int cols) {
     }
 #endif
 
+    // Any button or wheel report can move focus, selection or scroll. The
+    // pure-motion branch above already returned, so mark the next frame dirty.
+    g_frameDirty = true;
+
     const bool detailPage = cpuPage_ || gpuPage_ || memoryPage_ || diskPage_ ||
                             batteryPage_ || networkPage_ || procPage_ || procListPage_;
     const bool dashboardActive = !logPage_ && !settingsPage_ && !helpPage_ &&
@@ -5553,10 +5561,21 @@ void TuiApp::Run() {
 
     getmaxyx(stdscr, termRows_, termCols_);
 
+    // Dashboard dirty-frame tracking: the loop polls input every 30 ms, but
+    // only rebuilds and renders the dashboard when its inputs changed.
+    bool lastFrameWasDashboard = false;
+    int64_t lastDrawnUpdateUs = -1;
+    int lastDrawnHoverX = -1;
+    int lastDrawnHoverY = -1;
+    int lastDrawnRows = 0;
+    int lastDrawnCols = 0;
+    int64_t lastDrawnStaleSec = -1;
+
     while (running_.load()) {
         g_hoverEnabled = uiOptions_.hover;
         if (!g_hoverEnabled) ClearHover();
         int rows = termRows_, cols = termCols_;
+        bool forceRepaint = false;
 
         // Detect terminal resize: notcurses delivers the resize as an
         // NCKEY_RESIZE input event, which NotcursesCompat records for
@@ -5567,6 +5586,7 @@ void TuiApp::Run() {
             termRows_ = rows;
             termCols_ = cols;
             clearok(stdscr, TRUE);
+            forceRepaint = true;
         }
         getmaxyx(stdscr, rows, cols);
 
@@ -5576,14 +5596,20 @@ void TuiApp::Run() {
             g_tuiResumed = 0;
             flushinp();
             clearok(stdscr, TRUE);
+            forceRepaint = true;
         }
 
         int ch = getch();
+        bool inputEvent = (ch != ERR);
 
 #ifdef KEY_MOUSE
         // Minimal mouse shim: translate the event into the keyboard action
         // before any handler sees it (see MapMouseEvent for the mapping).
-        if (ch == KEY_MOUSE) ch = MapMouseEvent(rows, cols);
+        if (ch == KEY_MOUSE) {
+            ch = MapMouseEvent(rows, cols);
+            inputEvent = inputEvent || g_frameDirty;
+            g_frameDirty = false;
+        }
 #endif
 
 #ifdef REPORT_MOUSE_POSITION
@@ -5651,6 +5677,7 @@ void TuiApp::Run() {
             procListPage_) {
             procListY_ = -1;
             procBarX_ = -1;
+            lastFrameWasDashboard = false;
         }
 
         // Settings page is modal: Esc cancels, Enter saves — never quits.
@@ -5861,6 +5888,7 @@ void TuiApp::Run() {
             erase();
             mvprintw(0, 0, Tr("sys.toosmall"), cols, rows);
             refresh();
+            lastFrameWasDashboard = false;
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
         }
@@ -5888,9 +5916,12 @@ void TuiApp::Run() {
         }
 
         TuiData data;
+        int64_t frameUpdateUs = 0;
         {
             std::lock_guard<std::mutex> lock(dataMutex_);
             data = data_;
+            // lastUpdateUs_ is stored under the same lock as data_.
+            frameUpdateUs = lastUpdateUs_.load();
         }
 
         // Splash from the very first frame: LOADING at ~3/4 height. With
@@ -5917,6 +5948,7 @@ void TuiApp::Run() {
                 splashLoadedMs_ = 0;
                 RenderLoadingScreen(rows, cols, done, total);
                 refresh();
+                lastFrameWasDashboard = false;
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
             }
@@ -5933,6 +5965,7 @@ void TuiApp::Run() {
                 }
                 RenderLoadingScreen(rows, cols, done, total);
                 refresh();
+                lastFrameWasDashboard = false;
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
             }
@@ -6060,6 +6093,33 @@ void TuiApp::Run() {
             else if (ch == KEY_NPAGE) diskScroll_ += page;
             if (diskScroll_ < 0) diskScroll_ = 0;
             if (diskScroll_ > diskScrollMax_) diskScroll_ = diskScrollMax_;
+        }
+
+        // Idle frames: the loop polls input every 30 ms, but rebuilding the
+        // whole dashboard (and rendering it through notcurses) only pays off
+        // when something the dashboard shows actually changed. Skip the
+        // redraw when the data snapshot, pointer hover cell, terminal size,
+        // stale-second counter and dashboard state are all unchanged.
+        int64_t frameStaleSec = 0;
+        {
+            const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const int64_t ageUs = (frameUpdateUs == 0) ? 0 : nowUs - frameUpdateUs;
+            const int64_t staleSec = (frameUpdateUs != 0 && ageUs > kStaleAfterUs)
+                ? ageUs / 1000000 : 0;
+            frameStaleSec = staleSec;
+            const bool unchanged =
+                lastFrameWasDashboard && !inputEvent && !forceRepaint &&
+                frameUpdateUs == lastDrawnUpdateUs &&
+                g_hoverX == lastDrawnHoverX && g_hoverY == lastDrawnHoverY &&
+                rows == lastDrawnRows && cols == lastDrawnCols &&
+                staleSec == lastDrawnStaleSec;
+            if (unchanged) {
+                for (int i = 0; i < 3 && running_.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                continue;
+            }
         }
 
         erase();
@@ -6577,6 +6637,13 @@ void TuiApp::Run() {
         move(rows - 2, 0);
 
         refresh();
+        lastFrameWasDashboard = true;
+        lastDrawnUpdateUs = frameUpdateUs;
+        lastDrawnHoverX = g_hoverX;
+        lastDrawnHoverY = g_hoverY;
+        lastDrawnRows = rows;
+        lastDrawnCols = cols;
+        lastDrawnStaleSec = frameStaleSec;
 
         // Check resize more frequently during sleep
         for (int i = 0; i < 3 && running_.load(); ++i) {
