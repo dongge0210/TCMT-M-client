@@ -1411,6 +1411,9 @@ int main(int argc, char* argv[]) {
     tcmt::SetCurrentThreadName("monitor");
 
     while (!g_shouldExit.load() && tuiApp.IsRunning()) {
+        auto stopRequested = [&]() {
+            return g_shouldExit.load() || !tuiApp.IsRunning();
+        };
         try {
             auto loopStart = std::chrono::high_resolution_clock::now();
 
@@ -1562,6 +1565,7 @@ int main(int argc, char* argv[]) {
                 frameNow - lastHeavyFrame).count() >= g_sampleIntervalMs.load();
             if (isHeavyFrame) lastHeavyFrame = frameNow;
             g_loopStage = 2;  // heavy-frame sensor sampling
+            if (stopRequested()) break;
 
             // Coordinator snapshot — 2Hz only
             if (isHeavyFrame) {
@@ -2110,6 +2114,7 @@ int main(int argc, char* argv[]) {
             }
 
             // Update TUI
+            if (stopRequested()) break;
             g_loopStage = 3;  // UpdateData + IPC write
             tuiApp.UpdateData(data);
 
@@ -2365,6 +2370,7 @@ int main(int argc, char* argv[]) {
             // values are only populated on heavy frames, so pushing every loop
             // would upload mostly zeros.
             g_loopStage = 4;  // snapshot push
+            if (stopRequested()) break;
             // Time-based upload gate (configurable 1..60 s via TUI settings).
             const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2437,8 +2443,11 @@ int main(int argc, char* argv[]) {
                     body += bb;
                 }
                 // Full temperature sensor list (SMC etc.) — the viewer shows
-                // everything here, not just CPU/GPU.
-                auto temps = TemperatureWrapper::GetTemperatures();
+                // everything here, not just CPU/GPU. Reuse the snapshot's
+                // copy: calling GetTemperatures() again can block on the cache
+                // mutex while the temperature loop is reading SMC, which made
+                // the push stage (and shutdown) wait for the reader.
+                const auto& temps = data.temperatures;
                 body += ",\"temperatures\":[";
                 bool firstTemp = true;
                 for (const auto& [name, value] : temps) {
@@ -2571,6 +2580,8 @@ int main(int argc, char* argv[]) {
                 }
             }
 
+            if (stopRequested()) break;
+
             // Sleep
             auto loopEnd = std::chrono::high_resolution_clock::now();
             int loopMs = (int)std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2583,7 +2594,7 @@ int main(int argc, char* argv[]) {
             }
             int sleepMs = std::max(33 - loopMs, 5);  // 30 Hz update
             // Sleep with responsive exit (check every 5ms)
-            for (int s = 0; s < 7 && !g_shouldExit.load(); ++s) {
+            for (int s = 0; s < 7 && !stopRequested(); ++s) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
             // Push sensor snapshots to history logger (heavy-frame only, same reason)

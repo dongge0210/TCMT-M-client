@@ -5618,6 +5618,19 @@ void TuiApp::Run() {
         if (ch != ERR) ClearHover();
 #endif
 
+        // Ctrl+C quits from any screen, including detail pages, settings,
+        // help and the process filter. Modal pages otherwise keep the key for
+        // their own input handling, so an impatient Ctrl+C looked like a hang.
+        if (ch == 3
+#ifdef KEY_BREAK
+            || ch == KEY_BREAK
+#endif
+        ) {
+            ctrlCQuit_ = true;
+            running_ = false;
+            break;
+        }
+
         // Process filter, handled before every other key: while the field is
         // open it owns the keyboard (so 'q' types q, it does not quit). Enter
         // keeps the text and closes the field, Esc closes and clears it; with
